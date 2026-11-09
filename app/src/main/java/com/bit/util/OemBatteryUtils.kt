@@ -21,20 +21,65 @@ object OemBatteryUtils {
                 manufacturer.contains("vivo")
     }
 
-    fun requestBatteryExemptionIfNeeded(context: Context) {
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-            if (!pm.isIgnoringBatteryOptimizations(context.packageName)) {
-                try {
-                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                        data = Uri.parse("package:${context.packageName}")
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                    }
-                    context.startActivity(intent)
-                } catch (e: Exception) {
-                    DebugLog.w("OemBatteryUtils", "Could not launch battery optimization intent", e)
-                }
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            return pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+        }
+        return true
+    }
+
+    fun requestBatteryExemptionIfNeeded(context: Context) {
+        requestBatteryExemption(context)
+    }
+
+    fun requestBatteryExemption(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm?.isIgnoringBatteryOptimizations(context.packageName) == true) {
+                openBatterySettings(context)
+                return
             }
+            try {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                context.startActivity(intent)
+                return
+            } catch (e: Exception) {
+                DebugLog.w("OemBatteryUtils", "Direct request battery optimization failed, trying fallback", e)
+            }
+            openBatterySettings(context)
+        }
+    }
+
+    fun openBatterySettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                val intent = Intent("android.settings.APP_BATTERY_USAGE_SETTINGS").apply {
+                    data = Uri.parse("package:${context.packageName}")
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                context.startActivity(intent)
+                return
+            } catch (_: Exception) {}
+        }
+        try {
+            val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            context.startActivity(intent)
+            return
+        } catch (_: Exception) {}
+        try {
+            val fallback = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            ).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK }
+            context.startActivity(fallback)
+        } catch (e: Exception) {
+            DebugLog.w("OemBatteryUtils", "Could not open battery settings fallback", e)
         }
     }
 
@@ -54,15 +99,6 @@ object OemBatteryUtils {
             } catch (_: Exception) {}
         }
 
-        // Fallback: Generic app details screen
-        try {
-            val fallback = Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:${context.packageName}")
-            ).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK }
-            context.startActivity(fallback)
-        } catch (e: Exception) {
-            DebugLog.w("OemBatteryUtils", "Could not launch app details settings", e)
-        }
+        openBatterySettings(context)
     }
 }

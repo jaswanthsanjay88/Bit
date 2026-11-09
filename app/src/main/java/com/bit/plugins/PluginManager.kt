@@ -57,6 +57,7 @@ object PluginManager {
             "Memory Vault",
             "System Info",
             WorkspacePlugin.PLUGIN_NAME,
+            BrowserPlugin.PLUGIN_NAME,
             McpPlugin.PLUGIN_NAME,
             SkillPlugin.PLUGIN_NAME
         )

@@ -31,6 +31,12 @@ object NotificationChannels {
     /** Voice AI foreground capture (if needed in future) */
     const val VOICE_AI = "voice_ai_service"
 
+    /** Agent background execution foreground service */
+    const val AGENT_SERVICE = "agent_service"
+
+    /** Agent approvals & interactive question alerts */
+    const val AGENT_ALERT = "agent_alert"
+
     /** General one-shot notifications (completion, errors) */
     const val GENERAL = "general"
 
@@ -80,6 +86,25 @@ object NotificationChannels {
             ).apply {
                 description = "Active while voice assistant is recording"
                 setShowBadge(false)
+            },
+
+            NotificationChannel(
+                AGENT_SERVICE,
+                "Agent Service",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Active while the autonomous coding agent is running tasks"
+                setShowBadge(false)
+            },
+
+            NotificationChannel(
+                AGENT_ALERT,
+                "Agent Action Needed",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Urgent approvals and questions requiring your decision"
+                enableVibration(true)
+                setShowBadge(true)
             },
 
             NotificationChannel(

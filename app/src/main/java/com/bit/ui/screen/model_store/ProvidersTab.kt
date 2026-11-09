@@ -48,7 +48,12 @@ internal fun ProvidersTab(
         },
         label = "provider_navigation"
     ) { provider ->
-        if (provider != null) {
+        if (provider == "Bit Free (Kilo)") {
+            KiloProviderDetailView(
+                llmModelViewModel = llmModelViewModel,
+                onBack = { selectedProvider = null }
+            )
+        } else if (provider != null) {
             ProviderDetailView(
                 providerName = provider,
                 viewModel = viewModel,
@@ -64,6 +69,7 @@ internal fun ProvidersTab(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProviderListView(
     viewModel: ModelStoreViewModel,
@@ -71,21 +77,21 @@ private fun ProviderListView(
 ) {
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
     val installedModels by viewModel.installedModels.collectAsState()
-    var providers by remember {
-        mutableStateOf(
-            listOf(
-                "Google Gemini",
-                "OpenAI",
-                "Anthropic Claude",
-                "DeepSeek",
-                "Hugging Face",
-                "NVIDIA NIM",
-                "Ollama",
-                "OpenRouter",
-                "Custom API"
-            )
+    val allAvailableProviders = remember {
+        listOf(
+            "Google Gemini",
+            "OpenAI",
+            "Anthropic Claude",
+            "DeepSeek",
+            "Hugging Face",
+            "NVIDIA NIM",
+            "Ollama",
+            "OpenRouter",
+            "Custom API"
         )
     }
+
+    var showAddPicker by remember { mutableStateOf(false) }
 
     fun isConfigured(provider: String): Boolean {
         val cleanName = provider.lowercase(Locale.US).replace(" ", "-")
@@ -98,12 +104,16 @@ private fun ProviderListView(
         return model?.modelName
     }
 
+    val configuredProviders = remember(installedModels) {
+        allAvailableProviders.filter { isConfigured(it) }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
             text = "Cloud & Remote Providers",
@@ -112,136 +122,150 @@ private fun ProviderListView(
             fontWeight = FontWeight.Bold
         )
 
-        providers.forEachIndexed { index, provider ->
-            val configured = isConfigured(provider)
-            val activeModel = getActiveModelName(provider)
-
-            Card(
+        // 1. Bit Free (Kilo) Community Gateway Card (Built-in, Active, no key needed)
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    haptics.selection()
+                    onSelectProvider("Bit Free (Kilo)")
+                },
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+            ),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+        ) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
-                        haptics.selection()
-                        onSelectProvider(provider)
-                    },
-                colors = CardDefaults.cardColors(
-                    containerColor = if (activeModel != null) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                    }
-                ),
-                border = if (activeModel != null) {
-                    androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-                } else null
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        modifier = Modifier.weight(1f)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        val iconRes = com.bit.ui.components.providerIcon(provider)
-                        if (provider.equals("Hugging Face", ignoreCase = true)) {
-                            Icon(
-                                imageVector = TnIcons.HuggingFace,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        } else if (iconRes != 0) {
-                            Icon(
-                                painter = androidx.compose.ui.res.painterResource(id = iconRes),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = when (provider) {
-                                    "Ollama" -> TnIcons.Terminal
-                                    else -> TnIcons.Upload
-                                },
-                                contentDescription = null,
-                                tint = if (configured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                            )
-                        }
-
+                        Icon(
+                            imageVector = TnIcons.Sparkles,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
                         Column {
                             Text(
-                                text = provider,
-                                style = MaterialTheme.typography.bodyLarge,
+                                text = "Bit Free (Kilo)",
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
-                            if (activeModel != null) {
-                                Text(
-                                    text = "Active: $activeModel",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            } else if (configured) {
-                                Text(
-                                    text = "Configured (Inactive)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            } else {
-                                Text(
-                                    text = "Not Configured",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                                )
-                            }
+                            Text(
+                                text = "Active, no key needed • 10 models",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
+                    Icon(
+                        imageVector = TnIcons.ChevronRight,
+                        contentDescription = "View Models",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Text(
+                    text = "Community gateway, data leaves your phone, ~200 req/hour",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                )
+            }
+        }
 
+        // 2. Active / Configured Custom Providers Only (No unconfigured cards)
+        if (configuredProviders.isNotEmpty()) {
+            configuredProviders.forEach { provider ->
+                val activeModel = getActiveModelName(provider)
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptics.selection()
+                            onSelectProvider(provider)
+                        },
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (activeModel != null) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        }
+                    ),
+                    border = if (activeModel != null) {
+                        androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                    } else null
+                ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (index > 0) {
-                            IconButton(
-                                onClick = {
-                                    haptics.selection()
-                                    val list = providers.toMutableList()
-                                    val item = list.removeAt(index)
-                                    list.add(index - 1, item)
-                                    providers = list
-                                },
-                                modifier = Modifier.size(28.dp)
-                            ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            val iconRes = com.bit.ui.components.providerIcon(provider)
+                            if (provider.equals("Hugging Face", ignoreCase = true)) {
                                 Icon(
-                                    imageVector = TnIcons.ChevronUp,
-                                    contentDescription = "Move Up",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(16.dp)
+                                    imageVector = TnIcons.HuggingFace,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            } else if (iconRes != 0) {
+                                Icon(
+                                    painter = androidx.compose.ui.res.painterResource(id = iconRes),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = when (provider) {
+                                        "Ollama" -> TnIcons.Terminal
+                                        else -> TnIcons.Upload
+                                    },
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             }
-                        }
-                        if (index < providers.size - 1) {
-                            IconButton(
-                                onClick = {
-                                    haptics.selection()
-                                    val list = providers.toMutableList()
-                                    val item = list.removeAt(index)
-                                    list.add(index + 1, item)
-                                    providers = list
-                                },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    imageVector = TnIcons.ChevronDown,
-                                    contentDescription = "Move Down",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(16.dp)
+
+                            Column {
+                                Text(
+                                    text = provider,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Bold
                                 )
+                                if (activeModel != null) {
+                                    Text(
+                                        text = "Active: " + activeModel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Configured (Inactive)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
+
                         Icon(
                             imageVector = TnIcons.ChevronRight,
                             contentDescription = "Configure",
@@ -250,6 +274,171 @@ private fun ProviderListView(
                         )
                     }
                 }
+            }
+        } else {
+            // 3. Clean Empty State
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "No custom API providers configured yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                    Text(
+                        text = "Add your API keys to connect Gemini, OpenAI, Claude, DeepSeek, and more.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
+            }
+        }
+
+        // 4. Single + Add Provider Button
+        Button(
+            onClick = {
+                haptics.action()
+                showAddPicker = true
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+        ) {
+            Icon(imageVector = TnIcons.Plus, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(text = "Add Provider", fontWeight = FontWeight.Bold)
+        }
+    }
+
+    // 5. Add Provider Picker Sheet
+    if (showAddPicker) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showAddPicker = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Add Cloud Provider",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Select a provider to connect your API key",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Spacer(Modifier.height(4.dp))
+
+                allAvailableProviders.forEach { provider ->
+                    Surface(
+                        onClick = {
+                            haptics.selection()
+                            showAddPicker = false
+                            onSelectProvider(provider)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                val iconRes = com.bit.ui.components.providerIcon(provider)
+                                if (provider.equals("Hugging Face", ignoreCase = true)) {
+                                    Icon(
+                                        imageVector = TnIcons.HuggingFace,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                } else if (iconRes != 0) {
+                                    Icon(
+                                        painter = androidx.compose.ui.res.painterResource(id = iconRes),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = when (provider) {
+                                            "Ollama" -> TnIcons.Terminal
+                                            else -> TnIcons.Upload
+                                        },
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+
+                                Column {
+                                    Text(
+                                        text = provider,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = when (provider) {
+                                            "Google Gemini" -> "Gemini 2.5 Flash, 2.0 Pro, 1.5 Flash"
+                                            "OpenAI" -> "GPT-4o, GPT-4o mini, o3-mini"
+                                            "Anthropic Claude" -> "Claude 3.7 Sonnet, 3.5 Haiku"
+                                            "DeepSeek" -> "DeepSeek-V3, DeepSeek-R1"
+                                            "Hugging Face" -> "Gated & open models with HF Token"
+                                            "NVIDIA NIM" -> "Llama 3.3, Nemotron, Mistral"
+                                            "Ollama" -> "Local desktop / server instances"
+                                            "OpenRouter" -> "Unified gateway with 200+ models"
+                                            else -> "Any OpenAI-compatible endpoint"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Icon(
+                                imageVector = TnIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
@@ -625,6 +814,138 @@ private fun ProviderDetailView(
             enabled = !isTesting
         ) {
             Text("Save Settings")
+        }
+    }
+}
+
+
+@Composable
+private fun KiloProviderDetailView(
+    llmModelViewModel: com.bit.viewmodel.LLMModelViewModel,
+    onBack: () -> Unit
+) {
+    val haptics = com.bit.ui.theme.LocalBitHaptics.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val currentModelID by llmModelViewModel.currentModelID.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(imageVector = TnIcons.ArrowLeft, contentDescription = "Back")
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Column {
+                Text(
+                    text = "Bit Free (Kilo)",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Active · No key needed · 10 models available",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Community Gateway",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Data leaves your phone and is routed through Kilo free community gateway (~200 req/hour per IP). No sign-up or API key required.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Text(
+            text = "Included Models (${com.bit.api.free.FreeModelCatalog.ALL_FREE_MODELS.size})",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+
+        com.bit.api.free.FreeModelCatalog.ALL_FREE_MODELS.forEach { freeDef ->
+            val isActive = currentModelID == freeDef.id
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        haptics.selection()
+                        llmModelViewModel.loadFreeCloudModel(freeDef)
+                        android.widget.Toast.makeText(context, "Activated ${freeDef.modelName}", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                ),
+                border = if (isActive) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = freeDef.modelName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (isActive) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                ) {
+                                    Text(
+                                        text = "Active",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "${com.bit.api.free.FreeModelCatalog.getContextLabel(freeDef)} · ${freeDef.rateLimitNote}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            haptics.selection()
+                            llmModelViewModel.loadFreeCloudModel(freeDef)
+                            android.widget.Toast.makeText(context, "Activated ${freeDef.modelName}", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        colors = if (isActive) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                        else ButtonDefaults.filledTonalButtonColors()
+                    ) {
+                        Text(if (isActive) "Active" else "Select")
+                    }
+                }
+            }
         }
     }
 }

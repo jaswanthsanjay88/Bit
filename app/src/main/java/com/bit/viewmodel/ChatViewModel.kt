@@ -171,6 +171,7 @@ class ChatViewModel @Inject constructor(
         notes
     }
 
+    val appMode = appSettings.appMode
     val streamingEnabled: StateFlow<Boolean> = appSettings.streamingEnabled
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
@@ -184,6 +185,38 @@ class ChatViewModel @Inject constructor(
     // ── Thinking / Steps Block state (isolated from TurnUi for 60fps streaming) ──
     private val _thinkingUi = MutableStateFlow<com.bit.agent.harness.event.ThinkingUi?>(null)
     val thinkingUi: StateFlow<com.bit.agent.harness.event.ThinkingUi?> = _thinkingUi.asStateFlow()
+
+    // ── Live Code Streaming Diff Card ──
+    private val liveCodeTracker = com.bit.agent.harness.coding.LiveCodeTracker(context = appContext)
+    private val _liveCodeDraft = MutableStateFlow<com.bit.agent.harness.coding.LiveCodeDraft?>(null)
+    val liveCodeDraft: StateFlow<com.bit.agent.harness.coding.LiveCodeDraft?> = _liveCodeDraft.asStateFlow()
+
+    // ── Message Queueing (mid-task follow-up prompts) ──
+    private val _queuedMessages = MutableStateFlow<List<com.bit.ui.components.QueuedMessageItem>>(emptyList())
+    val queuedMessages: StateFlow<List<com.bit.ui.components.QueuedMessageItem>> = _queuedMessages.asStateFlow()
+
+    fun enqueueMessage(text: String) {
+        if (text.isBlank()) return
+        val item = com.bit.ui.components.QueuedMessageItem(
+            id = java.util.UUID.randomUUID().toString(),
+            text = text.trim()
+        )
+        _queuedMessages.update { it + item }
+    }
+
+    fun removeQueuedMessage(id: String) {
+        _queuedMessages.update { list -> list.filterNot { it.id == id } }
+    }
+
+    fun dequeueAndSendNext(): Boolean {
+        val next = _queuedMessages.value.firstOrNull() ?: return false
+        _queuedMessages.update { it.drop(1) }
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(100)
+            sendTextMessage(next.text)
+        }
+        return true
+    }
 
     private val _reasoningText = MutableStateFlow<String>("")
     val reasoningText: StateFlow<String> = _reasoningText.asStateFlow()
@@ -287,6 +320,7 @@ class ChatViewModel @Inject constructor(
             pendingApprovalDeferred?.complete(true)
             _pendingApproval.value = null
             pendingApprovalDeferred = null
+            com.bit.agent.runtime.AgentRuntimeCoordinator.clearPendingAlert()
             return
         }
         val harnessCurrent = harnessEngine.state.value
@@ -303,6 +337,7 @@ class ChatViewModel @Inject constructor(
             pendingApprovalDeferred?.complete(false)
             _pendingApproval.value = null
             pendingApprovalDeferred = null
+            com.bit.agent.runtime.AgentRuntimeCoordinator.clearPendingAlert()
             return
         }
         val harnessCurrent = harnessEngine.state.value
@@ -320,6 +355,7 @@ class ChatViewModel @Inject constructor(
             pendingApprovalDeferred?.complete(true)
             _pendingApproval.value = null
             pendingApprovalDeferred = null
+            com.bit.agent.runtime.AgentRuntimeCoordinator.clearPendingAlert()
             return
         }
         val harnessCurrent = harnessEngine.state.value
@@ -432,9 +468,9 @@ class ChatViewModel @Inject constructor(
         runOnMainOrDirect {
             val existingIndex = if (message.msgId.isNotBlank()) {
                 val byId = _allMessages.indexOfFirst { it.msgId == message.msgId }
-                if (byId != -1) byId else _allMessages.indexOfLast { it.role == message.role && it.msgId.isBlank() && it.content.content == message.content.content }
+                if (byId != -1) byId else _allMessages.indexOfLast { it.role == message.role && (it.msgId.isBlank() || it.content.content == message.content.content) }
             } else {
-                _allMessages.indexOfLast { it.role == message.role && it.msgId.isBlank() && it.content.content == message.content.content }
+                _allMessages.indexOfLast { it.role == message.role && it.content.content == message.content.content }
             }
             if (existingIndex != -1) {
                 _allMessages[existingIndex] = message
@@ -581,6 +617,13 @@ class ChatViewModel @Inject constructor(
     // Agent phase state (Plan → Execute → Summarize)
     private val _agentPhase = MutableStateFlow(AgentPhase.Idle)
     val agentPhase: StateFlow<AgentPhase> = _agentPhase.asStateFlow()
+
+    private val _bitAgentEvents = kotlinx.coroutines.flow.MutableSharedFlow<com.bit.ui.bitbot.BitAgentEvent>(extraBufferCapacity = 64)
+    val bitAgentEvents: kotlinx.coroutines.flow.SharedFlow<com.bit.ui.bitbot.BitAgentEvent> = _bitAgentEvents
+
+    fun emitBitEvent(event: com.bit.ui.bitbot.BitAgentEvent) {
+        _bitAgentEvents.tryEmit(event)
+    }
 
     /** Structured progress events for rich step-card rendering (parallel to thinkingLog). */
     private val _agentStepEvents = MutableStateFlow<List<com.bit.models.messages.StepEvent>>(emptyList())
@@ -871,6 +914,14 @@ class ChatViewModel @Inject constructor(
     // ==================== Auto-restore last chat ====================
 
     init {
+        // Register listener bridge for background notification approvals and quick replies
+        com.bit.agent.runtime.AgentRuntimeCoordinator.registerListeners(
+            onApprove = { rememberForSession -> approvePendingAgentStep(rememberForSession) },
+            onDeny = { denyPendingAgentStep() },
+            onAnswer = { answer -> answerAgentQuestion(answer) },
+            onStop = { stop() }
+        )
+
         // Bidirectional synchronization of HuggingFace token on startup
         viewModelScope.launch {
             try {
@@ -1258,6 +1309,7 @@ class ChatViewModel @Inject constructor(
             trimmedPrompt
         }
         if (effectivePrompt.isBlank()) return
+        emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.UserSend)
         if (!isAnyTextModelLoaded) {
             val hint = if (isAnyImageModelLoaded)
                 "You have an image model loaded — switch to image mode, or load a text model for chat"
@@ -1358,8 +1410,8 @@ class ChatViewModel @Inject constructor(
                             createdId = id
                             _currentChatId.value = id
                             // Immediate title from user prompt (kills "New Chat" spam immediately)
-                            val instantTitle = prompt.trim().replace("\n", " ").take(35).trim()
-                            if (instantTitle.isNotBlank()) {
+                            val instantTitle = prompt.trim().replace("\n", " ").take(45).trim()
+                            if (instantTitle.isNotBlank() && !isSimpleGreetingOrPleasantry(prompt)) {
                                 chatManager.updateChatTitle(id, instantTitle)
                                 AppStateManager.chatRefreshed()
                             }
@@ -1498,6 +1550,21 @@ class ChatViewModel @Inject constructor(
     // Keep old name as alias for backward compatibility with callers
     fun sendTextMessage(prompt: String) = sendChat(prompt)
 
+    fun isSimpleGreetingOrPleasantry(query: String): Boolean {
+        val clean = query.trim().lowercase().replace(Regex("[!.,?]+$"), "")
+        if (clean.length < 2) return true
+        val greetings = setOf(
+            "hi", "hey", "heyy", "heyyy", "hello", "yo", "sup", "howdy", "hola",
+            "good morning", "good evening", "good afternoon", "good night",
+            "thanks", "thank you", "ok", "okay", "bye", "goodbye", "who are you",
+            "what is your name", "help", "test", "ping", "casual greeting"
+        )
+        if (clean in greetings) return true
+        val words = clean.split("\\s+".toRegex()).filter { it.isNotBlank() }
+        if (words.size <= 2 && words.first() in greetings) return true
+        return false
+    }
+
     private fun shouldQueryRag(query: String): Boolean {
         val clean = query.trim().lowercase()
         if (clean.length < 5) return false
@@ -1619,8 +1686,8 @@ class ChatViewModel @Inject constructor(
                     chatManager.createNewChat().onSuccess { id ->
                         createdId = id
                         _currentChatId.value = id
-                        val instantTitle = prompt.trim().replace("\n", " ").take(35).trim()
-                        if (instantTitle.isNotBlank()) {
+                        val instantTitle = prompt.trim().replace("\n", " ").take(45).trim()
+                        if (instantTitle.isNotBlank() && !isSimpleGreetingOrPleasantry(prompt)) {
                             chatManager.updateChatTitle(id, instantTitle)
                             AppStateManager.chatRefreshed()
                         }
@@ -1773,7 +1840,7 @@ class ChatViewModel @Inject constructor(
                                         } else {
                                             resultBuilder.toString()
                                         }
-                                        _streamingAssistantMessage.value = output
+                                        _streamingAssistantMessage.value = filterToolCallSyntax(output)
                                         lastEmitTime = now
                                     }
                                 },
@@ -1789,7 +1856,7 @@ class ChatViewModel @Inject constructor(
                                         } else {
                                             resultBuilder.toString()
                                         }
-                                        _streamingAssistantMessage.value = output
+                                        _streamingAssistantMessage.value = filterToolCallSyntax(output)
                                         lastEmitTime = now
                                     }
                                 }
@@ -2003,6 +2070,18 @@ class ChatViewModel @Inject constructor(
                     toolArguments = args,
                     approvalState = com.bit.agent.harness.model.ToolApprovalState.Pending
                 )
+                val alert = com.bit.agent.runtime.AgentPendingAlert(
+                    sessionId = _currentChatId.value ?: "current",
+                    toolName = toolName,
+                    headline = "Approval required: $toolName",
+                    detail = when {
+                        toolName.contains("shell", ignoreCase = true) -> com.bit.agent.loop.AgentLoop.extractCommandString(args)
+                        toolName.equals("ask_user", ignoreCase = true) -> try { org.json.JSONObject(args).optString("question") } catch (_: Exception) { args }
+                        else -> args
+                    },
+                    isQuestion = toolName.equals("ask_user", ignoreCase = true)
+                )
+                com.bit.agent.runtime.AgentRuntimeCoordinator.setPendingAlert(alert)
                 deferred.await()
             },
             alwaysAllowedPrefixes = {
@@ -2011,7 +2090,9 @@ class ChatViewModel @Inject constructor(
             },
             isToolSensitive = { name, args ->
                 val tool = harnessEngine.toolRegistry?.tools()?.firstOrNull { it.definition.function.name == name }
-                tool?.needsApproval(args) == true
+                name in setOf("browser_navigate", "browser_click", "browser_type", "browser_eval") ||
+                    name.startsWith("browser_") ||
+                    tool?.needsApproval(args) == true
             }
         )
     }
@@ -2064,6 +2145,8 @@ class ChatViewModel @Inject constructor(
         isRegeneration: Boolean = false
     ) {
         AppStateManager.setGeneratingText()
+        com.bit.service.BitAgentService.start(appContext)
+        com.bit.agent.runtime.AgentRuntimeCoordinator.setRunning(true, "Autonomous Agent running...")
         val appSettings = AppSettingsDataStore(appContext)
         // ── TTFT optimization: parallelize DataStore reads ──
         val (globalPrepend, globalPostpend) = withContext(Dispatchers.IO) {
@@ -2129,14 +2212,16 @@ class ChatViewModel @Inject constructor(
             expanded = false
         )
 
-        val isTooTinyForTools = if (activeProviderType == ProviderType.API || isAgentMode.value) {
+        val isSlm = ActiveModelSession.isSlmTier.value
+        val hasToolIntent = hasLiveOrToolIntent(prompt)
+        val isGatedOutForTools = if (activeProviderType == ProviderType.API || isAgentMode.value) {
             false
         } else {
-            ActiveModelSession.isSubBillion.value
+            isSlm && !hasToolIntent
         }
         val hasTools = PluginManager.hasEnabledTools()
                 && (isAgentMode.value || PluginManager.isToolCallingModelLoaded.value || activeProviderType == ProviderType.API)
-                && !isTooTinyForTools
+                && !isGatedOutForTools
 
         val steps = mutableListOf<ToolChainStepData>()
         val executedToolCache = mutableMapOf<String, String>()
@@ -2180,7 +2265,7 @@ class ChatViewModel @Inject constructor(
                 thinkingBudgetTokens = cfg.thinkingBudget,
                 temperature = effectiveTemp,
                 topP = effectiveTopP,
-                maxTokens = if (cfg.maxTokens > 0) cfg.maxTokens else 4096
+                maxTokens = if (cfg.maxTokens > 0) cfg.maxTokens else 8192
             )
         }
         val activeProviderForLoop = remoteCfg?.let { cfg ->
@@ -2218,7 +2303,8 @@ class ChatViewModel @Inject constructor(
                 emitStepEvent(com.bit.agent.harness.event.StepEvent.Finished(
                     id = id,
                     ok = true,
-                    atMs = now
+                    atMs = now,
+                    detail = _reasoningText.value.ifBlank { null }
                 ))
                 thinkId = null
             }
@@ -2254,10 +2340,15 @@ class ChatViewModel @Inject constructor(
             val modelSystemPrompt = getCurrentModelSystemPrompt(userQuery = prompt, hasTools = hasTools)
             val assembledPrompt = harnessEngine.promptAssembler?.assemblePrompt(modelSystemPrompt) ?: modelSystemPrompt
             val fullSystemPrompt = if (isAgentMode.value) {
-                if (assembledPrompt.isNotBlank()) {
-                    "${com.bit.agent.loop.AgentLoop.DEFAULT_AGENT_SYSTEM_PROMPT}\n\n$assembledPrompt"
+                val agentBase = if (ActiveModelSession.isSlmTier.value) {
+                    com.bit.agent.loop.AgentLoop.COMPACT_SLM_AGENT_PROMPT
                 } else {
                     com.bit.agent.loop.AgentLoop.DEFAULT_AGENT_SYSTEM_PROMPT
+                }
+                if (assembledPrompt.isNotBlank()) {
+                    "$agentBase\n\n$assembledPrompt"
+                } else {
+                    agentBase
                 }
             } else {
                 assembledPrompt
@@ -2267,9 +2358,44 @@ class ChatViewModel @Inject constructor(
                 prompt = fullPrompt,
                 history = history,
                 systemPrompt = fullSystemPrompt,
-                onThoughtDelta = onThoughtDelta,
-                onTextDelta = onTextDelta,
+                onThoughtDelta = { thought, acc ->
+                    emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Thinking)
+                    onThoughtDelta(thought, acc)
+                },
+                onTextDelta = { text ->
+                    emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Token)
+                    onTextDelta(text)
+                },
+                onToolCallChunk = { callId, toolName, chunk ->
+                    val toolNorm = toolName.lowercase().trim()
+                    if (com.bit.agent.harness.coding.LiveCodePreview.supportedTools.any { toolNorm.contains(it) || it.contains(toolNorm) }) {
+                        viewModelScope.launch {
+                            val draft = liveCodeTracker.onToolDelta(callId, toolName, chunk)
+                            if (draft != null) {
+                                _liveCodeDraft.value = draft
+                            }
+                        }
+                    }
+                },
                 onStepStarted = { toolName, args ->
+                    val detailText = when {
+                        "search" in toolName.lowercase() || "web" in toolName.lowercase() -> {
+                            val query = try { JSONObject(args).optString("query") } catch (_: Exception) { "" }
+                            if (query.isNotBlank()) "Searching web for \"${query.take(28)}\"…" else "Searching the web…"
+                        }
+                        "browser" in toolName.lowercase() -> "Browsing page…"
+                        "read" in toolName.lowercase() || "slice" in toolName.lowercase() || "grep" in toolName.lowercase() -> {
+                            val path = try { JSONObject(args).optString("path", JSONObject(args).optString("file", "")) } catch (_: Exception) { "" }
+                            if (path.isNotBlank()) "Reading ${path.substringAfterLast('/')}…" else "Reading project files…"
+                        }
+                        "write" in toolName.lowercase() || "edit" in toolName.lowercase() -> {
+                            val path = try { JSONObject(args).optString("path", JSONObject(args).optString("file", "")) } catch (_: Exception) { "" }
+                            if (path.isNotBlank()) "Writing ${path.substringAfterLast('/')}…" else "Editing workspace files…"
+                        }
+                        "shell" in toolName.lowercase() -> "Running command…"
+                        else -> "Working on it…"
+                    }
+                    emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.ToolStart(toolName, detailText))
                     val now = System.currentTimeMillis()
                     closeThink(now)
                     val toolStepId = "tool_${turnId}_${steps.size}_${toolName}"
@@ -2302,6 +2428,15 @@ class ChatViewModel @Inject constructor(
                         toolArgs = argsMap,
                         uiModel = uiModel
                     ))
+                    val toolNorm = toolName.lowercase().trim()
+                    if (com.bit.agent.harness.coding.LiveCodePreview.supportedTools.any { toolNorm.contains(it) || it.contains(toolNorm) }) {
+                        viewModelScope.launch {
+                            val draft = liveCodeTracker.onToolReady(toolStepId, toolName, args)
+                            if (draft != null) {
+                                _liveCodeDraft.value = draft
+                            }
+                        }
+                    }
                     AppStateManager.setExecutingPlugin("", toolName)
                     _agentPhase.value = AgentPhase.Executing
                 },
@@ -2309,6 +2444,18 @@ class ChatViewModel @Inject constructor(
                     val now = System.currentTimeMillis()
                     val toolStepId = "tool_${turnId}_${steps.size}_${toolName}"
                     val uiModel = com.bit.agent.presentation.ToolResultPresenter.present(toolName, output, args)
+                    val toolNorm = toolName.lowercase().trim()
+                    if (com.bit.agent.harness.coding.LiveCodePreview.supportedTools.any { toolNorm.contains(it) || it.contains(toolNorm) }) {
+                        viewModelScope.launch {
+                            val draft = liveCodeTracker.onToolReady(toolStepId, toolName, args)
+                            if (draft != null) {
+                                _liveCodeDraft.value = draft.copy(
+                                    stage = if (success) com.bit.agent.harness.coding.CodeDraftStage.SAVED
+                                    else com.bit.agent.harness.coding.CodeDraftStage.FAILED
+                                )
+                            }
+                        }
+                    }
                     val chips = when (uiModel) {
                         is com.bit.agent.presentation.ToolUiModel.WebSearchUi -> uiModel.results.map { s ->
                             com.bit.agent.harness.event.SourceChip(
@@ -2388,6 +2535,14 @@ class ChatViewModel @Inject constructor(
                 }
             )
 
+            if (loopResult.exitReason == com.bit.agent.loop.AgentLoopExitReason.FINAL_ANSWER) {
+                emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Done)
+            } else if (loopResult.systemError != null || loopResult.exitReason == com.bit.agent.loop.AgentLoopExitReason.ERROR) {
+                emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Error(loopResult.systemError))
+            } else {
+                emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Done)
+            }
+
             closeThink(System.currentTimeMillis())
             emitStepEvent(com.bit.agent.harness.event.StepEvent.Completed(System.currentTimeMillis()))
 
@@ -2420,6 +2575,13 @@ class ChatViewModel @Inject constructor(
             }
             _streamingAssistantMessage.value = cleanResponse
             viewModelScope.launch { updateContextUsageState() }
+            if (loopResult.exitReason == com.bit.agent.loop.AgentLoopExitReason.FINAL_ANSWER) {
+                emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Done)
+            } else if (loopResult.systemError != null || loopResult.exitReason == com.bit.agent.loop.AgentLoopExitReason.ERROR) {
+                emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Error(loopResult.systemError))
+            } else {
+                emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Done)
+            }
 
             if (convertedSteps.isNotEmpty()) {
                 _agentPhase.value = AgentPhase.Complete
@@ -2523,9 +2685,9 @@ class ChatViewModel @Inject constructor(
                 // Issue 1 Loop Guard: If an identical call repeats, don't re-execute.
                 // Return cached result with note: "Already ran this, use the previous output to answer."
                 if (executedToolCache.containsKey(callKey)) {
-                    Log.w(TAG, "Tool loop guard: repeated identical call $callKey, returning cached output.")
+                    Log.w(TAG, "Tool loop guard: repeated identical call $callKey, circuit breaker triggered.")
                     val cachedResult = executedToolCache[callKey] ?: ""
-                    val cachedNotice = "Already ran this, use the previous output to answer:\n$cachedResult"
+                    val cachedNotice = "You already have this information above; synthesize your final answer.\n$cachedResult"
                     val stepLabel = com.bit.agent.harness.event.labelForTool(normalizedName)
                     val cachedStep = ToolChainStepData(
                         round = steps.size + 1,
@@ -2545,8 +2707,9 @@ class ChatViewModel @Inject constructor(
                             activeToolLabel = null
                         )
                     }
-                    toolExecuted = true
-                    continue
+                    // Stop further tool execution loops: force immediate final answer synthesis
+                    toolExecuted = false
+                    break
                 }
 
                 if (repeatCount >= maxToolCallRepeats) {
@@ -3020,7 +3183,8 @@ class ChatViewModel @Inject constructor(
                                             put("tool_calls", histCallsArray)
                                         })
                                         val histRaw = SearchResultFormatter.format(histStep.result, appContext)
-                                        val histFormatted = if (histRaw.length > 1500) histRaw.take(1500) + "\n...[output truncated]" else histRaw
+                                        val maxHistObsLen = if (ActiveModelSession.isSlmTier.value) 400 else 1200
+                                        val histFormatted = if (histRaw.length > maxHistObsLen) histRaw.take(maxHistObsLen) + "\n...[output truncated]" else histRaw
                                         result.add(JSONObject().apply {
                                             put("role", "tool")
                                             put("tool_call_id", histCallId)
@@ -3069,9 +3233,13 @@ class ChatViewModel @Inject constructor(
                 put("tool_calls", stepCallsArray)
             })
             
-            // Format the search result or tool result using SearchResultFormatter!
+            // Dynamic tool observation budgeting for SLMs
+            val isSlmBudget = ActiveModelSession.isSlmTier.value
+            val maxHistObs = if (isSlmBudget) 400 else 1200
+            val maxActiveObs = if (isSlmBudget) 800 else 1800
+
             val rawFormatted = SearchResultFormatter.format(step.result, appContext)
-            val formattedResult = if (rawFormatted.length > 1500) rawFormatted.take(1500) + "\n...[output truncated to conserve context]" else rawFormatted
+            val formattedResult = if (rawFormatted.length > maxActiveObs) rawFormatted.take(maxActiveObs) + "\n...[output truncated to conserve context]" else rawFormatted
             val isFailed = !step.success || step.result.contains("not found", ignoreCase = true) || step.result.startsWith("Error", ignoreCase = true)
             val contentText = when {
                 isFailed -> {
@@ -3112,6 +3280,24 @@ class ChatViewModel @Inject constructor(
         } catch (_: Exception) {
             false
         }
+    }
+
+    /** Lightweight keyword/intent detector to dynamically allow tools for SLMs in Chat Mode without KV bloat */
+    private fun hasLiveOrToolIntent(prompt: String): Boolean {
+        val lower = prompt.lowercase()
+        val words = lower.split(Regex("[^a-zA-Z0-9_]+")).filter { it.isNotBlank() }.toSet()
+        val toolIntentWords = setOf(
+            "search", "web", "news", "weather", "price", "stock", "stocks", "latest",
+            "current", "today", "yesterday", "tonight", "live", "update", "updates",
+            "find", "lookup", "google", "browse", "url", "http", "https", "link",
+            "file", "files", "read", "workspace", "terminal", "calculate", "calc"
+        )
+        val toolIntentPhrases = listOf(
+            "what is the latest", "who won", "what happened", "current price",
+            "latest news", "search the web", "search for", "use tool", "use web search",
+            "read file", "open file", "look up"
+        )
+        return words.any { it in toolIntentWords } || toolIntentPhrases.any { lower.contains(it) }
     }
 
     private fun extractCandidateUrlsFromSearchResult(toolResult: com.bit.plugins.MultiTurnToolResult): List<String> {
@@ -3230,6 +3416,8 @@ class ChatViewModel @Inject constructor(
         val thinkBuilder = java.lang.StringBuilder()
         val toolCalls = mutableListOf<Pair<String, String>>()
         var lastEmitTime = 0L
+        var repetitionTrimIndex = -1
+        var lastRepCheckLen = 0
         val thinkingActive = _thinkingModeEnabled.value
         val thinkParser = StreamingThinkTagParser(assumeThinking = false)
 
@@ -3242,18 +3430,39 @@ class ChatViewModel @Inject constructor(
                         content = event.text,
                         thinkingEnabled = thinkingActive,
                         onText = { text ->
-                            onTextDelta?.invoke(text)
-                            textBuilder.append(text)
-                            val now = System.currentTimeMillis()
-                            if (now - lastEmitTime >= STREAMING_THROTTLE_MS) {
-                                val hasThink = textBuilder.contains("<think>") || textBuilder.contains("</think>")
-                                val output = if (thinkBuilder.isNotEmpty() && !hasThink) {
-                                    "<think>${thinkBuilder}</think>\n\n${textBuilder}"
-                                } else {
-                                    textBuilder.toString()
+                            if (repetitionTrimIndex < 0) {
+                                onTextDelta?.invoke(text)
+                                textBuilder.append(text)
+
+                                // Check for pseudo-turn termination (User: / Human: loop)
+                                val pseudoIdx = findPseudoTurnStopIndex(textBuilder.toString())
+                                if (pseudoIdx >= 0) {
+                                    Log.w(TAG, "Pseudo-turn loop detected at $pseudoIdx chars, stopping generation")
+                                    repetitionTrimIndex = pseudoIdx
+                                    textBuilder.setLength(pseudoIdx)
+                                    LlmModelWorker.ggufStopGeneration()
+                                } else if (textBuilder.length - lastRepCheckLen >= REPETITION_CHECK_INTERVAL) {
+                                    lastRepCheckLen = textBuilder.length
+                                    val repIdx = detectRepetitionTrimIndex(textBuilder.toString())
+                                    if (repIdx >= 0) {
+                                        Log.w(TAG, "Repetition loop detected at $repIdx chars, stopping generation")
+                                        repetitionTrimIndex = repIdx
+                                        textBuilder.setLength(repIdx)
+                                        LlmModelWorker.ggufStopGeneration()
+                                    }
                                 }
-                                _streamingAssistantMessage.value = output
-                                lastEmitTime = now
+
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmitTime >= STREAMING_THROTTLE_MS) {
+                                    val hasThink = textBuilder.contains("<think>") || textBuilder.contains("</think>")
+                                    val output = if (thinkBuilder.isNotEmpty() && !hasThink) {
+                                        "<think>${thinkBuilder}</think>\n\n${textBuilder}"
+                                    } else {
+                                        textBuilder.toString()
+                                    }
+                                    _streamingAssistantMessage.value = filterToolCallSyntax(output)
+                                    lastEmitTime = now
+                                }
                             }
                         },
                         onThought = { thought -> 
@@ -3275,7 +3484,7 @@ class ChatViewModel @Inject constructor(
                                 } else {
                                     textBuilder.toString()
                                 }
-                                _streamingAssistantMessage.value = output
+                                _streamingAssistantMessage.value = filterToolCallSyntax(output)
                                 lastEmitTime = now
                             }
                         }
@@ -3293,8 +3502,10 @@ class ChatViewModel @Inject constructor(
                 is GenerationEvent.Done -> {
                     thinkParser.flush(
                         onText = {
-                            onTextDelta?.invoke(it)
-                            textBuilder.append(it)
+                            if (repetitionTrimIndex < 0) {
+                                onTextDelta?.invoke(it)
+                                textBuilder.append(it)
+                            }
                         },
                         onThought = {
                             thinkBuilder.append(it)
@@ -3307,6 +3518,9 @@ class ChatViewModel @Inject constructor(
                             }
                         }
                     )
+                    if (repetitionTrimIndex in 0 until textBuilder.length) {
+                        textBuilder.setLength(repetitionTrimIndex)
+                    }
                     val hasThink = textBuilder.contains("<think>") || textBuilder.contains("</think>")
                     val output = if (thinkBuilder.isNotEmpty() && !hasThink) {
                         "<think>${thinkBuilder}</think>\n\n${textBuilder}"
@@ -3319,6 +3533,9 @@ class ChatViewModel @Inject constructor(
             }
         }
 
+        if (repetitionTrimIndex in 0 until textBuilder.length) {
+            textBuilder.setLength(repetitionTrimIndex)
+        }
         val hasThink = textBuilder.contains("<think>") || textBuilder.contains("</think>")
         val text = if (thinkBuilder.isNotEmpty() && !hasThink) "<think>${thinkBuilder}</think>\n\n${textBuilder.toString().trim()}" else textBuilder.toString().trim()
         val finalToolCalls = mutableListOf<Pair<String, String>>()
@@ -3614,6 +3831,39 @@ class ChatViewModel @Inject constructor(
 
     // ==================== LLM Generation Helpers ====================
 
+    private val PSEUDO_TURN_REGEX = Regex(
+        "(?i)(?:\\r?\\n|^)\\s*(?:user|human|question|q|###\\s*user|###\\s*human|###\\s*instruction|<\\|im_start\\|>user|<\\|user\\>|\\[INST\\])\\s*[:\\n]"
+    )
+
+    /**
+     * Detect if the generated text begins a pseudo-turn (e.g. low-parameter models
+     * simulating "User:" / "Human:" prompts and answering themselves in an infinite loop).
+     * Returns the character index to cut the text at, or -1 if no pseudo-turn detected.
+     */
+    private fun findPseudoTurnStopIndex(text: String): Int {
+        if (text.length < 10) return -1
+
+        val matches = PSEUDO_TURN_REGEX.findAll(text)
+        for (match in matches) {
+            val start = match.range.first
+            val before = text.substring(0, start)
+            
+            // Check if inside markdown code block
+            val backtickCount = before.split("```").size - 1
+            if (backtickCount % 2 != 0) continue
+
+            // Check if inside unclosed think block
+            val lastThinkOpen = before.lastIndexOf("<think>")
+            val lastThinkClose = before.lastIndexOf("</think>")
+            if (lastThinkOpen != -1 && (lastThinkClose == -1 || lastThinkClose < lastThinkOpen)) {
+                continue
+            }
+
+            return start
+        }
+        return -1
+    }
+
     /**
      * Detect if text ends with a repeating pattern (common with small models).
      * Returns the index to trim to (keep one copy of the pattern), or -1 if no repetition.
@@ -3714,6 +3964,10 @@ class ChatViewModel @Inject constructor(
                     when (event) {
                         is StreamEvent.TextChunk -> {
                             resultBuilder.append(event.text)
+                            val pseudoIdx = findPseudoTurnStopIndex(resultBuilder.toString())
+                            if (pseudoIdx >= 0) {
+                                resultBuilder.setLength(pseudoIdx)
+                            }
                             _streamingAssistantMessage.value = resultBuilder.toString()
                         }
                         is StreamEvent.ToolCallRequest -> {
@@ -3735,7 +3989,11 @@ class ChatViewModel @Inject constructor(
                 throw e
             }
             
-            val result = resultBuilder.toString().trim()
+            var result = resultBuilder.toString().trim()
+            val finalPseudoIdx = findPseudoTurnStopIndex(result)
+            if (finalPseudoIdx >= 0) {
+                result = result.substring(0, finalPseudoIdx).trim()
+            }
             _streamingAssistantMessage.value = result
             
             if (nativeToolCalls.isEmpty() && result.isNotBlank()) {
@@ -3788,7 +4046,7 @@ class ChatViewModel @Inject constructor(
                                     } else {
                                         resultBuilder.toString()
                                     }
-                                    _streamingAssistantMessage.value = output
+                                    _streamingAssistantMessage.value = filterToolCallSyntax(output)
                                     lastEmitTime = now
                                 }
                             },
@@ -3810,21 +4068,30 @@ class ChatViewModel @Inject constructor(
                                     } else {
                                         resultBuilder.toString()
                                     }
-                                    _streamingAssistantMessage.value = output
+                                    _streamingAssistantMessage.value = filterToolCallSyntax(output)
                                     lastEmitTime = now
                                 }
                             }
                         )
                     }
 
-                    // Periodically check for repetition loops
-                    if (repetitionTrimIndex < 0 && resultBuilder.length - lastRepCheckLen >= REPETITION_CHECK_INTERVAL) {
-                        lastRepCheckLen = resultBuilder.length
-                        val trimIdx = detectRepetitionTrimIndex(resultBuilder.toString())
-                        if (trimIdx >= 0) {
-                            Log.w(TAG, "Repetition loop detected at ~$trimIdx chars, stopping generation")
-                            repetitionTrimIndex = trimIdx
+                    // Periodically check for pseudo-turn boundary and repetition loops
+                    if (repetitionTrimIndex < 0) {
+                        val pseudoIdx = findPseudoTurnStopIndex(resultBuilder.toString())
+                        if (pseudoIdx >= 0) {
+                            Log.w(TAG, "Pseudo-turn boundary detected at $pseudoIdx chars, stopping generation")
+                            repetitionTrimIndex = pseudoIdx
+                            resultBuilder.setLength(pseudoIdx)
                             LlmModelWorker.ggufStopGeneration()
+                        } else if (resultBuilder.length - lastRepCheckLen >= REPETITION_CHECK_INTERVAL) {
+                            lastRepCheckLen = resultBuilder.length
+                            val trimIdx = detectRepetitionTrimIndex(resultBuilder.toString())
+                            if (trimIdx >= 0) {
+                                Log.w(TAG, "Repetition loop detected at ~$trimIdx chars, stopping generation")
+                                repetitionTrimIndex = trimIdx
+                                resultBuilder.setLength(trimIdx)
+                                LlmModelWorker.ggufStopGeneration()
+                            }
                         }
                     }
                 }
@@ -4041,7 +4308,7 @@ class ChatViewModel @Inject constructor(
                                 } else {
                                     textBuilder.toString()
                                 }
-                                _streamingAssistantMessage.value = output
+                                _streamingAssistantMessage.value = filterToolCallSyntax(output)
                                 lastEmitTime = now
                             }
                         },
@@ -4057,7 +4324,7 @@ class ChatViewModel @Inject constructor(
                                 } else {
                                     textBuilder.toString()
                                 }
-                                _streamingAssistantMessage.value = output
+                                _streamingAssistantMessage.value = filterToolCallSyntax(output)
                                 lastEmitTime = now
                             }
                         }
@@ -4110,41 +4377,20 @@ class ChatViewModel @Inject constructor(
         return toolCalls
     }
 
-    /** Parse multiple tool calls from text output (handles various formats). */
+    /** Parse multiple tool calls from text output (delegates to ModelPromptRegistry). */
     private fun parseToolCallsFromText(text: String): List<Pair<String, String>>? {
-        val results = mutableListOf<Pair<String, String>>()
+        val modelId = currentModelId ?: ""
+        val fallbackQuery = currentUserMessage?.content?.content
+            ?.replace(Regex("(?i)use\\s+web\\s+search\\s+tool\\s+to\\s+do\\s+that", RegexOption.IGNORE_CASE), "")
+            ?.replace(Regex("(?i)use\\s+web\\s+search\\s+tool", RegexOption.IGNORE_CASE), "")
+            ?.replace(Regex("(?i)use\\s+tools?", RegexOption.IGNORE_CASE), "")
+            ?.replace(Regex("(?i)search\\s+the\\s+web\\s+for", RegexOption.IGNORE_CASE), "")
+            ?.trim('?', ' ', '.', '!', '\n', '\t')
+            ?.takeIf { it.isNotBlank() }
+            ?: "latest news"
 
-        // Try: single tool call via existing parser
-        tryParseToolCallFromContent(text)?.let { (name, args) ->
-            results.add(Pair(name, args))
-        }
-
-        // Try: JSON array with tool_calls containing multiple entries
-        if (results.isEmpty()) {
-            try {
-                val json = JSONObject(text.trim())
-                val toolCallsArray = json.optJSONArray("tool_calls")
-                if (toolCallsArray != null) {
-                    for (i in 0 until toolCallsArray.length()) {
-                        val call = toolCallsArray.getJSONObject(i)
-                        val name = call.getString("name")
-                        val args = call.getJSONObject("arguments").toString()
-                        results.add(Pair(name, JSONObject().apply {
-                            put("tool_calls", JSONArray().apply {
-                                put(JSONObject().apply {
-                                    put("name", name)
-                                    put("arguments", JSONObject(args))
-                                })
-                            })
-                        }.toString()))
-                    }
-                }
-            } catch (e: Exception) {
-                Log.d(TAG, "Multi-tool JSON parse failed: ${e.message}")
-            }
-        }
-
-        return results.takeIf { it.isNotEmpty() }
+        val parsed = com.bit.prompt.ModelPromptRegistry.parseAnyToolCalls(text, modelId = modelId, fallbackQuery = fallbackQuery)
+        return parsed.takeIf { it.isNotEmpty() }
     }
 
     /**
@@ -4208,17 +4454,17 @@ class ChatViewModel @Inject constructor(
             compiledPrompt = compiledPrompt.replace(key, value)
         }
 
-        val isSubBillion = ActiveModelSession.isSubBillion.value
+        val isSlm = ActiveModelSession.isSlmTier.value
         val isSmall = ActiveModelSession.isSmallModel.value
 
-        if (isSubBillion && modelSpecificPrompt == null) {
+        if (isSlm && modelSpecificPrompt == null) {
             // Sub-1B models (e.g. LFM2 350M, Qwen2.5 0.5B, SmolLM) cannot handle long system prompts or XML tags.
             // Provide a direct, tier-optimized prompt and gate memory context strictly.
             val memorySnippet = if (activeMemoryText.isNotBlank()) "\n\nRelevant user facts:\n$activeMemoryText" else ""
             compiledPrompt = """
                 You are Bit, a helpful, private assistant running locally on the user's phone.
                 Reply briefly, naturally, and directly.
-                If the user greets you, greet them warmly in one sentence.
+                Do not give canned or robotic welcome messages.
             """.trimIndent() + memorySnippet
         } else {
             // Strip empty memory XML context and empty memory instructions if there are no notes
@@ -4309,6 +4555,7 @@ class ChatViewModel @Inject constructor(
             if (isLocalGguf && hasTools && PluginManager.hasEnabledTools()) {
                 val isCompact = modelContextBudget <= 4096
                 val isQwen3 = modelId.contains("qwen3", ignoreCase = true)
+                val isMiniCpm = modelId.contains("minicpm", ignoreCase = true)
                 val toolsContent = if (isCompact) {
                     PluginManager.getToolSignaturesText()
                 } else {
@@ -4319,21 +4566,8 @@ class ChatViewModel @Inject constructor(
                     toolsJsonArray.toString()
                 }
 
-                if (isQwen3) {
-                    append("<tools>\n")
-                    append(toolsContent)
-                    append("\n</tools>\n\n")
-                    append("TOOL DISPATCH & RESPONSE RULES:\n")
-                    append("1. If user requests MCP or asks about repositories/git/branches/commits, prioritize MCP tools (e.g. GitHub/Git tools) before searching the web.\n")
-                    append("2. Avoid redundant web search loops for repository names. Once tool data is obtained, proceed to answer.\n")
-                    append("3. ALWAYS synthesize and output a complete natural-language answer to the user summarizing all gathered tool data.\n\n")
-                } else {
-                    append("Tool Schema Injection:\n")
-                    append("You have access to the following tools. Wrap tool calls in <tool_call>{\"name\": \"tool_name\", \"arguments\": {\"arg\": \"val\"}}</tool_call>\n")
-                    append("Available tools:\n")
-                    append(toolsContent)
-                    append("\n\n")
-                }
+                val formatter = com.bit.prompt.ModelPromptRegistry.resolveFormatter(modelId)
+                append(formatter.formatToolSchema(toolsContent))
             }
         }
     }
@@ -4553,71 +4787,20 @@ class ChatViewModel @Inject constructor(
     }
 
     /**
-     * Try to parse a tool call from generated token content.
-     * Handles Qwen XML format, JSON tool_calls array, and direct JSON objects.
+     * Try to parse a tool call from generated token content (delegates to ModelPromptRegistry).
      */
     private fun tryParseToolCallFromContent(content: String): Pair<String, String>? {
-        try {
-            // Format 1: Qwen <tool_call> XML tags
-            val toolCallXmlRegex = Regex(
-                "<tool_call>\\s*(\\{.*?\\})\\s*</tool_call>",
-                RegexOption.DOT_MATCHES_ALL
-            )
-            val xmlMatch = toolCallXmlRegex.find(content)
-            if (xmlMatch != null) {
-                val jsonStr = xmlMatch.groupValues[1]
-                val json = JSONObject(jsonStr)
-                val name = json.getString("name")
-                val argsJson = JSONObject().apply {
-                    put("tool_calls", JSONArray().apply {
-                        put(JSONObject().apply {
-                            put("name", name)
-                            put("arguments", json.getJSONObject("arguments"))
-                        })
-                    })
-                }.toString()
-                return Pair(name, argsJson)
-            }
+        val modelId = currentModelId ?: ""
+        val fallbackQuery = currentUserMessage?.content?.content
+            ?.replace(Regex("(?i)use\\s+web\\s+search\\s+tool\\s+to\\s+do\\s+that", RegexOption.IGNORE_CASE), "")
+            ?.replace(Regex("(?i)use\\s+web\\s+search\\s+tool", RegexOption.IGNORE_CASE), "")
+            ?.replace(Regex("(?i)use\\s+tools?", RegexOption.IGNORE_CASE), "")
+            ?.replace(Regex("(?i)search\\s+the\\s+web\\s+for", RegexOption.IGNORE_CASE), "")
+            ?.trim('?', ' ', '.', '!', '\n', '\t')
+            ?.takeIf { it.isNotBlank() }
+            ?: "latest news"
 
-            // Format 2: JSON with tool_calls array
-            val toolCallsJsonRegex = Regex(
-                "\\{\\s*\"tool_calls\"\\s*:\\s*\\[.*?\\]\\s*\\}",
-                RegexOption.DOT_MATCHES_ALL
-            )
-            val jsonMatch = toolCallsJsonRegex.find(content)
-            if (jsonMatch != null) {
-                val jsonStr = jsonMatch.value
-                val json = JSONObject(jsonStr)
-                val toolCallsArray = json.getJSONArray("tool_calls")
-                if (toolCallsArray.length() > 0) {
-                    val firstCall = toolCallsArray.getJSONObject(0)
-                    val name = firstCall.getString("name")
-                    return Pair(name, jsonStr)
-                }
-            }
-
-            // Format 3: Direct JSON object with name and arguments
-            val directJsonRegex = Regex(
-                "\\{\\s*\"name\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"arguments\"\\s*:\\s*(\\{.*?\\})\\s*\\}",
-                RegexOption.DOT_MATCHES_ALL
-            )
-            val directMatch = directJsonRegex.find(content)
-            if (directMatch != null) {
-                val name = directMatch.groupValues[1]
-                val argsJson = JSONObject().apply {
-                    put("tool_calls", JSONArray().apply {
-                        put(JSONObject().apply {
-                            put("name", name)
-                            put("arguments", JSONObject(directMatch.groupValues[2]))
-                        })
-                    })
-                }.toString()
-                return Pair(name, argsJson)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to parse tool call from content: ${e.message}")
-        }
-        return null
+        return com.bit.prompt.ModelPromptRegistry.parseAnyToolCalls(content, modelId = modelId, fallbackQuery = fallbackQuery).firstOrNull()
     }
 
     /** Normalize tool name: "Web Scraping" → "web_scraping" */
@@ -4625,47 +4808,9 @@ class ChatViewModel @Inject constructor(
         return toolName.lowercase().replace(" ", "_").replace("-", "_")
     }
 
-    /** Filter out tool call syntax and code blocks from generated text. */
+    /** Filter out tool call syntax and code blocks from generated text (delegates to ModelPromptRegistry). */
     private fun filterToolCallSyntax(content: String): String {
-        var filtered = content
-        
-        // Rescue "final_answer", "answer", "text" from hallucinated JSON blocks before aggressive stripping
-        try {
-            val jsonBlocks = Regex("```json\\s*(\\{[^`]*\\})\\s*```", RegexOption.DOT_MATCHES_ALL).findAll(content)
-            for (match in jsonBlocks) {
-                try {
-                    val jsonObj = org.json.JSONObject(match.groupValues[1])
-                    val rescued = jsonObj.optString("final_answer").takeIf { it.isNotBlank() }
-                        ?: jsonObj.optString("answer").takeIf { it.isNotBlank() }
-                        ?: jsonObj.optString("text").takeIf { it.isNotBlank() }
-                    if (rescued != null) {
-                        filtered = filtered.replace(match.value, rescued)
-                    }
-                } catch (e: Exception) {}
-            }
-            
-            val nakedJsonBlocks = Regex("(\\{\\s*\"(?:final_answer|answer|text)\"\\s*:[^}]*\\})", RegexOption.DOT_MATCHES_ALL).findAll(filtered)
-            for (match in nakedJsonBlocks) {
-                try {
-                    val jsonObj = org.json.JSONObject(match.value)
-                    val rescued = jsonObj.optString("final_answer").takeIf { it.isNotBlank() }
-                        ?: jsonObj.optString("answer").takeIf { it.isNotBlank() }
-                        ?: jsonObj.optString("text").takeIf { it.isNotBlank() }
-                    if (rescued != null) {
-                        filtered = filtered.replace(match.value, rescued)
-                    }
-                } catch (e: Exception) {}
-            }
-        } catch (e: Exception) {}
-
-        filtered = filtered.replace(Regex("<tool_call>\\s*\\{.*?\\}\\s*</tool_call>", RegexOption.DOT_MATCHES_ALL), "")
-        filtered = filtered.replace(Regex("```json\\s*\\{[^`]*```", RegexOption.DOT_MATCHES_ALL), "")
-        filtered = filtered.replace(Regex("```\\s*\\{[^`]*```", RegexOption.DOT_MATCHES_ALL), "")
-        filtered = filtered.replace(Regex("\\{\\s*\"tool_calls\"\\s*:[^}]*\\}\\s*", RegexOption.DOT_MATCHES_ALL), "")
-        filtered = filtered.replace(Regex("\\{\\s*\"name\"\\s*:\\s*\"[^\"]+\"\\s*,\\s*\"arguments\"\\s*:\\s*\\{.*?\\}\\s*\\}", RegexOption.DOT_MATCHES_ALL), "")
-        filtered = filtered.trim()
-        filtered = filtered.replace(Regex("\\n{3,}"), "\n\n")
-        return filtered
+        return com.bit.prompt.ModelPromptRegistry.filterAllToolCallSyntax(content)
     }
 
     // ==================== Image Generation ====================
@@ -5199,9 +5344,12 @@ class ChatViewModel @Inject constructor(
             if (providerType == ProviderType.GGUF) {
                 return@launch
             }
+            if (isSimpleGreetingOrPleasantry(userPrompt)) {
+                return@launch
+            }
             val summaryText = "User: $userPrompt\nAssistant: ${assistantResponse.take(500)}"
-            val userMsg = "Generate a short title (5 words maximum) for this conversation:\n\n$summaryText\n\nRespond with ONLY the title text, no quotes, no punctuation, no explanation."
-            val systemMsg = "You are a title generator. Output only a short title in the same language as the conversation."
+            val userMsg = "Generate a short natural sentence title (3 to 6 words) capturing the main question or intent of this conversation (for example: 'Finding restaurants in Denmark', 'Learning how to fix memory leak'). Do NOT output isolated keywords or greetings like 'Casual Greeting'. Output ONLY the short sentence, no quotes, no period."
+            val systemMsg = "You are a conversational title generator. Output only a short, natural sentence title in the language of the conversation. Never output generic labels like 'Casual Greeting' or keyword lists."
 
             var generatedTitle = ""
 
@@ -5270,7 +5418,7 @@ class ChatViewModel @Inject constructor(
             }
             cleanTitle = cleanTitle.take(60).trim()
 
-            if (cleanTitle.isNotBlank()) {
+            if (cleanTitle.isNotBlank() && !cleanTitle.contains("Casual Greeting", ignoreCase = true) && !cleanTitle.contains("Greeting", ignoreCase = true)) {
                 chatManager.updateChatTitle(chatId, cleanTitle).onSuccess {
                     Log.d(TAG, "Successfully generated and saved title: '$cleanTitle'")
                     AppStateManager.chatRefreshed()
@@ -5316,6 +5464,8 @@ class ChatViewModel @Inject constructor(
 
     private fun resetStreamingState() {
         _isGenerating.value = false
+        com.bit.agent.runtime.AgentRuntimeCoordinator.setRunning(false, "Idle")
+        com.bit.service.BitAgentService.stop(appContext)
         if (isImageModelLoaded.value && !isTextModelLoaded.value) {
             _currentGenerationType.value = ModelType.IMAGE_GENERATION
         } else {
@@ -5341,7 +5491,17 @@ class ChatViewModel @Inject constructor(
         _agentSummary.value = null
         _currentRagContext.value = null
         _currentRagResults.value = emptyList()
+        _liveCodeDraft.value = null
+        liveCodeTracker.clear()
         com.bit.agent.harness.engine.ResearchSessionBus.clear()
+
+        // Check if user queued any follow-up messages while agent was running
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(250)
+            if (!_isGenerating.value && _queuedMessages.value.isNotEmpty()) {
+                dequeueAndSendNext()
+            }
+        }
     }
 
     // ==================== Generation Control ====================
@@ -5455,8 +5615,11 @@ class ChatViewModel @Inject constructor(
                 chatManager.addMessage(targetChatId, userMsg)
             }
 
-            if (!isSwitchingChat && !wasUserAdded && !_messages.contains(userMsg)) {
-                addMessageToState(userMsg)
+            if (!isSwitchingChat && !wasUserAdded) {
+                val alreadyPresent = _allMessages.any { it.role == Role.User && (it.msgId == userMsg.msgId || it.content.content == userMsg.content.content) }
+                if (!alreadyPresent) {
+                    addMessageToState(userMsg)
+                }
             }
 
             val assistantMessage = Messages(
@@ -5763,6 +5926,8 @@ class ChatViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
+        com.bit.agent.runtime.AgentRuntimeCoordinator.unregisterListeners()
+        com.bit.service.BitAgentService.stop(appContext)
         generationJob?.cancel()
         generationJob = null
     }

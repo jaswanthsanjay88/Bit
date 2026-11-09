@@ -80,6 +80,8 @@ fun WorkspaceDetailPage(
     val availableDistros by viewModel.availableDistros.collectAsStateWithLifecycle()
     val installedDistro by viewModel.installedDistro.collectAsStateWithLifecycle()
     val pythonVersion by viewModel.pythonVersion.collectAsStateWithLifecycle()
+    val gitVersion by viewModel.gitVersion.collectAsStateWithLifecycle()
+    val nodeVersion by viewModel.nodeVersion.collectAsStateWithLifecycle()
     val isProvisioningPython by viewModel.isProvisioningPython.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -305,6 +307,8 @@ fun WorkspaceDetailPage(
                         installProgress = installProgress,
                         installError = installError,
                         pythonVersion = pythonVersion,
+                        gitVersion = gitVersion,
+                        nodeVersion = nodeVersion,
                         isProvisioningPython = isProvisioningPython,
                         onInstallDistro = { distro ->
                             bitHaptics.pop()
@@ -621,6 +625,8 @@ private fun EnvironmentTabContent(
     installProgress: me.rerere.workspace.RootfsInstallProgress?,
     installError: String?,
     pythonVersion: String?,
+    gitVersion: String? = null,
+    nodeVersion: String? = null,
     isProvisioningPython: Boolean,
     onInstallDistro: (com.bit.repo.LinuxDistro) -> Unit,
     onInstallPython: () -> Unit,
@@ -772,6 +778,33 @@ private fun EnvironmentTabContent(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                Text("Git / gh CLI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                val gitText = if (gitVersion != null) gitVersion else if (isProvisioningPython) "Installing..." else "Ready"
+                                Text(
+                                    text = gitText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Node.js & npm", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                val nodeText = if (nodeVersion != null) nodeVersion else if (isProvisioningPython) "Installing..." else "Ready"
+                                Text(
+                                    text = nodeText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text("Rootfs Disk Usage", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(installedDistro.sizeText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                             }
@@ -787,7 +820,7 @@ private fun EnvironmentTabContent(
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Configuring Python runtime in background...",
+                            text = "Configuring developer tools (git, gh, node, npm, python3) in background...",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )

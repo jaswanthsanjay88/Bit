@@ -22,6 +22,7 @@ sealed class StreamEvent {
         val message: String get() = error.userMessage()
     }
     data class ToolCallRequest(val id: String, val name: String, val arguments: String, val signature: String? = null) : StreamEvent()
+    data class ToolCallChunk(val id: String, val name: String, val chunk: String) : StreamEvent()
     data class ToolCallsRequest(val calls: List<ToolCallRequest>) : StreamEvent()
     data class Retrying(val attempt: Int, val maxAttempts: Int) : StreamEvent()
     data class Finish(val finishReason: String?, val httpStatusCode: Int = 200) : StreamEvent()
@@ -119,7 +120,7 @@ data class OpenAiStreamOptions(
     @SerialName("include_usage") val includeUsage: Boolean = true
 )
 
-@Serializable
+@Serializable(with = OpenAiMessageSerializer::class)
 data class OpenAiMessage(
     val role: String,
     val content: List<OpenAiContentPart>,
@@ -127,6 +128,61 @@ data class OpenAiMessage(
     @SerialName("tool_call_id") val toolCallId: String? = null,
     @SerialName("reasoning_content") val reasoningContent: String? = null
 )
+
+object OpenAiMessageSerializer : kotlinx.serialization.KSerializer<OpenAiMessage> {
+    override val descriptor: kotlinx.serialization.descriptors.SerialDescriptor =
+        kotlinx.serialization.descriptors.buildClassSerialDescriptor("OpenAiMessage")
+
+    override fun serialize(encoder: kotlinx.serialization.encoding.Encoder, value: OpenAiMessage) {
+        val jsonOutput = encoder as? kotlinx.serialization.json.JsonEncoder
+            ?: throw kotlinx.serialization.SerializationException("Only Json supported")
+
+        val obj = kotlinx.serialization.json.buildJsonObject {
+            put("role", kotlinx.serialization.json.JsonPrimitive(value.role))
+
+            val hasImages = value.content.any { it.type == "image_url" }
+            if (value.role == "assistant" && !value.toolCalls.isNullOrEmpty() && (value.content.isEmpty() || value.content.all { it.text.isNullOrBlank() })) {
+                put("content", kotlinx.serialization.json.JsonNull)
+            } else if (!hasImages) {
+                val combinedText = value.content.mapNotNull { it.text }.joinToString("\n")
+                put("content", kotlinx.serialization.json.JsonPrimitive(combinedText))
+            } else {
+                put("content", jsonOutput.json.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(OpenAiContentPart.serializer()), value.content))
+            }
+
+            value.toolCalls?.let {
+                put("tool_calls", jsonOutput.json.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(OpenAiRequestToolCall.serializer()), it))
+            }
+            value.toolCallId?.let {
+                put("tool_call_id", kotlinx.serialization.json.JsonPrimitive(it))
+            }
+            value.reasoningContent?.let {
+                put("reasoning_content", kotlinx.serialization.json.JsonPrimitive(it))
+            }
+        }
+        jsonOutput.encodeJsonElement(obj)
+    }
+
+    override fun deserialize(decoder: kotlinx.serialization.encoding.Decoder): OpenAiMessage {
+        val jsonInput = decoder as? kotlinx.serialization.json.JsonDecoder
+            ?: throw kotlinx.serialization.SerializationException("Only Json supported")
+        val root = jsonInput.decodeJsonElement() as? kotlinx.serialization.json.JsonObject
+            ?: throw kotlinx.serialization.SerializationException("JsonObject expected")
+        val role = (root["role"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "user"
+        val contentElem = root["content"]
+        val contentParts = when (contentElem) {
+            is kotlinx.serialization.json.JsonPrimitive -> listOf(OpenAiContentPart(type = "text", text = contentElem.content))
+            is kotlinx.serialization.json.JsonArray -> jsonInput.json.decodeFromJsonElement(kotlinx.serialization.builtins.ListSerializer(OpenAiContentPart.serializer()), contentElem)
+            else -> emptyList()
+        }
+        val toolCalls = root["tool_calls"]?.let {
+            jsonInput.json.decodeFromJsonElement(kotlinx.serialization.builtins.ListSerializer(OpenAiRequestToolCall.serializer()), it)
+        }
+        val toolCallId = (root["tool_call_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+        val reasoningContent = (root["reasoning_content"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+        return OpenAiMessage(role, contentParts, toolCalls, toolCallId, reasoningContent)
+    }
+}
 
 @Serializable
 data class OpenAiRequestToolCall(
@@ -184,6 +240,7 @@ data class OpenAiChoice(
 data class OpenAiDelta(
     val role: String? = null,
     val content: String? = null,
+    val reasoning: String? = null,
     @SerialName("reasoning_content") val reasoningContent: String? = null,
     @SerialName("reasoning_details") val reasoningDetails: List<OpenAiReasoningDetail>? = null,
     @SerialName("tool_calls") val toolCalls: List<OpenAiToolCall>? = null

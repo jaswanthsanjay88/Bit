@@ -25,10 +25,10 @@ object Standards {
     val ActionIconPadding = 12.dp
 
     // Cards
-    val CardCornerRadius = 14.dp
+    val CardCornerRadius = 18.dp
     val CardPadding = 16.dp
     val CardElevation = 1.dp
-    val CardSmallCornerRadius = 10.dp
+    val CardSmallCornerRadius = 12.dp
 
     // Spacing (8dp grid)
     val SpacingXs = Spacing.xs

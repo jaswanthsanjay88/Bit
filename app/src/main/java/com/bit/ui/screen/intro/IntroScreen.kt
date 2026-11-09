@@ -101,28 +101,16 @@ fun IntroScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(com.bit.ui.bitbot.BitInk)
             .padding(innerPadding),
         contentAlignment = Alignment.Center
     ) {
-        with(sharedTransitionScope) {
-            Box(
-                modifier = Modifier
-                    .size(120.dp)
-                    .sharedElement(
-                        sharedTransitionScope.rememberSharedContentState(key = "bit_mark"),
-                        animatedVisibilityScope = animatedVisibilityScope
-                    )
-            ) {
-                ElementLogoReveal(
-                    modifier = Modifier.fillMaxSize(),
-                    logoColor = MaterialTheme.colorScheme.primary,
-                    onFinished = {
-                        animationFinished = true
-                    }
-                )
+        com.bit.ui.splash.BitSplash(
+            modifier = Modifier.fillMaxSize(),
+            onFinished = {
+                animationFinished = true
             }
-        }
+        )
     }
 }
 

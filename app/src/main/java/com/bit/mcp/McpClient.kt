@@ -251,7 +251,7 @@ class McpClient(
                     put("sampling", JSONObject())
                 })
                 put("clientInfo", JSONObject().apply {
-                    put("name", "BIT AI Android")
+                    put("name", "BIT Android")
                     put("version", "2.1.0")
                 })
             })

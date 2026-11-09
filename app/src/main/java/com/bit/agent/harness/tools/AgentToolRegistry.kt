@@ -101,7 +101,7 @@ open class AgentToolRegistry {
     open fun tools(): List<AgentTool> {
         cachedTools?.let { return it }
         val ctx = context ?: return emptyList()
-        val tools = buildList {
+        val tools: List<AgentTool> = buildList<AgentTool> {
             ragOrchestrator?.let { add(VaultQueryTool(ragOrchestrator = it, context = ctx, logger = logger)) }
             skillManager?.let { sm -> workspaceRepository?.let { wr -> add(UseSkillTool(context = ctx, skillManager = sm, workspaceRepository = wr, logger = logger)) } }
             add(com.bit.agent.rsi.tools.DiscoveryQueryTool(discoveryTreeStore))
@@ -127,9 +127,20 @@ open class AgentToolRegistry {
             add(WorkspaceListFilesTool(ctx))
             add(WorkspaceReadPdfTool(ctx))
             add(WorkspaceReadDocumentTool(ctx))
-            workspaceRepository?.let { add(WorkspaceShellTool(context = ctx, workspaceRepository = it)) }
+            val isOffline = com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE
+            if (!isOffline) { workspaceRepository?.let { add(WorkspaceShellTool(context = ctx, workspaceRepository = it)) } }
             add(StrReplaceEditorTool(ctx))
             add(TodoWriteTool())
+
+            // 3b. In-App WebView Browser Automation Tools (Sovereign Gate Protected)
+            if (!isOffline) {
+            add(BrowserNavigateTool(ctx) { com.bit.workspace.WorkspacePaths.root(ctx) })
+            add(BrowserClickTool(ctx))
+            add(BrowserTypeTool(ctx))
+            add(BrowserScrollTool(ctx))
+            add(BrowserScreenshotTool(ctx))
+            add(BrowserEvalTool(ctx))
+            }
 
             // 4. Memory Vault Tools (UMS Single Source of Truth & Local File Vault)
             aiMemoryWriter?.let { add(CreateMemoryTool(it)) }

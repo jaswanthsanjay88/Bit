@@ -575,26 +575,25 @@ internal fun LazyListScope.aboutSection(appVersion: String, onTriggerCredits: ()
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(Standards.SpacingMd)
             ) {
-                // App Logo Container
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier.size(56.dp)
+                // App Logo Container: Big BIT mascot logo
+                Box(
+                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = androidx.compose.ui.res.painterResource(id = com.bit.R.drawable.ic_logo),
-                            contentDescription = "App logo",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(32.dp)
-                        )
-                    }
+                    com.bit.ui.bitbot.InteractiveBitBot(
+                        expression = com.bit.ui.bitbot.BitExpression.Neutral,
+                        modifier = Modifier.size(112.dp),
+                        bodyColor = MaterialTheme.colorScheme.onSurface
+                    )
                 }
                 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
-                        text = "BIT AI",
-                        style = MaterialTheme.typography.titleLarge,
+                        text = "BIT",
+                        style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
                         color = Glass.TextPrimary
                     )
@@ -986,7 +985,7 @@ internal fun LazyListScope.aboutSection(appVersion: String, onTriggerCredits: ()
                         value = reviewComment,
                         onValueChange = { reviewComment = it },
                         label = { Text("Write your review") },
-                        placeholder = { Text("What do you think of BIT AI?") },
+                        placeholder = { Text("What do you think of BIT?") },
                         minLines = 3,
                         maxLines = 5,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),

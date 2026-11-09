@@ -98,7 +98,7 @@ class ClipboardTool(private val context: Context) : AgentTool {
             }
             "write" -> {
                 val text = args.optString("text", "")
-                val clip = ClipData.newPlainText("BIT AI", text)
+                val clip = ClipData.newPlainText("BIT", text)
                 cm.setPrimaryClip(clip)
                 ToolObservation.success(
                     summary = "Copied text to clipboard",

@@ -3,6 +3,7 @@ package com.bit.ui.components
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -112,7 +113,7 @@ fun AgentHarnessThinkingView(
                 )
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
+                        .size(10.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primary.copy(alpha = alpha))
                 )
@@ -139,7 +140,7 @@ fun AgentHarnessThinkingView(
                 imageVector = if (isExpanded) TnIcons.ChevronDown else TnIcons.ChevronRight,
                 contentDescription = if (isExpanded) "Collapse" else "Expand",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.size(15.dp)
+                modifier = Modifier.size(17.dp)
             )
         }
 
@@ -202,7 +203,32 @@ fun AgentApprovalCard(
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalBitHaptics.current
-    var rememberForSession by remember { mutableStateOf(false) }
+    val isBrowser = remember(toolName) { toolName.startsWith("browser_", ignoreCase = true) }
+
+    val browserPreview = remember(toolName, toolArguments) {
+        if (!isBrowser) null
+        else try {
+            val obj = org.json.JSONObject(toolArguments)
+            when (toolName.lowercase()) {
+                "browser_navigate" -> "Open: " + obj.optString("url")
+                "browser_click" -> {
+                    val sel = obj.optString("selector").ifBlank { null }
+                    val id = if (obj.has("element_id")) "#${obj.optInt("element_id")}" else null
+                    "Click: ${sel ?: id ?: "element"}"
+                }
+                "browser_type" -> {
+                    val sel = obj.optString("selector").ifBlank { null }
+                    val id = if (obj.has("element_id")) "#${obj.optInt("element_id")}" else null
+                    val text = obj.optString("text")
+                    "Type into ${sel ?: id ?: "input"}: \"$text\""
+                }
+                "browser_eval" -> "Run JS: " + obj.optString("script").take(80)
+                else -> obj.toString()
+            }
+        } catch (_: Exception) {
+            toolArguments
+        }
+    }
 
     val commandPreview = remember(toolName, toolArguments) {
         try {
@@ -233,10 +259,11 @@ fun AgentApprovalCard(
             .fillMaxWidth()
             .padding(horizontal = Standards.SpacingMd, vertical = Standards.SpacingXs),
         shape = RoundedCornerShape(Standards.RadiusMd),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
         border = androidx.compose.foundation.BorderStroke(
             1.dp,
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            if (isBrowser) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+            else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
         )
     ) {
         Column(
@@ -250,13 +277,21 @@ fun AgentApprovalCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = if (commandPreview != null) TnIcons.Terminal else Icons.Filled.CheckCircle,
+                    imageVector = when {
+                        isBrowser -> TnIcons.Globe
+                        commandPreview != null -> TnIcons.Terminal
+                        else -> Icons.Filled.CheckCircle
+                    },
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = if (isBrowser) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = if (commandPreview != null) "Workspace Execution Approval" else "Approval Required",
+                    text = when {
+                        isBrowser -> "Browser Action Request"
+                        commandPreview != null -> "Terminal Command Approval"
+                        else -> "Approval Required"
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -264,7 +299,10 @@ fun AgentApprovalCard(
             }
 
             Text(
-                text = description.ifBlank { "Agent requests execution authorization." },
+                text = description.ifBlank {
+                    if (isBrowser) "The agent requests permission to interact with the browser."
+                    else "Agent requests execution authorization."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
             )
@@ -273,10 +311,30 @@ fun AgentApprovalCard(
                 text = "Tool · $toolName",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary
+                color = if (isBrowser) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
             )
 
-            if (commandPreview != null) {
+            if (browserPreview != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = browserPreview,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else if (commandPreview != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "Command Preview",
@@ -287,8 +345,9 @@ fun AgentApprovalCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF1E1E1E))
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
                             .padding(8.dp)
                     ) {
                         Text(
@@ -297,7 +356,7 @@ fun AgentApprovalCard(
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp,
-                                color = Color(0xFF4AF626)
+                                color = MaterialTheme.colorScheme.primary
                             ),
                             maxLines = 6,
                             overflow = TextOverflow.Ellipsis
@@ -308,8 +367,8 @@ fun AgentApprovalCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                         .padding(6.dp)
                 ) {
                     Text(
@@ -326,46 +385,40 @@ fun AgentApprovalCard(
                 }
             }
 
-            // Always allow for this session checkbox
+            // Clean 2-button approval row without cluttering checkboxes
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { rememberForSession = !rememberForSession }
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Checkbox(
-                    checked = rememberForSession,
-                    onCheckedChange = { rememberForSession = it }
-                )
-                Text(
-                    text = "Always allow for this session",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
                     onClick = {
                         haptics.reject()
                         onDeny()
-                    }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                 ) {
-                    Text("Cancel")
+                    Text("Deny", fontWeight = FontWeight.Medium)
                 }
                 Button(
                     onClick = {
                         haptics.success()
-                        onApprove(rememberForSession)
-                    }
+                        onApprove(false)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp)
                 ) {
-                    Text(if (commandPreview != null) "Run Command" else "Approve")
+                    Text(
+                        text = when {
+                            isBrowser -> "Allow"
+                            commandPreview != null -> "Run"
+                            else -> "Allow"
+                        },
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
@@ -520,10 +573,10 @@ private fun HarnessStepRow(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
         ) {
-            // Step Number / Status Indicator
+            // Step Number / Status Indicator (+2dp)
             Box(
                 modifier = Modifier
-                    .size(18.dp)
+                    .size(20.dp)
                     .clip(CircleShape)
                     .background(iconTint.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center
@@ -533,18 +586,18 @@ private fun HarnessStepRow(
                         imageVector = Icons.Filled.CheckCircle,
                         contentDescription = null,
                         tint = iconTint,
-                        modifier = Modifier.size(12.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                 } else if (step.status == com.bit.agent.harness.state.StepStatus.RUNNING) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(10.dp),
+                        modifier = Modifier.size(12.dp),
                         strokeWidth = 1.5.dp,
                         color = iconTint
                     )
                 } else {
                     Text(
                         text = "$index",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         fontWeight = FontWeight.Bold,
                         color = iconTint
                     )

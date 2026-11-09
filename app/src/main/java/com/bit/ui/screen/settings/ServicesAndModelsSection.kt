@@ -49,64 +49,7 @@ fun LazyListScope.servicesAndModelsSection(
     onClearToken: () -> Unit,
     onTestConnection: () -> Unit
 ) {
-    // ── 1. MATERIAL 3 HERO STATUS CARD ──
-    item(key = "services_hero_card") {
-        MaterialHeroCard(
-            modelCount = installedModels.size,
-            onNavigateToModelStore = onNavigateToModelStore,
-            onModelEditor = onModelEditor
-        )
-    }
-
-    // ── 2. HARDWARE PERFORMANCE NOTICE (If tuning enabled) ──
-    if (hardwareTuningEnabled) {
-        item(key = "hardware_tuning_banner") {
-            OutlinedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.outlinedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                )
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    FilledIconButton(
-                        onClick = {},
-                        enabled = false,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            disabledContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            disabledContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Bolt,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Hardware Performance Engine Active",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Model threads, context window, and quantization parameters are automatically tuned for your device.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    // ── 3. CONFIGURED MODELS SECTION ──
+    // ── CONFIGURED MODELS SECTION ──
     item(key = "models_list_header") {
         Row(
             modifier = Modifier
@@ -115,17 +58,30 @@ fun LazyListScope.servicesAndModelsSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "CONFIGURED MODELS & ENGINES",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Badge(
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("${installedModels.size}")
+                Text(
+                    text = "CONFIGURED MODELS & ENGINES",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Badge(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ) {
+                    Text("${installedModels.size}")
+                }
+            }
+            TextButton(
+                onClick = onNavigateToModelStore,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+            ) {
+                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Browse Store", style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -312,100 +268,6 @@ fun LazyListScope.servicesAndModelsSection(
             onClearToken = onClearToken,
             onTestConnection = onTestConnection
         )
-    }
-}
-
-// ── MATERIAL 3 HERO CARD ──
-
-@Composable
-private fun MaterialHeroCard(
-    modelCount: Int,
-    onNavigateToModelStore: () -> Unit,
-    onModelEditor: () -> Unit
-) {
-    val bitHaptics = LocalBitHaptics.current
-
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer
-        )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                FilledTonalIconButton(
-                    onClick = onNavigateToModelStore,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = TnIcons.Sparkles,
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Services & Models",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "$modelCount configured engines • Local LLM, Cloud API, STT, TTS",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-
-            Text(
-                text = "Manage neural weights, inference parameters, and token authentication for your models.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
-                    onClick = {
-                        bitHaptics.pop()
-                        onNavigateToModelStore()
-                    },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Model Store")
-                }
-
-                FilledTonalButton(
-                    onClick = {
-                        bitHaptics.selection()
-                        onModelEditor()
-                    },
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Config Editor")
-                }
-            }
-        }
     }
 }
 

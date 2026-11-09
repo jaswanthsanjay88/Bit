@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bit.data.AppSettingsDataStore
+import com.bit.data.AppMode
 import com.bit.data.VaultManager
 import com.bit.di.AppContainer
 import com.bit.models.enums.PathType
@@ -30,6 +31,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import androidx.core.net.toUri
@@ -43,6 +46,7 @@ class LLMModelViewModel @Inject constructor(
 ) : AndroidViewModel(application) {
 
     private val appSettings = AppSettingsDataStore(application)
+    val appMode = appSettings.appMode.stateIn(viewModelScope, SharingStarted.Eagerly, AppMode.BOTH)
 
     // Deferred until vault is ready
     private val repository get() = AppContainer.getModelRepository()
@@ -53,7 +57,7 @@ class LLMModelViewModel @Inject constructor(
             if (ready) repository.getAllModels()
             else flowOf(emptyList())
         }
-        .map { models -> models.filter { it.providerType != ProviderType.TTS && it.providerType != ProviderType.STT } }
+        .map { models -> models.filter { it.providerType != ProviderType.TTS && it.providerType != ProviderType.STT && !it.id.startsWith("free-") } }
 
     private val _currentModelID = MutableStateFlow("")
     val currentModelID: StateFlow<String> = _currentModelID.asStateFlow()
@@ -101,50 +105,102 @@ class LLMModelViewModel @Inject constructor(
             }
         }
 
+        // Purge previously seeded free cloud models from local Room DB so offline sovereign purity is preserved
         viewModelScope.launch(Dispatchers.IO) {
-            val savedId = appSettings.lastModelId.first() ?: return@launch
-            // Only offer if no model is currently loaded
-            if (_currentModelID.value.isNotEmpty()) return@launch
-            val model = repository.getModelById(savedId) ?: return@launch
-            if (!model.isActive && model.providerType != ProviderType.API) return@launch
-
-            // Check file existence on disk
-            if (model.pathType == PathType.FILE && !File(model.modelPath).exists()) {
-                Log.w("LLMModelVM", "Saved model file does not exist on disk: ${model.modelPath}")
-                appSettings.saveLastModelId(null)
-                return@launch
-            }
-
-            // Check memory headroom before attempting startup load
-            if (model.providerType == ProviderType.GGUF || model.providerType == ProviderType.VLM) {
-                try {
-                    val actManager = getApplication<Application>().getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                    val memInfo = ActivityManager.MemoryInfo()
-                    actManager?.getMemoryInfo(memInfo)
-                    val availMb = memInfo.availMem / (1024 * 1024)
-                    val modelFile = if (model.pathType == PathType.FILE) File(model.modelPath) else null
-                    val modelSizeMb = if (modelFile?.exists() == true) modelFile.length() / (1024 * 1024) else (model.fileSize?.div(1024 * 1024) ?: 0L)
-
-                    if (memInfo.lowMemory || (modelSizeMb > 0 && availMb < modelSizeMb + 200)) {
-                        Log.w("LLMModelVM", "Skipping auto-load of ${model.modelName} on startup due to low memory (available: ${availMb}MB, model: ${modelSizeMb}MB)")
-                        appSettings.saveLastModelId(null)
-                        return@launch
+            VaultManager.isReady.collect { ready ->
+                if (ready) {
+                    try {
+                        val all = repository.getAllModels().first()
+                        val seededFree = all.filter { it.id.startsWith("free-") }
+                        seededFree.forEach { model ->
+                            repository.deleteModel(model)
+                            Log.d("LLMModelVM", "Purged cloud seed from local DB: ${model.id}")
+                        }
+                    } catch (e: Exception) {
+                        Log.w("LLMModelVM", "Failed to clean up free models: ${e.message}")
                     }
-                } catch (e: Exception) {
-                    Log.w("LLMModelVM", "Memory pre-check warning: ${e.message}")
+                }
+            }
+        }
+
+        // Auto-restore engine on startup with mode-aware fallback chain
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentMode = appSettings.appMode.first()
+            val savedId = appSettings.lastModelId.first()
+            val savedProviderType = appSettings.lastActiveProviderType.first()
+
+            if (_currentModelID.value.isNotEmpty()) return@launch
+
+            var restored = false
+
+            // Step 1: Attempt to restore explicitly saved model
+            if (!savedId.isNullOrBlank()) {
+                val isSavedCloud = savedProviderType == ProviderType.API.name ||
+                        savedId.startsWith("free-") ||
+                        savedId.startsWith("api-") ||
+                        com.bit.api.free.FreeModelCatalog.find(savedId) != null
+
+                if (currentMode == com.bit.data.AppMode.OFFLINE && isSavedCloud) {
+                    Log.d("LLMModelVM", "Offline mode active: refusing to restore saved cloud model $savedId")
+                } else if (isSavedCloud) {
+                    val freeDef = com.bit.api.free.FreeModelCatalog.find(savedId)
+                    if (freeDef != null) {
+                        loadFreeCloudModel(freeDef)
+                        restored = true
+                    } else {
+                        val apiModel = repository.getModelById(savedId)
+                        if (apiModel != null && apiModel.providerType == ProviderType.API) {
+                            loadApiModel(apiModel)
+                            restored = true
+                        }
+                    }
+                } else {
+                    // Local GGUF / VLM model
+                    val model = repository.getModelById(savedId)
+                    if (model != null && (model.providerType == ProviderType.GGUF || model.providerType == ProviderType.VLM)) {
+                        val fileExists = model.pathType == PathType.CONTENT_URI || File(model.modelPath).exists()
+                        if (fileExists) {
+                            val actManager = getApplication<Application>().getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                            val memInfo = ActivityManager.MemoryInfo()
+                            actManager?.getMemoryInfo(memInfo)
+                            val availMb = memInfo.availMem / (1024 * 1024)
+                            val modelFile = if (model.pathType == PathType.FILE) File(model.modelPath) else null
+                            val modelSizeMb = if (modelFile?.exists() == true) modelFile.length() / (1024 * 1024) else (model.fileSize?.div(1024 * 1024) ?: 0L)
+
+                            if (!memInfo.lowMemory && (modelSizeMb == 0L || availMb >= modelSizeMb + 200)) {
+                                runCatching { LlmModelWorker.ensureServiceReady() }
+                                loadModel(model)
+                                restored = true
+                            }
+                        }
+                    }
                 }
             }
 
-            // Wait for the LLM service to be ready before loading
-            if (model.providerType != ProviderType.API) {
-                try {
-                    LlmModelWorker.ensureServiceReady()
-                } catch (_: Exception) {
-                    return@launch
+            // Step 2: Mode-based Fallback if not restored
+            if (!restored && _currentModelID.value.isEmpty()) {
+                if (currentMode == com.bit.data.AppMode.OFFLINE) {
+                    // Fallback to first downloaded local model
+                    val allModels = runCatching { repository.getAllModels().first() }.getOrDefault(emptyList())
+                    val firstOffline = allModels.firstOrNull {
+                        (it.providerType == ProviderType.GGUF || it.providerType == ProviderType.VLM) &&
+                        (it.pathType == PathType.CONTENT_URI || File(it.modelPath).exists())
+                    }
+                    if (firstOffline != null) {
+                        runCatching { LlmModelWorker.ensureServiceReady() }
+                        loadModel(firstOffline)
+                    } else {
+                        Log.i("LLMModelVM", "Offline mode: No downloaded model available.")
+                    }
+                } else {
+                    // BOTH or CLOUD mode: Default to Kilo community gateway (openrouter/free)
+                    val defaultKilo = com.bit.api.free.FreeModelCatalog.ALL_FREE_MODELS.firstOrNull()
+                    if (defaultKilo != null) {
+                        Log.i("LLMModelVM", "Auto-selecting default free cloud model: ${defaultKilo.modelName}")
+                        loadFreeCloudModel(defaultKilo)
+                    }
                 }
             }
-
-            loadModel(model)  // auto-load silently on startup
         }
 
         // Watch for performance mode reload requests
@@ -230,25 +286,16 @@ class LLMModelViewModel @Inject constructor(
     }
 
     private suspend fun loadGgufModel(model: Model, config: ModelConfig) {
-        // RAM headroom guard: prevent native OOM process crashes on low-memory review devices
-        try {
-            val actManager = getApplication<Application>().getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            val memInfo = ActivityManager.MemoryInfo()
-            actManager?.getMemoryInfo(memInfo)
-            val availMb = memInfo.availMem / (1024 * 1024)
-            val modelFile = if (model.pathType == PathType.FILE) File(model.modelPath) else null
-            val modelSizeMb = if (modelFile?.exists() == true) modelFile.length() / (1024 * 1024) else (model.fileSize?.div(1024 * 1024) ?: 0L)
-
-            if (memInfo.lowMemory || (modelSizeMb > 0 && availMb < (modelSizeMb * 0.75).toLong())) {
-                Log.w("LLMModelVM", "Blocked loading ${model.modelName}: insufficient RAM (avail: ${availMb}MB, model: ${modelSizeMb}MB)")
-                AppStateManager.setError(
-                    message = "Insufficient device memory to load ${model.modelName} (Available RAM: ${availMb}MB, requires ~${modelSizeMb}MB). Please try a smaller model like LFM2 350M or Qwen 0.6B.",
-                    modelName = model.modelName
-                )
-                return
-            }
-        } catch (e: Exception) {
-            Log.w("LLMModelVM", "RAM headroom check exception: ${e.message}")
+        // GGUF Pre-flight Validation: Header magic, architecture, quantization & RAM headroom
+        val preflight = com.bit.engine.GgufPreflightValidator.validateModel(getApplication(), model)
+        if (preflight is com.bit.engine.GgufPreflightValidator.PreflightResult.Incompatible) {
+            Log.w("LLMModelVM", "Preflight validation failed for ${model.modelName}: ${preflight.userMessage}")
+            AppStateManager.setError(
+                message = preflight.userMessage,
+                technicalLogs = preflight.technicalDetails,
+                modelName = model.modelName
+            )
+            return
         }
 
         val success = if (model.pathType == PathType.CONTENT_URI) {
@@ -273,7 +320,7 @@ class LLMModelViewModel @Inject constructor(
             val nParams = runCatching { org.json.JSONObject(infoJson ?: "{}").optLong("n_params", 0L) }.getOrDefault(0L)
             ActiveModelSession.set(model.id, ProviderType.GGUF, paramCount = nParams)
             AppStateManager.setModelLoaded(model.modelName)
-            appSettings.saveLastModelId(model.id)
+            appSettings.saveActiveModel(model.id, model.providerType.name)
 
             // Wire optimizations after model load
             try {
@@ -292,7 +339,13 @@ class LLMModelViewModel @Inject constructor(
             com.bit.plugins.PluginManager.setToolCallingModelLoaded(nativeSupports)
             com.bit.plugins.PluginManager.syncToolsWithLLM()
         } else {
-            AppStateManager.setError("Failed to load ${model.modelName}. Please try selecting another model.", modelName = model.modelName)
+            val errDetail = LlmModelWorker.lastModelLoadError.value
+            val userMsg = if (!errDetail.isNullOrBlank()) {
+                "Failed to load ${model.modelName}: $errDetail"
+            } else {
+                "Failed to load ${model.modelName}. Please try selecting another model."
+            }
+            AppStateManager.setError(userMsg, technicalLogs = errDetail, modelName = model.modelName)
             appSettings.saveLastModelId(null)
         }
     }
@@ -445,12 +498,17 @@ class LLMModelViewModel @Inject constructor(
             _currentModelID.value = ""
             _currentModelType.value = null
             ActiveModelSession.clear()
+            appSettings.saveActiveModel(null, null)
             com.bit.plugins.PluginManager.setToolCallingModelLoaded(false)
         } catch (e: Exception) {
             e.printStackTrace()
         }
     }
 
+
+    
+    fun isApiModelActive(): Boolean = _currentModelType.value == ProviderType.API
+    fun isOfflineModelActive(): Boolean = _currentModelType.value == ProviderType.GGUF || _currentModelType.value == ProviderType.VLM
 
     fun unloadModel() {
         viewModelScope.launch {
@@ -530,6 +588,18 @@ class LLMModelViewModel @Inject constructor(
             }
         }
     }
+    fun loadFreeCloudModel(def: com.bit.api.free.FreeModelDefinition) {
+        val model = com.bit.api.free.FreeModelCatalog.toModel(def)
+        viewModelScope.launch {
+            appSettings.saveActiveModel(def.id, ProviderType.API.name)
+        }
+        loadModel(model)
+    }
+
+    fun seedFreeModelsIfMissing() {
+        // Free cloud models are kept in FreeModelCatalog in-memory to preserve 100% offline sovereign purity.
+    }
+
     private fun liftToModelDir(root: java.io.File): java.io.File {
         val signals = setOf(
             "unet.bin", "unet.mnn", "clip.mnn", "clip_v2.mnn",

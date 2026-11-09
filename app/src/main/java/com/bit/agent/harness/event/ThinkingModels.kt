@@ -75,9 +75,7 @@ data class ThinkingUi(
             if (failureMessage != null) return "Couldn't finish"
             if (interrupted) return "Stopped"
             if (hasWebSearch) {
-                val end = timerEndMs ?: System.currentTimeMillis()
-                val sec = ((end - startedAtMs).coerceAtLeast(0L) / 1000L).coerceAtLeast(1L)
-                return "Researched ${sec}s"
+                return "Thought"
             }
             val lastThinking = steps.lastOrNull { it.kind == StepKind.Thinking }?.label
                 ?.takeIf { it.isNotBlank() && it != "Thinking…" && it != "Thinking" && it != "Thought" }
@@ -338,7 +336,8 @@ fun buildFallbackThinkingUi(msg: Messages): ThinkingUi? {
                 label = "Thought",
                 status = StepStatus.Done,
                 startedAtMs = currentOffset,
-                endedAtMs = endThink
+                endedAtMs = endThink,
+                detail = reasoning
             )
         )
         currentOffset = endThink

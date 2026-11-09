@@ -124,6 +124,7 @@ class AgentLoop(
         envBlock: String? = null,
         onThoughtDelta: ((String, String) -> Unit)? = null,
         onTextDelta: ((String) -> Unit)? = null,
+        onToolCallChunk: ((callId: String, toolName: String, chunk: String) -> Unit)? = null,
         onStepStarted: ((toolName: String, args: String) -> Unit)? = null,
         onStepFinished: ((toolName: String, success: Boolean, output: String, args: String) -> Unit)? = null
     ): AgentLoopResult {
@@ -132,8 +133,17 @@ class AgentLoop(
         val isGeneralOrNews = isGeneralOrNewsPrompt(prompt)
         val isWorkspaceMode = (isOpenProject || hasCoding) && !isGeneralOrNews
 
-        val effectiveStepCap = stepCap ?: if (isWorkspaceMode) 40 else 10
-        val effectiveMaxToolCalls = maxToolCallsPerTurn ?: if (isWorkspaceMode) 40 else 4
+        val isSlm = com.bit.worker.ActiveModelSession.isSlmTier.value
+        val effectiveStepCap = stepCap ?: when {
+            isSlm -> 4
+            isWorkspaceMode -> 40
+            else -> 10
+        }
+        val effectiveMaxToolCalls = maxToolCallsPerTurn ?: when {
+            isSlm -> 3
+            isWorkspaceMode -> 40
+            else -> 4
+        }
 
         // Pre-turn shadow git snapshot for checkpoints & instant undo (coding/project only)
         if (isWorkspaceMode) {
@@ -187,6 +197,7 @@ class AgentLoop(
         var totalToolCalls = 0
         val executedToolCache = mutableMapOf<String, String>()
         val toolErrorCount = mutableMapOf<String, Int>()
+        val toolCallCounts = mutableMapOf<String, Int>()
 
         val startMs = System.currentTimeMillis()
         var latestHttpStatus = 200
@@ -241,6 +252,9 @@ class AgentLoop(
                             is StreamEvent.TextChunk -> {
                                 textBuilder.append(event.text)
                                 onTextDelta?.invoke(event.text)
+                            }
+                            is StreamEvent.ToolCallChunk -> {
+                                onToolCallChunk?.invoke(event.id, event.name, event.chunk)
                             }
                             is StreamEvent.ToolCallRequest -> toolCallRequests.add(event)
                             is StreamEvent.ToolCallsRequest -> toolCallRequests.addAll(event.calls)
@@ -382,23 +396,27 @@ class AgentLoop(
                     }
                 }
 
-                // Dedupe: same tool + normalized args already executed -> return cached result
+                // Dedupe: same tool + normalized args already executed -> return cached result and cut off loop
                 val callKey = normalizeToolKey(req.name, req.arguments)
                 if (executedToolCache.containsKey(callKey)) {
                     val cached = executedToolCache[callKey] ?: ""
-                    val cachedNotice = "(Note: already executed with identical arguments; use previous results to answer)\n$cached"
+                    val cachedNotice = "You already have this information above; synthesize your final answer.\n$cached"
                     onStepFinished?.invoke(req.name, true, cachedNotice, req.arguments)
                     steps.add(AgentLoopStep(round, req.name, req.arguments, cachedNotice, true, 0L))
                     val tc = ToolCallData(req.name, req.arguments, cachedNotice, req.id)
                     messages.add(ChatMessage(id = "${Constants.TOOL_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.MODEL, toolCall = tc))
                     messages.add(ChatMessage(id = "${Constants.RESULT_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.USER, toolCall = tc))
-                    if (req.name.contains("search", ignoreCase = true) || req.name.contains("web", ignoreCase = true)) {
-                        currentConfig = currentConfig.copy(tools = null)
-                    }
+                    // Circuit breaker: disable tools immediately to prevent repetitive looping
+                    currentConfig = currentConfig.copy(tools = null)
                     continue
                 }
 
                 onStepStarted?.invoke(req.name, req.arguments)
+                val callCount = (toolCallCounts[req.name] ?: 0) + 1
+                toolCallCounts[req.name] = callCount
+                if (isSlm && callCount >= 2) {
+                    currentConfig = currentConfig.copy(tools = null)
+                }
 
                 val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     sharedToolExecutor.execute(req.name, req.arguments) {
@@ -488,17 +506,21 @@ class AgentLoop(
                 // Empty final text fallback: retry once with tools disabled
                 messages.add(
                     ChatMessage(
-                        id = "${Constants.RESULT_MSG_PREFIX}${UUID.randomUUID()}",
+                        id = "user_fallback_${UUID.randomUUID()}",
                         text = "Continue and give your result based on the tool outputs above.",
                         participant = Participant.USER
                     )
                 )
                 val retryTextBuilder = StringBuilder()
+                val retryThoughtBuilder = StringBuilder()
                 try {
                     provider.generateResponse(messages, currentConfig.copy(tools = null)).collect { event ->
                         if (event is StreamEvent.TextChunk) {
                             retryTextBuilder.append(event.text)
                             onTextDelta?.invoke(event.text)
+                        } else if (event is StreamEvent.ThoughtChunk) {
+                            retryThoughtBuilder.append(event.thought)
+                            onThoughtDelta?.invoke(event.thought, retryThoughtBuilder.toString())
                         } else if (event is StreamEvent.Finish) {
                             latestFinishReason = event.finishReason
                             latestHttpStatus = event.httpStatusCode
@@ -508,8 +530,15 @@ class AgentLoop(
                 } catch (_: Exception) {}
 
                 if (finalText.isBlank()) {
-                    exitReason = AgentLoopExitReason.EMPTY_RESPONSE
-                    stoppedNotice = "Stopped: model returned empty response after tools"
+                    if (steps.isNotEmpty()) {
+                        val lastOutput = steps.lastOrNull()?.result?.trim()?.takeIf { it.isNotBlank() }
+                        finalText = lastOutput ?: ""
+                        exitReason = AgentLoopExitReason.FINAL_ANSWER
+                        stoppedNotice = null
+                    } else {
+                        exitReason = AgentLoopExitReason.EMPTY_RESPONSE
+                        stoppedNotice = "Stopped: model returned empty response after tools"
+                    }
                 }
             }
         }
@@ -556,6 +585,9 @@ class AgentLoop(
     }
 
     companion object {
+        val COMPACT_SLM_AGENT_PROMPT = """You are BIT Agent, a helpful software assistant.
+Inspect files before editing. Verify changes by executing tests or builds. Fix errors if any occur.""".trimIndent()
+
         val DEFAULT_AGENT_SYSTEM_PROMPT = """You are BIT Agent, an autonomous software engineering assistant operating in an on-device Linux PRoot environment (/workspace).
 
 CORE INVARIANTS:

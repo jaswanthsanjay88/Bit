@@ -21,6 +21,9 @@ object ActiveModelSession {
     private val _isSubBillion = MutableStateFlow(false)
     val isSubBillion: StateFlow<Boolean> = _isSubBillion.asStateFlow()
 
+    private val _isSlmTier = MutableStateFlow(false)
+    val isSlmTier: StateFlow<Boolean> = _isSlmTier.asStateFlow()
+
     private val _isSmallModel = MutableStateFlow(false)
     val isSmallModel: StateFlow<Boolean> = _isSmallModel.asStateFlow()
 
@@ -37,6 +40,7 @@ object ActiveModelSession {
         _isImageModel.value = isImage || type == ProviderType.DIFFUSION
         _paramCount.value = paramCount
         _isSubBillion.value = isSubBillion || (paramCount in 1 until 1_000_000_000L)
+        _isSlmTier.value = isSubBillion || (paramCount in 1 until 2_500_000_000L)
         _isSmallModel.value = isSmall || (paramCount in 1 until 3_500_000_000L)
     }
 
@@ -50,6 +54,7 @@ object ActiveModelSession {
         _isImageModel.value = false
         _paramCount.value = 0L
         _isSubBillion.value = false
+        _isSlmTier.value = false
         _isSmallModel.value = false
     }
 }

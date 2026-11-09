@@ -51,7 +51,7 @@ class ModelDataParser {
             pfd.close()              // Close the PFD wrapper (no-op after detach, but tidy)
 
             val success = try {
-                engine.loadFromFd(fd, config)
+                engine.loadFromFd(fd, config, modelName)
             } catch (e: Exception) {
                 closeFdSafely(fd)
                 throw e

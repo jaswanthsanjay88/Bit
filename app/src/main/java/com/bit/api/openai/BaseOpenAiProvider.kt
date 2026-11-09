@@ -39,10 +39,9 @@ abstract class BaseOpenAiProvider : LlmProvider {
         thinkParser: StreamingThinkTagParser,
         emit: suspend (StreamEvent) -> Unit
     ) {
-        delta.reasoningContent?.let { reasoning ->
-            if (reasoning.isNotEmpty()) {
-                emit(StreamEvent.ThoughtChunk(reasoning))
-            }
+        val reasoning = delta.reasoningContent ?: delta.reasoning ?: delta.reasoningDetails?.firstOrNull()?.text
+        if (!reasoning.isNullOrEmpty()) {
+            emit(StreamEvent.ThoughtChunk(reasoning))
         }
         delta.content?.let { content ->
             if (content.isNotEmpty()) {
@@ -231,7 +230,11 @@ abstract class BaseOpenAiProvider : LlmProvider {
                         if (tc.id != null) pending.id = tc.id
                         tc.function?.name?.let { if (it.isNotEmpty()) pending.name = it }
                         tc.function?.arguments?.let {
-                            pending.args.append(if (it is JsonPrimitive) it.content else it.toString())
+                            val chunk = if (it is JsonPrimitive) it.content else it.toString()
+                            pending.args.append(chunk)
+                            if (chunk.isNotEmpty()) {
+                                emit(StreamEvent.ToolCallChunk(pending.id, pending.name, chunk))
+                            }
                         }
                     }
                 }
@@ -313,11 +316,22 @@ abstract class BaseOpenAiProvider : LlmProvider {
             ""
         }
         return try {
-            val errorJson = json.decodeFromString<OpenAiErrorResponse>(errorRaw)
+            val obj = org.json.JSONObject(errorRaw)
+            val errObj = obj.optJSONObject("error")
+            val rawMsg = errObj?.optJSONObject("metadata")?.optString("raw")?.takeIf { it.isNotBlank() }
+            val mainMsg = errObj?.optString("message")?.takeIf { it.isNotBlank() }
+            val displayMsg = when {
+                rawMsg != null && mainMsg != null && !mainMsg.contains(rawMsg, ignoreCase = true) -> "$mainMsg ($rawMsg)"
+                rawMsg != null -> rawMsg
+                mainMsg != null -> mainMsg
+                else -> errorRaw
+            }
+            val codeStr = errObj?.opt("code")?.toString()?.takeIf { it.isNotBlank() } ?: statusCode.toString()
+            val typeStr = errObj?.optString("type")?.takeIf { it.isNotBlank() }
             GenerationError.Api(
-                code = errorJson.error.code ?: statusCode.toString(),
-                type = errorJson.error.type,
-                message = errorJson.error.message + endpointHint
+                code = codeStr,
+                type = typeStr,
+                message = displayMsg + endpointHint
             )
         } catch (_: Exception) {
             GenerationError.Network(statusCode = statusCode, message = errorRaw + endpointHint)

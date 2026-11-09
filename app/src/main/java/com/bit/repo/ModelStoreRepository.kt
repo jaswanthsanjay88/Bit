@@ -29,7 +29,7 @@ data class ModelStoreCache(
 ) {
     companion object {
         // Bump this when filtering logic changes to auto-invalidate stale caches
-        const val CURRENT_VERSION = 7
+        const val CURRENT_VERSION = 8
     }
 }
 
@@ -516,6 +516,21 @@ class ModelStoreRepository(private val context: Context) {
                 icon = "nomic",
                 iconUrl = "https://github.com/nomic-ai.png",
                 tags = listOf("Embedding", "RAG", "Tested")
+            ),
+            HuggingFaceModel(
+                id = "minicpm5-1b-q4km",
+                name = "MiniCPM 5 1B",
+                description = "OpenBMB's edge-optimized MiniCPM 5 1B model with 128k context, tool calling, and high efficiency on mobile.",
+                fileUri = "https://huggingface.co/openbmb/MiniCPM5-1B-GGUF/resolve/main/MiniCPM5-1B-Q4_K_M.gguf",
+                approximateSize = "688 MB",
+                modelType = ModelType.GGUF,
+                isZip = false,
+                runOnCpu = false,
+                minRamGb = 4,
+                sizeBytes = 688065920L,
+                icon = "openbmb",
+                iconUrl = "https://github.com/OpenBMB.png",
+                tags = listOf("Chat", "Tool Calling", "Edge AI", "Tested")
             )
         )
     }

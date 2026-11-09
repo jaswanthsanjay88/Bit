@@ -45,6 +45,9 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -550,7 +553,7 @@ internal fun BottomBar(
 
                 // ── Send Handler & Capabilities ──
                 val canSend = value.isNotBlank() || attachedSkill != null || attachedImages.isNotEmpty() || attachedFiles.isNotEmpty()
-                val handleSendMessage: () -> Unit = {
+                val handleSendMessage: () -> Unit = handleSendMessage@{
                     val now = System.currentTimeMillis()
                     if (now - lastSendTime >= 1000L) {
                         if (attachedImages.isNotEmpty() && !canAttachImages) {
@@ -571,6 +574,17 @@ internal fun BottomBar(
                             lastSendTime = now
                             haptics.action()
                             val trimmedValue = value.trim()
+                            if (chatState.isGenerating) {
+                                if (trimmedValue.isNotBlank()) {
+                                    chatViewModel.enqueueMessage(trimmedValue)
+                                    value = ""
+                                    attachedSkill = null
+                                    attachedImages = emptyList()
+                                    attachedFiles = emptyList()
+                                    isInputExpanded = false
+                                }
+                                return@handleSendMessage
+                            }
                             val effectivePrompt = if (attachedSkill != null) {
                                 val slug = com.bit.skills.SkillManager.getSkillSlug(attachedSkill!!)
                                 if (trimmedValue.startsWith("/$slug", ignoreCase = true)) {
@@ -1025,7 +1039,7 @@ internal fun BottomBar(
                                 value = value,
                                 onValueChange = { value = it },
                                 visualTransformation = slashVisualTransformation,
-                                enabled = !chatState.isGenerating,
+                                enabled = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 2.dp)
@@ -1047,6 +1061,7 @@ internal fun BottomBar(
                                     Box(contentAlignment = Alignment.TopStart) {
                                         if (value.isEmpty()) {
                                             val expandedPlaceholder = when {
+                                                chatState.isGenerating -> "Queue message or enter / for skills..."
                                                 attachedSkill != null -> "Enter instructions for ${attachedSkill!!.name}..."
                                                 isAgentMode -> "Instruct agent or enter / for skills..."
                                                 else -> "Ask me anything or enter / for skills..."
@@ -1160,7 +1175,7 @@ internal fun BottomBar(
                                 value = value,
                                 onValueChange = { value = it },
                                 visualTransformation = slashVisualTransformation,
-                                enabled = !chatState.isGenerating,
+                                enabled = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 38.dp, max = 150.dp)
@@ -1183,6 +1198,7 @@ internal fun BottomBar(
                                     Box(contentAlignment = Alignment.CenterStart) {
                                         if (value.isEmpty()) {
                                             val placeholder = when {
+                                                chatState.isGenerating -> "Queue message"
                                                 attachedSkill != null -> "Enter instructions for ${attachedSkill!!.name}..."
                                                 isImageModelLoaded && !isTextModelLoaded -> "Describe the image to generate..."
                                                 isImageModelLoaded && chatState.generationType == ModelType.IMAGE_GENERATION -> "Describe the image to generate..."
@@ -1230,19 +1246,40 @@ internal fun BottomBar(
                             label = "trailing_buttons_motion"
                         ) { (hasInput, isGenerating) ->
                             if (isGenerating) {
-                                FilledTonalIconButton(
-                                    onClick = { chatViewModel.stop() },
-                                    modifier = Modifier.size(36.dp),
-                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                    )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = TnIcons.PlayerStop,
-                                        contentDescription = "Stop generation",
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    if (hasInput) {
+                                        FilledTonalIconButton(
+                                            onClick = handleSendMessage,
+                                            modifier = Modifier.size(36.dp),
+                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                containerColor = MaterialTheme.colorScheme.primary,
+                                                contentColor = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                        ) {
+                                            Icon(
+                                                imageVector = TnIcons.ArrowUp,
+                                                contentDescription = "Queue message",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    FilledTonalIconButton(
+                                        onClick = { chatViewModel.stop() },
+                                        modifier = Modifier.size(36.dp),
+                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    ) {
+                                        Icon(
+                                            imageVector = TnIcons.PlayerStop,
+                                            contentDescription = "Stop generation",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             } else if (hasInput) {
                                 FilledTonalIconButton(
@@ -1302,7 +1339,7 @@ internal fun BottomBar(
                                                 Manifest.permission.RECORD_AUDIO
                                             ) == PackageManager.PERMISSION_GRANTED
                                             if (hasPermission) {
-                                                if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context)) {
+                                                if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context) && !android.speech.SpeechRecognizer.isRecognitionAvailable(context)) {
                                                     showSttDownloadDialog = true
                                                 } else {
                                                     onLiveVoiceClick()
@@ -1743,6 +1780,7 @@ private fun AttachmentRow(
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun AgentChatModeToggle(
     isAgentMode: Boolean,
@@ -1750,72 +1788,55 @@ fun AgentChatModeToggle(
     modifier: Modifier = Modifier
 ) {
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
-    Surface(
-        shape = RoundedCornerShape(Standards.RadiusFull),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-        ),
-        modifier = modifier.height(28.dp)
+    SingleChoiceSegmentedButtonRow(
+        modifier = modifier
     ) {
-        Row(
-            modifier = Modifier.padding(2.dp),
-            verticalAlignment = Alignment.CenterVertically
+        SegmentedButton(
+            selected = isAgentMode,
+            onClick = {
+                if (!isAgentMode) {
+                    haptics.selection()
+                    onToggle(true)
+                }
+            },
+            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+            colors = SegmentedButtonDefaults.colors(
+                activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                inactiveContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+            ),
+            icon = {}
         ) {
-            // Agent Pill
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(Standards.RadiusFull))
-                    .background(
-                        if (isAgentMode) MaterialTheme.colorScheme.primaryContainer
-                        else Color.Transparent
-                    )
-                    .clickable {
-                        if (!isAgentMode) {
-                            haptics.selection()
-                            onToggle(true)
-                        }
-                    }
-                    .padding(horizontal = 10.dp, vertical = 2.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Agent",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (isAgentMode) FontWeight.Bold else FontWeight.Medium,
-                    color = if (isAgentMode) MaterialTheme.colorScheme.onPrimaryContainer
-                    else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Text(
+                text = "Agent",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (isAgentMode) FontWeight.SemiBold else FontWeight.Normal
+            )
+        }
 
-            // Chat Pill
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(Standards.RadiusFull))
-                    .background(
-                        if (!isAgentMode) MaterialTheme.colorScheme.secondaryContainer
-                        else Color.Transparent
-                    )
-                    .clickable {
-                        if (isAgentMode) {
-                            haptics.selection()
-                            onToggle(false)
-                        }
-                    }
-                    .padding(horizontal = 10.dp, vertical = 2.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Chat",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (!isAgentMode) FontWeight.Bold else FontWeight.Medium,
-                    color = if (!isAgentMode) MaterialTheme.colorScheme.onSecondaryContainer
-                    else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        SegmentedButton(
+            selected = !isAgentMode,
+            onClick = {
+                if (isAgentMode) {
+                    haptics.selection()
+                    onToggle(false)
+                }
+            },
+            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+            colors = SegmentedButtonDefaults.colors(
+                activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                inactiveContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+            ),
+            icon = {}
+        ) {
+            Text(
+                text = "Chat",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (!isAgentMode) FontWeight.SemiBold else FontWeight.Normal
+            )
         }
     }
 }
-
-

@@ -72,8 +72,8 @@ fun GlassCard(
         label = "glassCardScale"
     )
 
-    val finalBgColor = MaterialTheme.colorScheme.surfaceVariant
-    val finalBorderColor = MaterialTheme.colorScheme.outlineVariant
+    val finalBgColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val finalBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
 
     val baseModifier = modifier
         .scale(scale)
@@ -278,12 +278,11 @@ fun GlassChip(
 @Composable
 fun GlassDivider(
     modifier: Modifier = Modifier,
-    color: Color = Color(0xFF222225)
+    color: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(1.dp)
-            .background(color)
+    androidx.compose.material3.HorizontalDivider(
+        modifier = modifier.fillMaxWidth(),
+        thickness = 1.dp,
+        color = color
     )
 }

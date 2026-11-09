@@ -73,13 +73,86 @@ fun HomeScreen(
          .collectAsStateWithLifecycle(initialValue = true)
     val liquidState = rememberLiquidState()
     var showLiveVoiceMode by remember { mutableStateOf(false) }
+    var showWebPreview by remember { mutableStateOf(false) }
+    var webPreviewTarget by remember { mutableStateOf<String?>(null) }
+    val openBrowser: (String?) -> Unit = { target ->
+        webPreviewTarget = target
+        showWebPreview = true
+    }
 
     val density = LocalDensity.current
+    val bit = com.bit.ui.bitbot.rememberBitController()
+    var currentStepText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        com.bit.browser.BitBrowserEngine.activeUrl.collect { url ->
+            if (!url.isNullOrBlank() && com.bit.browser.BitBrowserEngine.isAgentBrowsing.value) {
+                openBrowser(url)
+            }
+        }
+    }
+
+    LaunchedEffect(chatViewModel) {
+        chatViewModel.bitAgentEvents.collect { event ->
+            when (event) {
+                is com.bit.ui.bitbot.BitAgentEvent.UserSend -> {
+                    currentStepText = null
+                    com.bit.browser.BitBrowserEngine.resetBrowsingState()
+                    bit.onUserSend()
+                }
+                is com.bit.ui.bitbot.BitAgentEvent.Greet -> {
+                    currentStepText = null
+                    com.bit.browser.BitBrowserEngine.stopBrowsing()
+                    bit.onUserSend()
+                }
+                is com.bit.ui.bitbot.BitAgentEvent.Thinking -> {
+                    currentStepText = "Thinking…"
+                    com.bit.browser.BitBrowserEngine.stopBrowsing()
+                    bit.onThinking()
+                }
+                is com.bit.ui.bitbot.BitAgentEvent.ToolStart -> {
+                    currentStepText = event.detail
+                    val isBrowserTool = event.name.lowercase().contains("browser")
+                    if (!isBrowserTool) {
+                        com.bit.browser.BitBrowserEngine.stopBrowsing()
+                    }
+                    bit.onToolStart(event.name)
+                }
+                is com.bit.ui.bitbot.BitAgentEvent.Token -> {
+                    currentStepText = "Replying…"
+                    com.bit.browser.BitBrowserEngine.stopBrowsing()
+                    bit.onToken()
+                }
+                is com.bit.ui.bitbot.BitAgentEvent.Done -> {
+                    currentStepText = null
+                    com.bit.browser.BitBrowserEngine.stopBrowsing()
+                    bit.onDone()
+                }
+                is com.bit.ui.bitbot.BitAgentEvent.Error -> {
+                    currentStepText = event.message ?: "Something went wrong"
+                    com.bit.browser.BitBrowserEngine.stopBrowsing()
+                    bit.onError()
+                }
+            }
+        }
+    }
     val drawerWidth = 280.dp
     val maxOffsetPx = with(density) { drawerWidth.toPx() }
     val drawerState = rememberRevealDrawerState(maxOffsetPx = maxOffsetPx, coroutineScope = scope)
 
-    CompositionLocalProvider(LocalCodeHighlightEnabled provides codeHighlightEnabled) {
+    val customUriHandler = remember(openBrowser) {
+        object : androidx.compose.ui.platform.UriHandler {
+            override fun openUri(uri: String) {
+                openBrowser(uri)
+            }
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalCodeHighlightEnabled provides codeHighlightEnabled,
+        com.bit.ui.components.LocalOpenBrowser provides openBrowser,
+        androidx.compose.ui.platform.LocalUriHandler provides customUriHandler
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -116,7 +189,9 @@ fun HomeScreen(
                         drawerState.close()
                         onStoreButtonClicked("models")
                     },
-                    chatViewModel = chatViewModel
+                    chatViewModel = chatViewModel,
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope
                 )
 
                 // Darkening Scrim for Sidebar based on slide progress (fades to black as closed)
@@ -143,7 +218,7 @@ fun HomeScreen(
                             scaleY = 1f - (currentProgress * 0.15f)
                             shape = RoundedCornerShape((currentProgress * 24f).dp)
                             clip = true
-                            shadowElevation = 16f * currentProgress
+                            shadowElevation = 0f
                         } else {
                             translationX = 0f
                             scaleX = 1f
@@ -153,23 +228,35 @@ fun HomeScreen(
                         }
                     }
                     .pointerInput(Unit) {
+                        var isDraggingDrawer = false
+                        val edgeThresholdPx = 40.dp.toPx()
                         detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                isDraggingDrawer = drawerState.isOpen || drawerState.offsetX.value > 0f || offset.x <= edgeThresholdPx
+                            },
                             onHorizontalDrag = { change, dragAmount ->
-                                change.consume()
-                                scope.launch {
-                                    drawerState.offsetX.snapTo(
-                                        (drawerState.offsetX.value + dragAmount).coerceIn(0f, maxOffsetPx)
-                                    )
+                                if (isDraggingDrawer) {
+                                    change.consume()
+                                    scope.launch {
+                                        drawerState.offsetX.snapTo(
+                                            (drawerState.offsetX.value + dragAmount).coerceIn(0f, maxOffsetPx)
+                                        )
+                                    }
                                 }
                             },
                             onDragEnd = {
-                                // Direct read of drawerState.offsetX.value avoids stale composition lambda captures
-                                val finalProgress = (drawerState.offsetX.value / maxOffsetPx).coerceIn(0f, 1f)
-                                if (finalProgress > 0.3f) {
-                                    drawerState.open()
-                                } else {
-                                    drawerState.close()
+                                if (isDraggingDrawer) {
+                                    val finalProgress = (drawerState.offsetX.value / maxOffsetPx).coerceIn(0f, 1f)
+                                    if (finalProgress > 0.3f) {
+                                        drawerState.open()
+                                    } else {
+                                        drawerState.close()
+                                    }
                                 }
+                                isDraggingDrawer = false
+                            },
+                            onDragCancel = {
+                                isDraggingDrawer = false
                             }
                         )
                     }
@@ -191,8 +278,10 @@ fun HomeScreen(
                             onStoreButtonClicked = onStoreButtonClicked,
                             onMemoryClick = onVaultManagerClick,
                             onSettingsClick = onSettingsClick,
+                            onOpenBrowser = { openBrowser(null) },
                             chatViewModel = chatViewModel,
-                            llmModelViewModel = llmModelViewModel
+                            llmModelViewModel = llmModelViewModel,
+                            bit = bit
                         )
                     },
                     bottomBar = {
@@ -212,17 +301,21 @@ fun HomeScreen(
                             chatViewModel = chatViewModel,
                             llmModelViewModel = llmModelViewModel,
                             liquidState = liquidState,
-                            onModelSelectedNavigate = onModelSelectedNavigate
+                            onModelSelectedNavigate = onModelSelectedNavigate,
+                            onOpenModelStore = { onStoreButtonClicked("models") },
+                            bit = bit,
+                            currentStepText = currentStepText
                         )
                     }
                 }
 
-                // Scrim overlay to intercept input and close when drawer is open
-                if (drawerState.isOpen) {
+                // Scrim overlay to intercept input and close when drawer is open (M3 tonal scrim)
+                val scrimProgress = (drawerState.offsetX.value / maxOffsetPx).coerceIn(0f, 1f)
+                if (scrimProgress > 0.01f) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Transparent)
+                            .background(MaterialTheme.colorScheme.scrim.copy(alpha = scrimProgress * 0.35f))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
@@ -241,6 +334,23 @@ fun HomeScreen(
                     com.bit.ui.screen.live.LiveVoiceOverlay(
                         chatViewModel = chatViewModel,
                         onClose = { showLiveVoiceMode = false }
+                    )
+                }
+
+                // ── Interactive In-App Web Browser & Preview Sheet ──
+                if (showWebPreview) {
+                    val chatUrls = remember(chatViewModel.messages.size) {
+                        chatViewModel.messages.flatMap { com.bit.browser.WebResourceExtractor.extractUrls(it.content.content) }.distinct()
+                    }
+                    com.bit.ui.components.WebPreviewSheet(
+                        initialTarget = webPreviewTarget,
+                        startAtSources = webPreviewTarget == null,
+                        chatUrls = chatUrls,
+                        onSendPrompt = { prompt -> chatViewModel.sendChat(prompt) },
+                        onDismiss = {
+                            showWebPreview = false
+                            webPreviewTarget = null
+                        }
                     )
                 }
 

@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.core.*
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -52,6 +53,7 @@ import com.bit.viewmodel.StreamingState
 import com.bit.viewmodel.ChatUiState
 import com.bit.viewmodel.AgentState
 import com.bit.viewmodel.AgentPhase
+import com.bit.ui.bitbot.isBusy
 import com.bit.viewmodel.RagState
 import com.bit.viewmodel.ChatConfigState
 import io.github.fletchmckee.liquid.LiquidState
@@ -216,6 +218,77 @@ fun parseThinkingTags(raw: String): ParsedMessage {
     )
 }
 
+// ── Top-scroll smooth 120fps caches & prefetch strategy ──
+
+private val parsedThinkingCache = android.util.LruCache<String, ParsedMessage>(500)
+
+fun parseThinkingTagsCached(raw: String): ParsedMessage {
+    if (raw.isEmpty()) return ParsedMessage(null, "", false)
+    synchronized(parsedThinkingCache) {
+        parsedThinkingCache.get(raw)?.let { return it }
+    }
+    val parsed = parseThinkingTags(raw)
+    synchronized(parsedThinkingCache) {
+        parsedThinkingCache.put(raw, parsed)
+    }
+    return parsed
+}
+
+private val fallbackThinkingCache = android.util.LruCache<String, com.bit.agent.harness.event.ThinkingUi>(300)
+
+fun getFallbackThinkingCached(msg: Messages): com.bit.agent.harness.event.ThinkingUi? {
+    val executionSteps = msg.executionSteps
+    val parsed = parseThinkingTags(msg.content.content)
+    val reasoning = parsed.thinkingContent?.trim().orEmpty()
+
+    if (executionSteps != null) {
+        if (reasoning.isNotBlank() && executionSteps.steps.none { it.kind == com.bit.agent.harness.event.StepKind.Thinking }) {
+            val thinkDuration = (msg.decodingMetrics?.totalTimeMs?.toLong() ?: 1000L).coerceAtLeast(500L)
+            val thinkStep = com.bit.agent.harness.event.StepUi(
+                id = "think_${msg.msgId}",
+                kind = com.bit.agent.harness.event.StepKind.Thinking,
+                label = "Thought",
+                status = com.bit.agent.harness.event.StepStatus.Done,
+                startedAtMs = executionSteps.startedAtMs,
+                endedAtMs = executionSteps.startedAtMs + thinkDuration,
+                detail = reasoning
+            )
+            return executionSteps.copy(steps = listOf(thinkStep) + executionSteps.steps)
+        }
+        return executionSteps
+    }
+    synchronized(fallbackThinkingCache) {
+        fallbackThinkingCache.get(msg.msgId)?.let { return it }
+    }
+    val fallback = com.bit.agent.harness.event.buildFallbackThinkingUi(msg)
+    if (fallback != null) {
+        synchronized(fallbackThinkingCache) {
+            fallbackThinkingCache.put(msg.msgId, fallback)
+        }
+    }
+    return fallback
+}
+
+/**
+ * Eliminates prefetch-induced frame drops during fast upward flings.
+ * Rows are composed only on actual visible measurement rather than speculative idle prefetch.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private object ChatListPrefetchStrategy : androidx.compose.foundation.lazy.LazyListPrefetchStrategy {
+    override fun androidx.compose.foundation.lazy.LazyListPrefetchScope.onScroll(
+        delta: Float,
+        layoutInfo: androidx.compose.foundation.lazy.LazyListLayoutInfo
+    ) = Unit
+
+    override fun androidx.compose.foundation.lazy.LazyListPrefetchScope.onVisibleItemsUpdated(
+        layoutInfo: androidx.compose.foundation.lazy.LazyListLayoutInfo
+    ) = Unit
+
+    override fun androidx.compose.foundation.lazy.layout.NestedPrefetchScope.onNestedPrefetch(
+        firstVisibleItemIndex: Int
+    ) = Unit
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun BodyContent(
@@ -223,7 +296,10 @@ fun BodyContent(
     chatViewModel: ChatViewModel,
     llmModelViewModel: LLMModelViewModel,
     liquidState: LiquidState? = null,
-    onModelSelectedNavigate: (Model) -> Unit = {}
+    onModelSelectedNavigate: (Model) -> Unit = {},
+    onOpenModelStore: () -> Unit = {},
+    bit: com.bit.ui.bitbot.BitController? = null,
+    currentStepText: String? = null
 ) {
     val messages = chatViewModel.messages
     val streaming by chatViewModel.streamingState.collectAsStateWithLifecycle()
@@ -247,6 +323,11 @@ fun BodyContent(
     val ttsIsPlaying by chatViewModel.ttsIsPlaying.collectAsStateWithLifecycle()
     val ttsSynthesizing by chatViewModel.ttsSynthesizing.collectAsStateWithLifecycle()
     val ttsModelLoaded by chatViewModel.ttsModelLoaded.collectAsStateWithLifecycle()
+    val liveCodeDraft by chatViewModel.liveCodeDraft.collectAsStateWithLifecycle()
+    val queuedMsgs by chatViewModel.queuedMessages.collectAsStateWithLifecycle()
+    val isAgentBrowsing by com.bit.browser.BitBrowserEngine.isAgentBrowsing.collectAsStateWithLifecycle()
+    val activeBrowserUrl by com.bit.browser.BitBrowserEngine.activeUrl.collectAsStateWithLifecycle()
+    val activeBrowserTitle by com.bit.browser.BitBrowserEngine.activeTitle.collectAsStateWithLifecycle()
 
     val context = androidx.compose.ui.platform.LocalContext.current
     val imageBlurEnabled by remember { com.bit.data.AppSettingsDataStore(context).imageBlurEnabled }
@@ -349,12 +430,27 @@ fun BodyContent(
             val visibleEpoch by chatViewModel.visibleEpoch
             val currentMessages = messages.toList()
             val deduped = remember(currentMessages, visibleEpoch, liveStreamingTurnId) {
-                currentMessages
-                    .filter { it.content.contentType != ContentType.PluginResult }
-                    .filter { liveStreamingTurnId == null || it.msgId != liveStreamingTurnId }
-                    .distinctBy { it.msgId }
+                val list = mutableListOf<Messages>()
+                for (msg in currentMessages) {
+                    if (msg.content.contentType == ContentType.PluginResult) continue
+                    if (liveStreamingTurnId != null && msg.msgId == liveStreamingTurnId) continue
+                    if (msg.role == Role.User) {
+                        val lastUser = list.lastOrNull { it.role == Role.User }
+                        // Drop duplicate consecutive user message with identical content
+                        if (lastUser != null && lastUser.content.content == msg.content.content &&
+                            (lastUser.msgId == msg.msgId || lastUser.msgId.isBlank() || msg.msgId.isBlank())
+                        ) {
+                            continue
+                        }
+                    }
+                    if (msg.msgId.isNotBlank() && list.any { it.msgId == msg.msgId }) {
+                        continue
+                    }
+                    list.add(msg)
+                }
+                list
             }
-            val lastAssistantIndex = remember(deduped) { deduped.indexOfLast { it.role == Role.Assistant } }
+            val lastAssistantMsgId = remember(deduped) { deduped.lastOrNull { it.role == Role.Assistant }?.msgId }
 
             LazyColumn(
                 state = listState,
@@ -367,208 +463,30 @@ fun BodyContent(
             ) {
                 items(
                     items = deduped,
-                    key = { it.msgId.ifEmpty { "msg_${it.hashCode()}" } }
+                    key = { it.msgId.ifEmpty { "msg_${it.hashCode()}" } },
+                    contentType = { if (it.role == Role.User) "user_message" else "assistant_message" }
                 ) { msg ->
-                    Box(modifier = Modifier.animateItem()) {
-                        if (msg.role == Role.User) {
-                            UserMessageBubble(
-                                message = msg
-                            )
-                        } else {
-                                val isLast = msg == deduped.lastOrNull { it.role == Role.Assistant }
-                                val parsedMessage = remember(msg.content.content) { parseThinkingTags(msg.content.content) }
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    com.bit.ui.screen.home.AssistantMessageHeader(
-                                        message = msg,
-                                        imageBlurEnabled = imageBlurEnabled
-                                    )
-                                    
-                                    val thinking = remember(msg.msgId, msg.executionSteps) {
-                                        msg.executionSteps ?: com.bit.agent.harness.event.buildFallbackThinkingUi(msg)
-                                    }
-                                    if (thinking != null && (thinking.steps.isNotEmpty() || thinking.interrupted || thinking.failureMessage != null)) {
-                                        val isExpanded = chatViewModel.isBlockExpanded(msg.msgId, thinking)
-                                        val isLastAssistantMsg = msg.msgId == messages.lastOrNull { it.role == Role.Assistant }?.msgId
-                                        com.bit.ui.components.ThinkingBlock(
-                                            thinkingUi = thinking,
-                                            isExpanded = isExpanded,
-                                            onToggleExpand = { chatViewModel.toggleBlockExpanded(msg.msgId, isFailed = thinking.failureMessage != null) },
-                                            highlightedChipIndex = highlightedChipsByMsg[msg.msgId],
-                                            onUndoTurn = if (isLastAssistantMsg) { { chatViewModel.undoLastAgentTurn() } } else null,
-                                            modifier = Modifier.padding(horizontal = Standards.SpacingMd)
-                                        )
-                                    } else if (parsedMessage.thinkingContent != null) {
-                                        ThinkingBlock(
-                                            thinkingText = parsedMessage.thinkingContent,
-                                            isStreaming = false
-                                        )
-                                    }
-                                    
-                                    if (parsedMessage.actualContent.isNotEmpty()) {
-                                        val displayContent = if (parsedMessage.actualContent.contains("<context_summary>")) {
-                                            parsedMessage.actualContent
-                                                .replace("<context_summary>", "")
-                                                .replace("</context_summary>", "")
-                                                .trim()
-                                        } else {
-                                            parsedMessage.actualContent
-                                        }
-                                        val msgCitationHandler = remember(msg.msgId) {
-                                            { citationIndex: Int ->
-                                                chatViewModel.setBlockExpanded(msg.msgId, true)
-                                                highlightedChipsByMsg[msg.msgId] = citationIndex
-                                            }
-                                        }
-                                        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = Standards.SpacingMd)) {
-                                            androidx.compose.foundation.text.selection.SelectionContainer {
-                                                CompositionLocalProvider(com.bit.ui.components.LocalCitationHandler provides msgCitationHandler) {
-                                                    MarkdownText(
-                                                        text = displayContent,
-                                                        modifier = Modifier.fillMaxWidth()
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        val answerSources = remember(thinking?.steps) {
-                                            thinking?.steps
-                                                ?.flatMap { step ->
-                                                    (step.resolvedUiModel as? com.bit.agent.presentation.ToolUiModel.WebSearchUi)?.results?.map { r ->
-                                                        com.bit.agent.harness.event.SourceChip(
-                                                            title = r.title,
-                                                            kind = com.bit.agent.harness.event.ChipKind.Web,
-                                                            url = r.url,
-                                                            domain = r.domain
-                                                        )
-                                                    } ?: step.chips
-                                                }
-                                                ?.filter { it.kind == com.bit.agent.harness.event.ChipKind.Web && (!it.url.isNullOrBlank() || !it.domain.isNullOrBlank()) }
-                                                ?.distinctBy { it.url ?: it.title }
-                                                .orEmpty()
-                                        }
-
-                                        if (answerSources.isNotEmpty()) {
-                                            val context = LocalContext.current
-                                            FlowRow(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = Standards.SpacingMd, vertical = 6.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                answerSources.take(6).forEachIndexed { index, chip ->
-                                                    val chipNum = index + 1
-                                                    val isHighlighted = highlightedChipsByMsg[msg.msgId] == chipNum
-                                                    Surface(
-                                                        onClick = {
-                                                            val targetUrl = chip.url?.ifBlank { null }
-                                                                ?: "https://${chip.domain ?: chip.title}"
-                                                            try {
-                                                                val intent = android.content.Intent(
-                                                                    android.content.Intent.ACTION_VIEW,
-                                                                    android.net.Uri.parse(targetUrl)
-                                                                ).apply {
-                                                                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                                }
-                                                                context.startActivity(intent)
-                                                            } catch (_: Exception) {}
-                                                        },
-                                                        shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
-                                                        color = if (isHighlighted) {
-                                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)
-                                                        } else {
-                                                            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)
-                                                        },
-                                                        border = BorderStroke(
-                                                            1.dp,
-                                                            if (isHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                                                        )
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                        ) {
-                                                            Text(
-                                                                text = "[$chipNum]",
-                                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                                    fontSize = 11.sp,
-                                                                    fontWeight = FontWeight.Bold,
-                                                                    color = MaterialTheme.colorScheme.primary
-                                                                )
-                                                            )
-                                                            Text(
-                                                                text = chip.domain?.ifBlank { chip.title } ?: chip.title,
-                                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                                    fontSize = 11.sp,
-                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                                ),
-                                                                maxLines = 1,
-                                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    val isStoppedNotice = msg.content.content.contains("Stopped: ")
-                                    if (isStoppedNotice && isLast && !chatState.isGenerating) {
-                                        Surface(
-                                            onClick = { chatViewModel.continueTurn() },
-                                            shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.primaryContainer,
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                                            modifier = Modifier.padding(horizontal = Standards.SpacingMd, vertical = 4.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = TnIcons.PlayerPlay,
-                                                    contentDescription = "Continue",
-                                                    modifier = Modifier.size(16.dp),
-                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                                )
-                                                Text(
-                                                    text = "Continue",
-                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                                )
-                                            }
-                                        }
-                                    }
-                                    com.bit.ui.components.ContextStackIndicator(message = msg)
-                                    val versionInfo = remember(msg.msgId, chatViewModel.allMessages.size, chatViewModel.selectedBranches[msg.parentId ?: ""], visibleEpoch) {
-                                        chatViewModel.getVersionInfo(msg)
-                                    }
-                                    com.bit.ui.screen.home.AssistantMessageFooter(
-                                        message = msg,
-                                        ttsPlayingMsgId = ttsPlayingMsgId,
-                                        ttsIsPlaying = ttsIsPlaying,
-                                        ttsSynthesizing = ttsSynthesizing,
-                                        ttsModelLoaded = ttsModelLoaded,
-                                        onSpeak = { chatViewModel.speakMessage(it) },
-                                        onStopTTS = { chatViewModel.stopTTS() }, // toggle same message to stop
-                                        onRegenerate = if (isLast) { { chatViewModel.regenerateLastMessage() } } else null,
-                                        isRegenerateEnabled = isLast,
-                                        onContinue = if (isStoppedNotice && isLast && !chatState.isGenerating) { { chatViewModel.continueTurn() } } else null,
-                                        versionInfo = versionInfo,
-                                        onSelectVersion = { targetMsgId ->
-                                            msg.parentId?.let { pId ->
-                                                chatViewModel.selectMessageVersion(pId, targetMsgId)
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                        }
+                    if (msg.role == Role.User) {
+                        UserMessageBubble(
+                            message = msg
+                        )
+                    } else {
+                        AssistantMessageRow(
+                            msg = msg,
+                            isLast = (msg.msgId == lastAssistantMsgId),
+                            imageBlurEnabled = imageBlurEnabled,
+                            chatViewModel = chatViewModel,
+                            isGenerating = chatState.isGenerating,
+                            highlightedChipIndex = highlightedChipsByMsg[msg.msgId],
+                            onHighlightChip = { chipIdx -> highlightedChipsByMsg[msg.msgId] = chipIdx },
+                            ttsPlayingMsgId = ttsPlayingMsgId,
+                            ttsIsPlaying = ttsIsPlaying,
+                            ttsSynthesizing = ttsSynthesizing,
+                            ttsModelLoaded = ttsModelLoaded,
+                            visibleEpoch = visibleEpoch
+                        )
                     }
+                }
 
                     if (chatState.isGenerating) {
                         val isImageGen = chatState.generationType == ModelType.IMAGE_GENERATION
@@ -633,25 +551,95 @@ fun BodyContent(
                                 }
                             }
                         }
-                        // Live Thinking / Steps Block (Claude-style ThinkingBlock)
                         val liveThinking = liveThinkingUi
-                        val showThinkingBlock = !isImageGen && liveThinking != null && (
-                            (chatState.thinkingEnabled && liveThinking.showsAsRunning) ||
-                            liveThinking.steps.isNotEmpty() ||
-                            liveThinking.failureMessage != null
-                        )
-                        val hasLiveActivity = !isImageGen && showThinkingBlock
+                        val hasLiveActivity = !isImageGen && (liveCodeDraft != null || bit?.phase?.isBusy == true || liveThinking != null)
 
-                        if (showThinkingBlock && liveThinking != null) {
-                            item(key = "live-thinking-block-${liveThinking.turnId}") {
-                                val isLiveExpanded = chatViewModel.isBlockExpanded(liveThinking.turnId, liveThinking)
-                                com.bit.ui.components.ThinkingBlock(
-                                    thinkingUi = liveThinking,
-                                    isExpanded = isLiveExpanded,
-                                    onToggleExpand = { chatViewModel.toggleBlockExpanded(liveThinking.turnId, isFailed = liveThinking.failureMessage != null) },
-                                    reasoningTextFlow = chatViewModel.reasoningText,
+                        // Live Code Diff Preview Card
+                        if (!isImageGen && liveCodeDraft != null) {
+                            item(key = "live-code-draft-${liveCodeDraft?.id}") {
+                                val openBrowser = com.bit.ui.components.LocalOpenBrowser.current
+                                com.bit.ui.components.LiveCodeCard(
+                                    draft = liveCodeDraft!!,
+                                    onPreviewInBrowser = { path -> openBrowser(path) },
                                     modifier = Modifier.padding(horizontal = Standards.SpacingMd)
                                 )
+                            }
+                        }
+
+                        // Live Browser Presence Card: only shown when agent is actively executing browser operations in this turn
+                        val isBrowsing = !isImageGen && chatState.isGenerating && isAgentBrowsing && (bit?.phase == com.bit.ui.bitbot.AgentPhase.Browsing) && !activeBrowserUrl.isNullOrBlank()
+                        if (isBrowsing) {
+                            item(key = "live-browser-card") {
+                                val openBrowser = com.bit.ui.components.LocalOpenBrowser.current
+                                val currentUrl = activeBrowserUrl ?: "about:blank"
+                                com.bit.ui.components.LiveBrowserCard(
+                                    url = currentUrl,
+                                    title = activeBrowserTitle,
+                                    onOpenBrowser = { openBrowser(currentUrl) },
+                                    modifier = Modifier.padding(horizontal = Standards.SpacingMd, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        // Live Action Status Indicator with dynamic Bit avatar!
+                        item(key = "live-action-status") {
+                            val activePhase = bit?.phase ?: when {
+                                isBrowsing -> com.bit.ui.bitbot.AgentPhase.Browsing
+                                liveCodeDraft != null -> com.bit.ui.bitbot.AgentPhase.Working
+                                liveThinking?.hasWebSearch == true -> com.bit.ui.bitbot.AgentPhase.Browsing
+                                liveThinking?.showsAsRunning == true -> com.bit.ui.bitbot.AgentPhase.Thinking
+                                else -> com.bit.ui.bitbot.AgentPhase.Working
+                            }
+                            val displayDetail = currentStepText ?: when {
+                                isBrowsing -> "Browsing ${activeBrowserUrl ?: "web"}…"
+                                liveCodeDraft != null -> "Generating code…"
+                                liveThinking?.hasWebSearch == true -> "Searching the web…"
+                                liveThinking?.showsAsRunning == true -> liveThinking.liveLabel
+                                else -> "Working on it…"
+                            }
+                            com.bit.ui.bitbot.BitStatusRow(
+                                phase = activePhase,
+                                level = bit?.level ?: 0f,
+                                detail = displayDetail,
+                                modifier = Modifier.padding(horizontal = Standards.SpacingMd, vertical = 6.dp)
+                            )
+                        }
+
+                        if (liveThinking != null && liveThinking.steps.isNotEmpty()) {
+                            item(key = "live-thinking-timeline") {
+                                val liveTraceSteps = remember(liveThinking.steps, liveThinking.steps.size) {
+                                    liveThinking.steps.mapNotNull { s ->
+                                        when (s.kind) {
+                                            com.bit.agent.harness.event.StepKind.Thinking -> {
+                                                com.bit.ui.components.TraceStep.Thought(
+                                                    text = chatViewModel.reasoningText.value.ifBlank { s.detail.orEmpty() },
+                                                    startMs = s.startedAtMs,
+                                                    endMs = s.endedAtMs
+                                                )
+                                            }
+                                            com.bit.agent.harness.event.StepKind.Tool -> {
+                                                com.bit.ui.components.TraceStep.Tool(
+                                                    name = s.toolName ?: s.label,
+                                                    pluginName = "",
+                                                    args = "",
+                                                    output = s.detail.orEmpty(),
+                                                    success = s.status != com.bit.agent.harness.event.StepStatus.Failed,
+                                                    startMs = s.startedAtMs,
+                                                    endMs = s.endedAtMs ?: s.startedAtMs
+                                                )
+                                            }
+                                            else -> null
+                                        }
+                                    }
+                                }
+                                if (liveTraceSteps.isNotEmpty()) {
+                                    com.bit.ui.components.StepTimeline(
+                                        steps = liveTraceSteps,
+                                        isRunning = liveThinking.showsAsRunning,
+                                        runningPhase = liveThinking.liveLabel,
+                                        isStreamingAnswer = false
+                                    )
+                                }
                             }
                         }
                         // Human-in-the-loop gates: typed answers for ask_user, Approve/Deny for restricted tools
@@ -695,8 +683,25 @@ fun BodyContent(
                             item(key = "streaming-assistant-response") {
                                 AssistantStreamingBubble(
                                     text = streaming.assistantMessage,
-                                    thinkingEnabled = chatState.thinkingEnabled,
-                                    suppressThinking = hasLiveActivity
+                                    thinkingEnabled = true,
+                                    suppressThinking = true
+                                )
+                            }
+                        }
+
+                        if (queuedMsgs.isNotEmpty()) {
+                            item(key = "queued-messages-container") {
+                                com.bit.ui.components.MessageQueueCard(
+                                    queue = queuedMsgs,
+                                    onRemove = { chatViewModel.removeQueuedMessage(it) },
+                                    onSendNow = { id ->
+                                        val item = queuedMsgs.firstOrNull { it.id == id }
+                                        if (item != null) {
+                                            chatViewModel.removeQueuedMessage(id)
+                                            chatViewModel.sendTextMessage(item.text)
+                                        }
+                                    },
+                                    modifier = Modifier.padding(horizontal = Standards.SpacingMd, vertical = 4.dp)
                                 )
                             }
                         }
@@ -829,7 +834,8 @@ fun BodyContent(
                     modelViewModel = llmModelViewModel,
                     enabledToolCount = ragCount.size,
                     ttsModelLoaded = ttsLoaded,
-                    onModelSelectedNavigate = onModelSelectedNavigate
+                    onModelSelectedNavigate = onModelSelectedNavigate,
+                    onOpenModelStore = onOpenModelStore
                 )
             }
         }
@@ -847,5 +853,235 @@ fun BodyContent(
                 }
             )
         }
+    }
+}
+
+// ── Memoized Skippable Assistant Message Row for Fast Scrolling ──
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AssistantMessageRow(
+    msg: Messages,
+    isLast: Boolean,
+    imageBlurEnabled: Boolean,
+    chatViewModel: ChatViewModel,
+    isGenerating: Boolean,
+    highlightedChipIndex: Int?,
+    onHighlightChip: (Int?) -> Unit,
+    ttsPlayingMsgId: String?,
+    ttsIsPlaying: Boolean,
+    ttsSynthesizing: Boolean,
+    ttsModelLoaded: Boolean,
+    visibleEpoch: Int
+) {
+    val parsedMessage = remember(msg.content.content) { parseThinkingTagsCached(msg.content.content) }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        com.bit.ui.screen.home.AssistantMessageHeader(
+            message = msg,
+            imageBlurEnabled = imageBlurEnabled
+        )
+
+        val traceSteps = remember(msg.msgId, msg.content.content, msg.researchTrace, msg.toolChainSteps, msg.executionSteps) {
+            com.bit.ui.components.buildTraceStepsFromMessage(msg)
+        }
+        if (traceSteps.isNotEmpty()) {
+            com.bit.ui.components.StepTimeline(
+                steps = traceSteps,
+                isStreamingAnswer = false
+            )
+        }
+
+        val thinking = remember(msg.msgId, msg.executionSteps) {
+            getFallbackThinkingCached(msg)
+        }
+
+        if (parsedMessage.actualContent.isNotEmpty()) {
+            val displayContent = remember(parsedMessage.actualContent) {
+                var c = parsedMessage.actualContent
+                if (c.contains("<context_summary>")) {
+                    c = c.replace("<context_summary>", "")
+                        .replace("</context_summary>", "")
+                        .trim()
+                }
+                c.removeSuffix("\n\n_Stopped_").removeSuffix("_Stopped_").trim()
+            }
+            val msgCitationHandler = remember(msg.msgId) {
+                { citationIndex: Int ->
+                    chatViewModel.setBlockExpanded(msg.msgId, true)
+                    onHighlightChip(citationIndex)
+                }
+            }
+            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = Standards.SpacingMd)) {
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    CompositionLocalProvider(com.bit.ui.components.LocalCitationHandler provides msgCitationHandler) {
+                        MarkdownText(
+                            text = displayContent,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
+            val answerSources = remember(thinking?.steps) {
+                thinking?.steps
+                    ?.flatMap { step ->
+                        (step.resolvedUiModel as? com.bit.agent.presentation.ToolUiModel.WebSearchUi)?.results?.map { r ->
+                            com.bit.agent.harness.event.SourceChip(
+                                title = r.title,
+                                kind = com.bit.agent.harness.event.ChipKind.Web,
+                                url = r.url,
+                                domain = r.domain
+                            )
+                        } ?: step.chips
+                    }
+                    ?.filter { it.kind == com.bit.agent.harness.event.ChipKind.Web && (!it.url.isNullOrBlank() || !it.domain.isNullOrBlank()) }
+                    ?.distinctBy { it.url ?: it.title }
+                    .orEmpty()
+            }
+
+            if (answerSources.isNotEmpty()) {
+                val context = LocalContext.current
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Standards.SpacingMd, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    answerSources.take(6).forEachIndexed { index, chip ->
+                        val chipNum = index + 1
+                        val isHighlighted = highlightedChipIndex == chipNum
+                        Surface(
+                            onClick = {
+                                val targetUrl = chip.url?.ifBlank { null }
+                                    ?: "https://${chip.domain ?: chip.title}"
+                                try {
+                                    val intent = android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        android.net.Uri.parse(targetUrl)
+                                    ).apply {
+                                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(intent)
+                                } catch (_: Exception) {}
+                            },
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
+                            color = if (isHighlighted) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "[$chipNum]",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                )
+                                Text(
+                                    text = chip.domain?.ifBlank { chip.title } ?: chip.title,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val isStoppedNotice = msg.content.content.contains("Stopped: ") || msg.interrupted || msg.content.content.contains("_Stopped_")
+        if (isStoppedNotice) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+                modifier = Modifier.padding(horizontal = Standards.SpacingMd, vertical = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.75f))
+                    )
+                    Text(
+                        text = "Stopped",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                    )
+                }
+            }
+        }
+        if (isStoppedNotice && isLast && !isGenerating) {
+            Surface(
+                onClick = { chatViewModel.continueTurn() },
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                modifier = Modifier.padding(horizontal = Standards.SpacingMd, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = TnIcons.PlayerPlay,
+                        contentDescription = "Continue",
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        text = "Continue",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+        }
+        com.bit.ui.components.ContextStackIndicator(message = msg)
+        val versionInfo = remember(msg.msgId, chatViewModel.allMessages.size, chatViewModel.selectedBranches[msg.parentId ?: ""], visibleEpoch) {
+            chatViewModel.getVersionInfo(msg)
+        }
+        com.bit.ui.screen.home.AssistantMessageFooter(
+            message = msg,
+            ttsPlayingMsgId = ttsPlayingMsgId,
+            ttsIsPlaying = ttsIsPlaying,
+            ttsSynthesizing = ttsSynthesizing,
+            ttsModelLoaded = ttsModelLoaded,
+            onSpeak = { chatViewModel.speakMessage(it) },
+            onStopTTS = { chatViewModel.stopTTS() },
+            onRegenerate = if (isLast) { { chatViewModel.regenerateLastMessage() } } else null,
+            isRegenerateEnabled = isLast,
+            onContinue = if (isStoppedNotice && isLast && !isGenerating) { { chatViewModel.continueTurn() } } else null,
+            versionInfo = versionInfo,
+            onSelectVersion = { targetMsgId ->
+                msg.parentId?.let { pId ->
+                    chatViewModel.selectMessageVersion(pId, targetMsgId)
+                }
+            }
+        )
     }
 }

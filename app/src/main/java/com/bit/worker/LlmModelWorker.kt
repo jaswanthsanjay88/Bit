@@ -70,6 +70,7 @@ object LlmModelWorker {
     // GGUF state
     private val _isGgufModelLoaded = MutableStateFlow(false)
     val isGgufModelLoaded: StateFlow<Boolean> = _isGgufModelLoaded.asStateFlow()
+    val lastModelLoadError = MutableStateFlow<String?>(null)
 
     // Diffusion state
     private val _isDiffusionModelLoaded = MutableStateFlow(false)
@@ -345,6 +346,7 @@ object LlmModelWorker {
                 override fun onError(message: String) {
                     if (!resumed.compareAndSet(false, true)) return
                     _isGgufModelLoaded.value = false
+                    lastModelLoadError.value = message
                     Log.e(TAG, "Failed to load GGUF model: $message")
                     continuation.resume(false)
                 }
@@ -404,6 +406,7 @@ object LlmModelWorker {
                     if (!resumed.compareAndSet(false, true)) return
                     try { pfd.close() } catch (_: Exception) {}
                     _isGgufModelLoaded.value = true
+                    lastModelLoadError.value = null
                     Log.i(TAG, "GGUF model loaded successfully from URI")
                     continuation.resume(true)
                 }
@@ -412,6 +415,7 @@ object LlmModelWorker {
                     if (!resumed.compareAndSet(false, true)) return
                     try { pfd.close() } catch (_: Exception) {}
                     _isGgufModelLoaded.value = false
+                    lastModelLoadError.value = message
                     Log.e(TAG, "Failed to load GGUF model from URI: $message")
                     continuation.resume(false)
                 }

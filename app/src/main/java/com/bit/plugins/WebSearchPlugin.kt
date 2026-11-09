@@ -154,7 +154,18 @@ class WebSearchPlugin(private val context: Context) : SuperPlugin {
             rawQueries.add(0, singleQuery)
         }
         if (rawQueries.isEmpty()) {
-            rawQueries.add("information")
+            val nestedArgs = toolCall.arguments.optJSONObject("args") ?: toolCall.arguments.optJSONObject("arguments")
+            val nestedQuery = nestedArgs?.optString("query")?.trim() ?: ""
+            if (nestedQuery.isNotBlank()) {
+                rawQueries.add(nestedQuery)
+            } else {
+                val qParam = toolCall.arguments.optString("q").trim()
+                if (qParam.isNotBlank()) {
+                    rawQueries.add(qParam)
+                } else {
+                    rawQueries.add("latest news")
+                }
+            }
         }
 
         val queries = rawQueries.take(3)

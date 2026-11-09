@@ -98,7 +98,7 @@ fun WebAccessSectionCard(
             },
             text = {
                 Text(
-                    text = "To allow BIT AI to keep the web server running in the background when your screen is turned off or when multitasking, Android requires battery optimization to be disabled for this app.",
+                    text = "To allow BIT to keep the web server running in the background when your screen is turned off or when multitasking, Android requires battery optimization to be disabled for this app.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },

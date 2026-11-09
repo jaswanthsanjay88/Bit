@@ -130,8 +130,9 @@ class LLMService : Service() {
                         AppStateManager.setModelLoaded(modelName)
                         callback.onSuccess()
                     } else {
-                        AppStateManager.setError("Failed to load model: $modelName")
-                        callback.onError("Failed to load model")
+                        val errMsg = ggufEngine.lastErrorMessage ?: "Failed to load model: $modelName"
+                        AppStateManager.setError(errMsg, technicalLogs = ggufEngine.lastErrorMessage, modelName = modelName)
+                        callback.onError(errMsg)
                     }
                 } catch (e: Exception) {
                     AppStateManager.setError(e.message ?: "Unknown error loading model")
@@ -162,7 +163,7 @@ class LLMService : Service() {
                             modelInferenceParams = inferenceParams
                         )
 
-                        val success = ggufEngine.loadFromFd(fd, config)
+                        val success = ggufEngine.loadFromFd(fd, config, modelName)
 
                         if (success) {
                             try {
@@ -174,8 +175,9 @@ class LLMService : Service() {
                             AppStateManager.setModelLoaded(modelName)
                             callback.onSuccess()
                         } else {
-                            AppStateManager.setError("Failed to load model from FD: $modelName")
-                            callback.onError("Failed to load model from file descriptor")
+                            val errMsg = ggufEngine.lastErrorMessage ?: "Failed to load model from FD: $modelName"
+                            AppStateManager.setError(errMsg, technicalLogs = ggufEngine.lastErrorMessage, modelName = modelName)
+                            callback.onError(errMsg)
                         }
                     } catch (e: Exception) {
                         AppStateManager.setError(e.message ?: "Unknown error loading model from FD")

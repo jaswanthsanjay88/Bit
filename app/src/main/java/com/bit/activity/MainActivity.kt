@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContentTransitionScope
@@ -71,24 +72,21 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var ragRepository: com.bit.repo.RagRepository
 
+    @Volatile
+    private var isAppReady = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
+        val splashStartTime = System.currentTimeMillis()
+        splashScreen.setKeepOnScreenCondition {
+            !isAppReady && (System.currentTimeMillis() - splashStartTime < 1500L)
+        }
+
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
         // Bind LLM service after activity is created (Android 14+ requirement)
         LlmModelWorker.bindService(applicationContext)
-
-        if (!NotificationPermissionHelper.hasNotificationPermission(this)) {
-            NotificationPermissionHelper.requestNotificationPermission(this) {
-                if (it) {
-                    Toast.makeText(this, "Notification permission granted", Toast.LENGTH_SHORT)
-                        .show()
-                } else {
-                    Toast.makeText(this, "Notification permission denied", Toast.LENGTH_SHORT)
-                        .show()
-                }
-            }
-        }
 
         setContent {
             NeuroVerseTheme {
@@ -141,17 +139,12 @@ class MainActivity : ComponentActivity() {
 
                         targetDestination = when {
                             // Returning user: terms accepted + (setup done or has model)
-                            termsAccepted && (setupDone || hasModel) -> Screen.Chat.route
+                            termsAccepted && setupDone -> Screen.Chat.route
 
-                            // First launch: show guide
-                            !guideSeen -> Screen.Guide.route
-
-                            // Guide seen but terms not accepted
-                            !termsAccepted -> Screen.Terms.route
-
-                            // Fallback: go to setup (which handles vault init if needed)
+                            // First launch / unconfigured: run sovereign onboarding flow (welcome, byok, provider, key, model, ready)
                             else -> Screen.OnboardingSetup.route
                         }
+                        isAppReady = true
                         android.util.Log.d("MainActivity", "Onboarding check: termsAccepted=$termsAccepted, setupDone=$setupDone, guideSeen=$guideSeen, vaultReady=$vaultReady, hasModel=$hasModel -> targetDestination=$targetDestination")
                     }
                 }
@@ -183,14 +176,23 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                LaunchedEffect(Unit) {
+                    AppSettingsDataStore(context).appMode.collect { mode ->
+                        com.bit.api.LlmProviderResolver.currentAppMode = mode
+                    }
+                }
+
                 val betaStatus = remember { com.bit.util.BetaExpiryManager.checkStatus(context) }
 
-                AppNavigation(
-                    startDestination = Screen.Intro.route,
-                    targetDestination = targetDestination,
-                    hasModelsInstalled = hasModelsInstalled,
-                    needsMigration = needsMigration
-                )
+                val resolvedDest = targetDestination
+                if (resolvedDest != null) {
+                    AppNavigation(
+                        startDestination = resolvedDest,
+                        targetDestination = resolvedDest,
+                        hasModelsInstalled = hasModelsInstalled,
+                        needsMigration = needsMigration
+                    )
+                }
 
                     if (betaStatus is com.bit.util.BetaStatus.Expired) {
                         com.bit.ui.components.BetaExpiredDialog(status = betaStatus)
@@ -348,10 +350,8 @@ fun AppNavigation(
                 popEnterTransition = { com.bit.ui.theme.Motion.modalPopEnterTransition(this, allowSpatial) },
                 popExitTransition = { com.bit.ui.theme.Motion.modalPopExitTransition(this, allowSpatial) }
             ) {
-                SetupScreen(
-                    sharedTransitionScope = this@SharedTransitionLayout,
-                    animatedVisibilityScope = this@composable,
-                    onSetupComplete = {
+                com.bit.ui.onboarding.OnboardingScreen(
+                    onFinished = {
                         navController.navigate(Screen.Chat.route) {
                             popUpTo(0) { inclusive = true }
                         }

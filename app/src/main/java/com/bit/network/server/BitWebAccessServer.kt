@@ -202,7 +202,7 @@ class BitWebAccessServer(private val context: Context) {
                 put("content", "🤖")
             })
             put("useAssistantAvatar", false)
-            put("prompt", "You are BIT AI, an intelligent on-device assistant.")
+            put("prompt", "You are BIT, an intelligent on-device assistant.")
             put("temperature", 0.7)
             put("topP", 0.9)
             put("contextSize", 4096)
@@ -284,7 +284,7 @@ class BitWebAccessServer(private val context: Context) {
 
         return JSONObject().apply {
             put("status", "ONLINE")
-            put("app", "BIT AI")
+            put("app", "BIT")
             put("version", "1.0.0")
             put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
             put("android", Build.VERSION.RELEASE)

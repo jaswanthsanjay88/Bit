@@ -1,4 +1,25 @@
 package com.bit.ui.screen.settings
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.TravelExplore
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.ui.text.style.TextOverflow
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
@@ -180,34 +201,10 @@ val SETTINGS_SEARCH_INDEX = listOf(
     SettingsSearchEntry(
         title = "Tool Calling & Function Execution",
         description = "Allow models to invoke local capabilities, calculators, and web tools",
-        categoryId = "intelligence",
-        categoryName = "Intelligence & Tools",
+        categoryId = "skills",
+        categoryName = "Agent Skills",
         icon = Icons.Default.Build,
-        keywords = listOf("tools", "plugins", "function", "calling", "calc", "weather", "web")
-    ),
-    SettingsSearchEntry(
-        title = "Bypass Tool Model",
-        description = "Force the primary LLM to execute tools directly without secondary model",
-        categoryId = "intelligence",
-        categoryName = "Intelligence & Tools",
-        icon = Icons.AutoMirrored.Filled.AltRoute,
-        keywords = listOf("bypass", "direct", "tools", "qwen", "force")
-    ),
-    SettingsSearchEntry(
-        title = "Tool Calling Router Model",
-        description = "Compact specialized model for fast JSON tool routing",
-        categoryId = "intelligence",
-        categoryName = "Intelligence & Tools",
-        icon = Icons.Default.SmartToy,
-        keywords = listOf("qwen", "tool model", "download tool", "function", "router")
-    ),
-    SettingsSearchEntry(
-        title = "AI Long-term Memory (Vault)",
-        description = "Episodic and semantic recall across past chats and notes",
-        categoryId = "intelligence",
-        categoryName = "Intelligence & Tools",
-        icon = Icons.Default.AutoAwesome,
-        keywords = listOf("ai memory", "vault", "recall", "semantic", "long term", "episodic")
+        keywords = listOf("tools", "plugins", "function", "calling", "calc", "weather", "web", "skills")
     ),
     SettingsSearchEntry(
         title = "Text-to-Speech (TTS)",
@@ -366,6 +363,171 @@ fun SettingsItem(
     }
 }
 
+
+@Composable
+fun SettingsPanel(
+    modifier: Modifier = Modifier,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    androidx.compose.material3.Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+        content = {
+            Column(modifier = Modifier.fillMaxWidth(), content = content)
+        }
+    )
+}
+
+@Composable
+fun SettingsHomeRow(
+    title: String,
+    description: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    trailingBadge: String? = null,
+    showDivider: Boolean = true
+) {
+    val haptics = com.bit.ui.theme.LocalBitHaptics.current
+    val colors = MaterialTheme.colorScheme
+    androidx.compose.material3.Surface(
+        onClick = {
+            haptics.selection()
+            onClick()
+        },
+        color = colors.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.onSurface
+                )
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+            }
+            if (trailingBadge != null) {
+                androidx.compose.material3.Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.primaryContainer.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(end = 4.dp)
+                ) {
+                    Text(
+                        text = trailingBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.primary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            Icon(
+                imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+    if (showDivider) {
+        androidx.compose.material3.HorizontalDivider(
+            modifier = Modifier.padding(start = 70.dp, end = 16.dp),
+            color = colors.outlineVariant.copy(alpha = 0.4f),
+        )
+    }
+}
+
+@Composable
+fun HarnessAppHeader(
+    title: String,
+    subtitle: String? = null,
+    onBack: (() -> Unit)? = null,
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surface)
+            .statusBarsPadding()
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 60.dp)
+                .padding(start = 4.dp, end = 8.dp),
+        ) {
+            if (onBack != null) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = colors.onSurface
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.width(16.dp))
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp),
+            ) {
+                Text(
+                    text = title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+            }
+            actions()
+        }
+        androidx.compose.material3.HorizontalDivider(
+            color = colors.outlineVariant.copy(alpha = 0.35f),
+            thickness = 1.dp
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SettingsScreen(
@@ -378,7 +540,8 @@ fun SettingsScreen(
     onDiagnosticsClick: () -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
     viewModel: SettingsViewModel = viewModel(),
-    configEditorViewModel: ModelConfigEditorViewModel = hiltViewModel()
+    configEditorViewModel: ModelConfigEditorViewModel = hiltViewModel(),
+    llmModelViewModel: com.bit.viewmodel.LLMModelViewModel = hiltViewModel()
 ) {
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var editorModel by remember { mutableStateOf<com.bit.models.table_schema.Model?>(null) }
@@ -386,6 +549,22 @@ fun SettingsScreen(
     var showCredits by remember { mutableStateOf(false) }
     var isSearching by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val appMode by viewModel.appMode.collectAsStateWithLifecycle()
+    var isIgnoringBattery by remember { mutableStateOf(com.bit.util.OemBatteryUtils.isIgnoringBatteryOptimizations(context)) }
+
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                isIgnoringBattery = com.bit.util.OemBatteryUtils.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val hideSettingsTopBar = selectedCategory == "workspaces"
 
@@ -401,7 +580,6 @@ fun SettingsScreen(
         }
     }
 
-    val context = androidx.compose.ui.platform.LocalContext.current
     val hasSttModel = remember(context) { SherpaSTTEngine.hasModelFiles(context) }
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
 
@@ -473,302 +651,55 @@ fun SettingsScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             if (!hideSettingsTopBar) {
-                if (isSearching) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.background,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = Standards.SpacingMd, vertical = Standards.SpacingSm)
-                    ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .background(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(24.dp)
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                                shape = RoundedCornerShape(24.dp)
-                            )
-                            .padding(horizontal = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = {
-                                isSearching = false
-                                searchQuery = ""
-                            },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Close search",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(4.dp))
-
-                        Icon(
-                            imageVector = TnIcons.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        androidx.compose.foundation.text.BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(vertical = 4.dp),
-                            decorationBox = { innerTextField ->
-                                Box(contentAlignment = Alignment.CenterStart) {
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            text = "Search settings...",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                        )
-                                    }
-                                    innerTextField()
-                                }
-                            }
-                        )
-
+                HarnessAppHeader(
+                    title = when (selectedCategory) {
+                        "services" -> "Services & Models"
+                        "web_access" -> "Web Access (BIT in Browser)"
+                        "mcp" -> "MCP Servers"
+                        "skills" -> "Agent Skills"
+                        "workspaces" -> "Linux Workspaces"
+                        "theme" -> "Appearance & Theming"
+                        "chat" -> "Responses & Chat"
+                        "hardware" -> "Hardware Tuning"
+                        "intelligence" -> "Intelligence & Tools"
+                        "voice" -> "Voice Settings"
+                        "storage" -> "Storage & Diagnostics"
+                        "benchmark" -> "Model Benchmark & Eval"
+                        "about" -> "About BIT"
+                        else -> "Settings"
+                    },
+                    subtitle = when (selectedCategory) {
+                        "services" -> "Installed LLMs and RAG embeddings"
+                        "web_access" -> "Remote LAN browser access"
+                        "mcp" -> "Model Context Protocol remote tools & SSE"
+                        "skills" -> "Agent capabilities, injections & workflows"
+                        "workspaces" -> "Linux sandboxes and PRoot terminal"
+                        "theme" -> "Color mode, dynamic Monet colors, and fonts"
+                        "chat" -> "System prompts, language models, and chat experience"
+                        "hardware" -> "CPU threads, compute cores, and performance profiles"
+                        "intelligence" -> "Tool calling capabilities, router, and AI memory vault"
+                        "voice" -> "Text-to-Speech (TTS) and Speech-to-Text (STT) models"
+                        "storage" -> "Manage memory, diagnostics, and app data"
+                        "benchmark" -> "Benchmark local GGUF models on speed and tool accuracy"
+                        "about" -> "App version, licenses, release notes, and credits"
+                        else -> null
+                    },
+                    onBack = {
+                        haptics.selection()
                         if (searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = { searchQuery = "" },
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    imageVector = TnIcons.X,
-                                    contentDescription = "Clear",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
+                            searchQuery = ""
+                        } else if (selectedCategory != null) {
+                            selectedCategory = null
                         } else {
-                            Spacer(modifier = Modifier.width(12.dp))
+                            onNavigateBack()
                         }
                     }
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.background)
-                        .padding(horizontal = Standards.SpacingMd, vertical = Standards.SpacingSm)
-                        .statusBarsPadding(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = {
-                            haptics.selection()
-                            if (selectedCategory != null) {
-                                selectedCategory = null
-                            } else {
-                                onNavigateBack()
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(Standards.SpacingMd))
-                    Text(
-                        text = when {
-                            selectedCategory == "services" -> "Services & Models"
-                            selectedCategory == "web_access" -> "Web Access (BIT in Browser)"
-                            selectedCategory == "mcp" -> "MCP Servers"
-                            selectedCategory == "skills" -> "Agent Skills"
-                            selectedCategory == "workspaces" -> "Linux Workspaces"
-                            selectedCategory == "theme" -> "Appearance & Theming"
-                            selectedCategory == "chat" -> "Responses & Chat"
-                            selectedCategory == "hardware" -> "Hardware Tuning"
-                            selectedCategory == "intelligence" -> "Intelligence & Tools"
-                            selectedCategory == "voice" -> "Voice Settings"
-                            selectedCategory == "storage" -> "Storage & Diagnostics"
-                            selectedCategory == "benchmark" -> "Model Benchmark & Eval"
-                            selectedCategory == "about" -> "About BIT"
-                            else -> "Settings"
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    if (selectedCategory == null) {
-                        IconButton(
-                            onClick = {
-                                haptics.selection()
-                                isSearching = true
-                            }
-                        ) {
-                            Icon(
-                                imageVector = TnIcons.Search,
-                                contentDescription = "Search Settings",
-                                tint = MaterialTheme.colorScheme.onBackground
-                            )
-                        }
-                    }
-                }
+                )
             }
         }
-    }
-) { padding ->
+    ) { padding ->
         val effectivePadding = if (hideSettingsTopBar) PaddingValues(0.dp) else padding
-        if (isSearching) {
-            LazyColumn(
-                modifier = Modifier
-                    .padding(effectivePadding)
-                    .fillMaxSize()
-                    .imePadding()
-                    .background(MaterialTheme.colorScheme.background),
-                contentPadding = PaddingValues(horizontal = Standards.SpacingMd, vertical = Standards.SpacingSm),
-                verticalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
-            ) {
-                if (searchQuery.isBlank()) {
-                    item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 40.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = TnIcons.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                                modifier = Modifier.size(48.dp)
-                            )
-                            Text(
-                                text = "Search settings, features & tools",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                            )
-                        }
-                    }
-                } else if (searchResults.isEmpty()) {
-                    item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 40.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = TnIcons.SearchOff,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                                modifier = Modifier.size(48.dp)
-                            )
-                            Text(
-                                text = "No settings found for \"$searchQuery\"",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                            )
-                        }
-                    }
-                } else {
-                    items(searchResults.size, key = { searchResults[it].title }) { index ->
-                        val result = searchResults[index]
-                        GlassCard(
-                            onClick = {
-                                haptics.selection()
-                                selectedCategory = result.categoryId
-                                isSearching = false
-                                searchQuery = ""
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            backgroundColor = Glass.Surface,
-                            borderColor = Glass.BorderSubtle,
-                            cornerRadius = Standards.CardCornerRadius,
-                            contentPadding = PaddingValues(Standards.CardPadding)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                androidx.compose.material3.Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = result.icon,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            text = result.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = Glass.TextPrimary
-                                        )
-                                        androidx.compose.material3.Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                        ) {
-                                            Text(
-                                                text = result.categoryName,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = result.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Glass.TextSecondary,
-                                        maxLines = 2
-                                    )
-                                }
-
-                                Icon(
-                                    imageVector = TnIcons.ChevronRight,
-                                    contentDescription = null,
-                                    tint = Glass.TextSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            GuardedAnimatedContent(
+        GuardedAnimatedContent(
                 targetState = selectedCategory,
                 forward = selectedCategory != null,
                 modifier = Modifier.padding(effectivePadding).background(MaterialTheme.colorScheme.background)
@@ -859,21 +790,6 @@ fun SettingsScreen(
                             viewModel = viewModel
                         )
                     }
-                    "intelligence" -> {
-                        // ── Intelligence & Tools ──
-                        generalSettingsSection(
-                            toolCallingEnabled = toolCallingEnabled,
-                            toolCallingBypassEnabled = toolCallingBypassEnabled,
-                            hasToolCallingModel = hasToolCallingModel,
-                            toolCallingDownloadState = toolCallingDownloadState,
-                            viewModel = viewModel
-                        )
-                        aiMemorySection(
-                            aiMemoryEnabled = aiMemoryEnabled,
-                            onAiMemoryClick = onAiMemoryClick,
-                            viewModel = viewModel
-                        )
-                    }
                     "voice" -> {
                         // ── Voice Settings (TTS & STT) ──
                         ttsSettingsSection(
@@ -918,141 +834,325 @@ fun SettingsScreen(
                         )
                     }
                     else -> {
-                        // ── Main Dashboard list (Cleaned up Material Design 3 style) ──
-                        item {
-                            SettingsGroup(title = "Models & Remote Access") {
-                                SettingsItem(
-                                    title = "Services & Models",
-                                    description = "Manage installed LLMs and RAG embeddings",
-                                    icon = TnIcons.Sparkles,
-                                    onClick = {
-                                        selectedCategory = "services"
+                        // ── Main Dashboard list (Ported exactly from Sanuu7/AndroidHarness) ──
+                        item(key = "settings_search_field") {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = {
+                                    Text(
+                                        "Search settings...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = androidx.compose.material.icons.Icons.Outlined.Search,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { searchQuery = "" }) {
+                                            Icon(
+                                                imageVector = androidx.compose.material.icons.Icons.Filled.Close,
+                                                contentDescription = "Clear",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
-                                )
-                                androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), thickness = 1.dp)
-                                SettingsItem(
-                                    title = "Web Access (BIT in Browser)",
-                                    description = "Remote LAN access to chat from any device or PC",
-                                    icon = TnIcons.World,
-                                    onClick = {
-                                        selectedCategory = "web_access"
-                                    }
-                                )
-                            }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(18.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    focusedBorderColor = MaterialTheme.colorScheme.primary
+                                ),
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                            )
                         }
 
-                        item {
-                            SettingsGroup(title = "Agents & Tools") {
-                                SettingsItem(
-                                    title = "MCP Servers",
-                                    description = "Model Context Protocol remote tools & SSE servers",
-                                    icon = TnIcons.Mcp,
-                                    onClick = {
-                                        selectedCategory = "mcp"
+                        if (searchQuery.isNotBlank()) {
+                            if (searchResults.isEmpty()) {
+                                item(key = "search_empty") {
+                                    Column(
+                                        Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            androidx.compose.material.icons.Icons.Outlined.Search,
+                                            null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(32.dp)
+                                        )
+                                        Text(
+                                            "No settings found",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            "Try searching for models, themes, workspaces, or tools",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
-                                )
-                                androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), thickness = 1.dp)
-                                SettingsItem(
-                                    title = "Agent Skills",
-                                    description = "Custom capabilities, prompt injections & tool workflows",
-                                    icon = TnIcons.Code,
-                                    onClick = {
-                                        selectedCategory = "skills"
+                                }
+                            } else {
+                                item(key = "search_results_panel") {
+                                    SettingsPanel {
+                                        searchResults.forEachIndexed { index, result ->
+                                            SettingsHomeRow(
+                                                title = result.title,
+                                                description = "${result.categoryName} · ${result.description}",
+                                                icon = result.icon,
+                                                onClick = {
+                                                    haptics.selection()
+                                                    selectedCategory = result.categoryId
+                                                    searchQuery = ""
+                                                },
+                                                showDivider = index != searchResults.lastIndex
+                                            )
+                                        }
                                     }
-                                )
-                                androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), thickness = 1.dp)
-                                SettingsItem(
-                                    title = "Linux Workspaces",
-                                    description = "On-device Linux sandboxes (Ubuntu, Alpine) and PRoot terminal",
-                                    icon = TnIcons.Terminal,
-                                    onClick = {
-                                        selectedCategory = "workspaces"
-                                    }
-                                )
+                                }
                             }
-                        }
-
-                        item {
-                            SettingsGroup(title = "General Settings") {
-                                SettingsItem(
-                                    title = "Appearance & Theming",
-                                    description = "Color mode, dynamic Monet colors, palettes, and fonts",
-                                    icon = TnIcons.Palette,
-                                    onClick = {
-                                        selectedCategory = "theme"
-                                    }
+                        } else {
+                            item(key = "group_models_chat") {
+                                Text(
+                                    text = "MODELS & CHAT",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
                                 )
-                                androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), thickness = 1.dp)
-                                SettingsItem(
-                                    title = "Responses & Chat",
-                                    description = "System prompts, language models, and chat experience",
-                                    icon = Icons.AutoMirrored.Filled.Chat,
-                                    onClick = {
-                                        selectedCategory = "chat"
-                                    }
-                                )
-                                androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), thickness = 1.dp)
-                                SettingsItem(
-                                    title = "Intelligence & Tools",
-                                    description = "Tool calling capabilities and AI plugins",
-                                    icon = Icons.Default.Psychology,
-                                    onClick = {
-                                        selectedCategory = "intelligence"
-                                    }
-                                )
-                                androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), thickness = 1.dp)
-                                SettingsItem(
-                                    title = "Voice Processing",
-                                    description = "Text-to-Speech (TTS) and Speech-to-Text (STT) models",
-                                    icon = Icons.Default.RecordVoiceOver,
-                                    onClick = {
-                                        selectedCategory = "voice"
-                                    }
-                                )
+                                SettingsPanel {
+                                    SettingsHomeRow(
+                                        title = "Responses & Chat",
+                                        description = "System prompts, streaming, and chat experience",
+                                        icon = androidx.compose.material.icons.Icons.Outlined.ChatBubbleOutline,
+                                        onClick = { selectedCategory = "chat" },
+                                        showDivider = true
+                                    )
+                                    SettingsHomeRow(
+                                        title = "Services & Models",
+                                        description = "Manage installed LLMs and RAG embeddings",
+                                        icon = TnIcons.Sparkles,
+                                        onClick = { selectedCategory = "services" },
+                                        showDivider = true
+                                    )
+                                    SettingsHomeRow(
+                                        title = "Voice Settings",
+                                        description = "Text-to-Speech (TTS) and Speech-to-Text (STT) models",
+                                        icon = androidx.compose.material.icons.Icons.Outlined.Mic,
+                                        onClick = { selectedCategory = "voice" },
+                                        showDivider = false
+                                    )
+                                }
                             }
-                        }
 
-                        item {
-                            SettingsGroup(title = "Device & Storage") {
-                                SettingsItem(
-                                    title = "Hardware Tuning",
-                                    description = "CPU threads, compute cores, and performance modes",
-                                    icon = Icons.Default.Memory,
-                                    onClick = {
-                                        selectedCategory = "hardware"
+                            if (appMode != com.bit.data.AppMode.OFFLINE) {
+                                item(key = "group_agents_tools") {
+                                    Text(
+                                        text = "AGENTS & TOOLS",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                                    )
+                                    SettingsPanel {
+                                        SettingsHomeRow(
+                                            title = "MCP Servers",
+                                            description = "Model Context Protocol remote tools & SSE servers",
+                                            icon = TnIcons.Mcp,
+                                            onClick = { selectedCategory = "mcp" },
+                                            showDivider = true
+                                        )
+                                        SettingsHomeRow(
+                                            title = "Agent Skills",
+                                            description = "Custom capabilities, prompt injections & tool workflows",
+                                            icon = TnIcons.Code,
+                                            onClick = { selectedCategory = "skills" },
+                                            showDivider = true
+                                        )
+                                        SettingsHomeRow(
+                                            title = "Linux Workspaces",
+                                            description = "On-device Linux sandboxes (Ubuntu, Alpine) and PRoot terminal",
+                                            icon = androidx.compose.material.icons.Icons.Outlined.Terminal,
+                                            onClick = { selectedCategory = "workspaces" },
+                                            showDivider = true
+                                        )
+                                        SettingsHomeRow(
+                                            title = "Web Access (BIT in Browser)",
+                                            description = "Remote LAN access to chat from any device or PC",
+                                            icon = androidx.compose.material.icons.Icons.Outlined.TravelExplore,
+                                            onClick = { selectedCategory = "web_access" },
+                                            showDivider = false
+                                        )
                                     }
-                                )
-                                androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), thickness = 1.dp)
-                                SettingsItem(
-                                    title = "Storage & Diagnostics",
-                                    description = "Manage memory, diagnostics, and app data",
-                                    icon = Icons.Default.Storage,
-                                    onClick = {
-                                        selectedCategory = "storage"
-                                    }
-                                )
-                                androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), thickness = 1.dp)
-                                SettingsItem(
-                                    title = "Model Benchmark & Eval",
-                                    description = "Benchmark local GGUF models on TTFT latency, tokens/sec, and BFCL tool calling",
-                                    icon = TnIcons.Gauge,
-                                    onClick = {
-                                        selectedCategory = "benchmark"
-                                    }
-                                )
+                                }
                             }
-                        }
 
-                        item {
-                            SettingsGroup(title = "About") {
-                                SettingsItem(
-                                    title = "About BIT",
-                                    description = "App version, developer info, and ratings",
-                                    icon = Icons.Default.Info,
-                                    onClick = {
-                                        selectedCategory = "about"
-                                    }
+                            item(key = "group_app_mode") {
+                                Text(
+                                    text = "OPERATING MODE & PRIVACY",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
                                 )
+                                SettingsPanel {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Column {
+                                            Text(
+                                                text = "Thinking Mode",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = if (appMode == com.bit.data.AppMode.OFFLINE)
+                                                    "100% on-device · 0 bytes leave your phone"
+                                                else
+                                                    "Full Agentic Agent · Cloud, BYOK, local models & Linux workspaces",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            modifier = Modifier.fillMaxWidth().height(42.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxSize().padding(3.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                val modes = listOf(
+                                                    Triple(com.bit.data.AppMode.BOTH, "BYOK & Agent", TnIcons.Sparkles),
+                                                    Triple(com.bit.data.AppMode.OFFLINE, "Offline Only", androidx.compose.material.icons.Icons.Outlined.Shield)
+                                                )
+
+                                                modes.forEach { (mode, label, icon) ->
+                                                    val isSelected = (mode == com.bit.data.AppMode.OFFLINE && appMode == com.bit.data.AppMode.OFFLINE) ||
+                                                                     (mode == com.bit.data.AppMode.BOTH && appMode != com.bit.data.AppMode.OFFLINE)
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .fillMaxHeight()
+                                                            .clip(RoundedCornerShape(9.dp))
+                                                            .background(
+                                                                if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                                                else Color.Transparent
+                                                            )
+                                                            .clickable {
+                                                                haptics.selection()
+                                                                if (mode == com.bit.data.AppMode.OFFLINE && llmModelViewModel.isApiModelActive()) {
+                                                                    llmModelViewModel.unloadModel()
+                                                                }
+                                                                viewModel.setAppMode(mode)
+                                                            },
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = icon,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(15.dp),
+                                                                tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                                                else MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                            Text(
+                                                                text = label,
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                                                else MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item(key = "group_system_performance") {
+                                Text(
+                                    text = "SYSTEM & PERFORMANCE",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                                )
+                                SettingsPanel {
+                                    SettingsHomeRow(
+                                        title = "Background Runtime",
+                                        description = if (isIgnoringBattery) "Unrestricted · Downloads & workflows stay active"
+                                                               else "Optimized · Tap to allow uninterrupted background runtime",
+                                        icon = androidx.compose.material.icons.Icons.Outlined.Notifications,
+                                        onClick = {
+                                            haptics.selection()
+                                            com.bit.util.OemBatteryUtils.requestBatteryExemption(context)
+                                        },
+                                        trailingBadge = if (isIgnoringBattery) "Unrestricted" else "Optimized",
+                                        showDivider = true
+                                    )
+                                    SettingsHomeRow(
+                                        title = "Appearance & Theming",
+                                        description = "Color mode, dynamic Monet colors, palettes, and fonts",
+                                        icon = androidx.compose.material.icons.Icons.Outlined.Palette,
+                                        onClick = { selectedCategory = "theme" },
+                                        showDivider = true
+                                    )
+                                    SettingsHomeRow(
+                                        title = "Hardware Tuning",
+                                        description = "CPU threads, compute cores, and performance modes",
+                                        icon = androidx.compose.material.icons.Icons.Outlined.Memory,
+                                        onClick = { selectedCategory = "hardware" },
+                                        showDivider = true
+                                    )
+                                    SettingsHomeRow(
+                                        title = "Model Benchmark & Eval",
+                                        description = "Benchmark local GGUF models on speed and tool accuracy",
+                                        icon = androidx.compose.material.icons.Icons.Outlined.BarChart,
+                                        onClick = { selectedCategory = "benchmark" },
+                                        showDivider = true
+                                    )
+                                    SettingsHomeRow(
+                                        title = "Storage & Diagnostics",
+                                        description = "Manage memory, diagnostics, and app data",
+                                        icon = androidx.compose.material.icons.Icons.Outlined.Storage,
+                                        onClick = { selectedCategory = "storage" },
+                                        showDivider = false
+                                    )
+                                }
+                            }
+
+                            item(key = "group_about") {
+                                Text(
+                                    text = "ABOUT",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                                )
+                                SettingsPanel {
+                                    SettingsHomeRow(
+                                        title = "About BIT",
+                                        description = "App version, licenses, release notes, and developer credits",
+                                        icon = androidx.compose.material.icons.Icons.Outlined.Info,
+                                        onClick = { selectedCategory = "about" },
+                                        showDivider = false
+                                    )
+                                }
                             }
                         }
                     }
@@ -1060,8 +1160,6 @@ fun SettingsScreen(
             }
         }
     }
-}
-}
 }
 
     if (editorModel != null) {
@@ -1093,4 +1191,5 @@ fun SettingsScreen(
             onDismiss = { showCredits = false }
         )
     }
+}
 }

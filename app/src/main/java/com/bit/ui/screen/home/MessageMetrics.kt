@@ -77,6 +77,14 @@ internal fun MetricsDisplay(metrics: DecodingMetrics, memoryMetrics: MemoryMetri
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
                     )
                 }
+                if (metrics.cachedTokens > 0) {
+                    val hitPct = if (metrics.tokensEvaluated > 0) " (${(metrics.cachedTokens * 100) / metrics.tokensEvaluated}%)" else ""
+                    Text(
+                        text = "•  cache ${metrics.cachedTokens}$hitPct",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                    )
+                }
             }
         }
 

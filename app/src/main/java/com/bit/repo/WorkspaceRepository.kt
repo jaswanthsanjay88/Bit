@@ -387,43 +387,61 @@ print("Or ask AI to execute scripts in this workspace.")
         }
     }
 
-    suspend fun ensurePythonInstalled(id: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun ensureToolchainInstalled(id: String): Boolean = withContext(Dispatchers.IO) {
         val workspace = dao.getById(id) ?: return@withContext false
         if (!manager.hasRootfs(workspace.root)) return@withContext false
-
-        // Check if python3 is already installed and responsive
-        val preCheck = runCatching {
-            manager.executeCommand(
-                root = workspace.root,
-                command = "python3 --version",
-                timeoutMillis = 5_000L
-            )
-        }.getOrNull()
-        if (preCheck?.exitCode == 0 && preCheck.stdout.contains("Python 3", ignoreCase = true)) {
-            Log.i(TAG, "Python 3 is already verified: ${preCheck.stdout.trim()}")
-            return@withContext true
-        }
 
         val linuxDir = manager.linuxDir(workspace.root)
         val isAlpine = File(linuxDir, "sbin/apk").exists()
         val isUbuntuOrDebian = File(linuxDir, "usr/bin/apt-get").exists() || File(linuxDir, "usr/bin/apt").exists()
 
+        // Quick verification: check if python, git and node are already installed and responsive
+        val hasPython = runCatching {
+            manager.executeCommand(root = workspace.root, command = "python3 --version", timeoutMillis = 5_000L).exitCode == 0
+        }.getOrDefault(false)
+        val hasGit = runCatching {
+            manager.executeCommand(root = workspace.root, command = "git --version", timeoutMillis = 5_000L).exitCode == 0
+        }.getOrDefault(false)
+        val hasNode = runCatching {
+            manager.executeCommand(root = workspace.root, command = "node --version", timeoutMillis = 5_000L).exitCode == 0
+        }.getOrDefault(false)
+
+        if (hasPython && hasGit && hasNode) {
+            Log.i(TAG, "Developer toolchain (python3, git, node) already verified for ${workspace.id}")
+            return@withContext true
+        }
+
         val bootstrapCmd = if (isAlpine) {
             "sed -i 's/^#//g' /etc/apk/repositories 2>/dev/null || true; " +
             "grep -q 'community' /etc/apk/repositories || (grep 'main' /etc/apk/repositories | sed 's/main/community/' >> /etc/apk/repositories 2>/dev/null || true); " +
             "(apk update || true); " +
-            "(apk add --no-cache python3 py3-pip bash curl git ca-certificates || apk add --no-cache python3 || apk add --no-cache --force-broken-world python3); " +
+            "(apk add --no-cache bash busybox ca-certificates curl git github-cli nodejs npm python3 py3-pip || " +
+            " apk add --no-cache bash ca-certificates curl git nodejs npm python3 py3-pip || " +
+            " apk add --no-cache python3 py3-pip bash curl git ca-certificates || apk add --no-cache python3); " +
             "ln -sf /usr/bin/python3 /usr/bin/python 2>/dev/null || true; " +
-            "ln -sf /usr/bin/pip3 /usr/bin/pip 2>/dev/null || true"
+            "ln -sf /usr/bin/pip3 /usr/bin/pip 2>/dev/null || true; " +
+            "ln -sf /usr/bin/nodejs /usr/bin/node 2>/dev/null || true; " +
+            "git config --global --add safe.directory '*' 2>/dev/null || true; " +
+            "git config --global user.name 'BIT Agent' 2>/dev/null || true; " +
+            "git config --global user.email 'agent@bit.local' 2>/dev/null || true; " +
+            "git config --global init.defaultBranch main 2>/dev/null || true"
         } else if (isUbuntuOrDebian) {
             "export DEBIAN_FRONTEND=noninteractive; " +
             "echo 'Acquire::ForceIPv4 \"true\";' > /etc/apt/apt.conf.d/99force-ipv4 2>/dev/null || true; " +
             "echo 'Acquire::http::Timeout \"20\";' >> /etc/apt/apt.conf.d/99force-ipv4 2>/dev/null || true; " +
+            "sed -i 's/Components: main/Components: main universe restricted multiverse/' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true; " +
+            "sed -i 's/main$/main universe restricted multiverse/' /etc/apt/sources.list 2>/dev/null || true; " +
             "apt-get update -o Acquire::ForceIPv4=true && " +
-            "apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true python3 ca-certificates && " +
-            "(apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true python3-pip python3-venv python-is-python3 || true); " +
+            "(apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true ca-certificates curl git gh nodejs npm python3 python3-pip python3-venv python-is-python3 || " +
+            " apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true ca-certificates curl git nodejs npm python3 python3-pip python-is-python3 || " +
+            " apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true ca-certificates curl git python3 python3-pip python-is-python3 || " +
+            " apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true python3 ca-certificates); " +
             "ln -sf /usr/bin/python3 /usr/bin/python 2>/dev/null || true; " +
-            "ln -sf /usr/bin/pip3 /usr/bin/pip 2>/dev/null || true"
+            "ln -sf /usr/bin/pip3 /usr/bin/pip 2>/dev/null || true; " +
+            "git config --global --add safe.directory '*' 2>/dev/null || true; " +
+            "git config --global user.name 'BIT Agent' 2>/dev/null || true; " +
+            "git config --global user.email 'agent@bit.local' 2>/dev/null || true; " +
+            "git config --global init.defaultBranch main 2>/dev/null || true"
         } else {
             "which python3 || (which apk && apk add --no-cache python3) || (which apt-get && apt-get update && apt-get install -y python3)"
         }
@@ -434,22 +452,23 @@ print("Or ask AI to execute scripts in this workspace.")
                 val result = manager.executeCommand(
                     root = workspace.root,
                     command = bootstrapCmd,
-                    timeoutMillis = 120_000L
+                    timeoutMillis = 180_000L
                 )
-                Log.i(TAG, "Python provision exitCode=${result.exitCode}: stdout=${result.stdout.takeLast(200)}, stderr=${result.stderr.takeLast(200)}")
-                // Verify if python3 is now working
+                Log.i(TAG, "Developer toolchain provision exitCode=${result.exitCode}: stdout=${result.stdout.takeLast(200)}, stderr=${result.stderr.takeLast(200)}")
                 val postCheck = manager.executeCommand(
                     root = workspace.root,
-                    command = "python3 --version",
-                    timeoutMillis = 5_000L
+                    command = "python3 --version; git --version; node --version",
+                    timeoutMillis = 8_000L
                 )
-                postCheck.exitCode == 0
+                postCheck.exitCode == 0 || postCheck.stdout.contains("Python", ignoreCase = true)
             } catch (e: Exception) {
-                Log.e(TAG, "Error installing Python 3", e)
+                Log.e(TAG, "Error installing developer toolchain", e)
                 false
             }
         }
     }
+
+    suspend fun ensurePythonInstalled(id: String): Boolean = ensureToolchainInstalled(id)
 
     suspend fun updateShellState(id: String, status: String) = withContext(Dispatchers.IO) {
         dao.updateShellStatus(id, status, System.currentTimeMillis())

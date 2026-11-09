@@ -1,5 +1,6 @@
 package com.bit.repo
 
+import com.bit.api.free.FreeModelCatalog
 import com.bit.models.table_schema.Model
 import com.bit.models.table_schema.ModelConfig
 import com.bit.repo.ums.UmsConfigRepository
@@ -13,7 +14,13 @@ class ModelRepository(
 
     fun getAllModels(): Flow<List<Model>> = modelRepo.getAll()
 
-    suspend fun getModelById(id: String): Model? = modelRepo.getById(id)
+    suspend fun getModelById(id: String): Model? {
+        val freeDef = FreeModelCatalog.find(id)
+        if (freeDef != null) {
+            return FreeModelCatalog.toModel(freeDef)
+        }
+        return modelRepo.getById(id)
+    }
 
     suspend fun insertModel(model: Model) = modelRepo.insert(model)
 
@@ -21,7 +28,13 @@ class ModelRepository(
 
     suspend fun deleteModel(model: Model) = modelRepo.delete(model)
 
-    suspend fun getConfigByModelId(modelId: String): ModelConfig? = configRepo.getByModelId(modelId)
+    suspend fun getConfigByModelId(modelId: String): ModelConfig? {
+        val freeDef = FreeModelCatalog.find(modelId)
+        if (freeDef != null) {
+            return FreeModelCatalog.toModelConfig(freeDef)
+        }
+        return configRepo.getByModelId(modelId)
+    }
 
     suspend fun insertConfig(config: ModelConfig) = configRepo.insert(config)
 

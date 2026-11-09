@@ -258,7 +258,7 @@ fun WorkspaceTerminalPage(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(Color.Black)
+                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
         ) {
             if (!rootfsReady) {
                 Column(
@@ -288,7 +288,7 @@ fun WorkspaceTerminalPage(
                     Text(
                         text = "Linux Rootfs Not Installed",
                         style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
@@ -376,7 +376,7 @@ fun WorkspaceTerminalPage(
                                                         text = distro.name,
                                                         style = MaterialTheme.typography.bodyMedium,
                                                         fontWeight = FontWeight.Bold,
-                                                        color = Color.White
+                                                        color = MaterialTheme.colorScheme.onSurface
                                                     )
                                                     if (distro.isDownloaded) {
                                                         Surface(
@@ -476,10 +476,10 @@ fun WorkspaceTerminalPage(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(16.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color(0xEE222222),
-                        border = BorderStroke(1.dp, Color(0xFF444444)),
-                        contentColor = Color.White,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -490,6 +490,7 @@ fun WorkspaceTerminalPage(
                                 text = if (currentHolder == null) "Terminal not started" else "Session exited",
                                 fontSize = 12.sp,
                                 fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Button(
                                 onClick = {
@@ -523,9 +524,9 @@ fun WorkspaceTerminalPage(
 
         // ── VIRTUAL KEY BAR ──
         Surface(
-            color = Color(0xFF141414),
-            contentColor = Color.White,
-            border = BorderStroke(1.dp, Color(0xFF222222))
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         ) {
             Row(
                 modifier = Modifier
@@ -544,8 +545,8 @@ fun WorkspaceTerminalPage(
                     },
                     label = { Text("CTRL", fontFamily = FontFamily.Monospace, fontSize = 11.sp) },
                     colors = FilterChipDefaults.filterChipColors(
-                        containerColor = Color(0xFF262626),
-                        labelColor = Color.White,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        labelColor = MaterialTheme.colorScheme.onSurface,
                         selectedContainerColor = MaterialTheme.colorScheme.primary,
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                     )
@@ -560,8 +561,8 @@ fun WorkspaceTerminalPage(
                     },
                     label = { Text("ALT", fontFamily = FontFamily.Monospace, fontSize = 11.sp) },
                     colors = FilterChipDefaults.filterChipColors(
-                        containerColor = Color(0xFF262626),
-                        labelColor = Color.White,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        labelColor = MaterialTheme.colorScheme.onSurface,
                         selectedContainerColor = MaterialTheme.colorScheme.primary,
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                     )
@@ -623,10 +624,10 @@ private fun TerminalKeyButton(
     FilledTonalButton(
         onClick = onClick,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(8.dp),
         colors = ButtonDefaults.filledTonalButtonColors(
-            containerColor = Color(0xFF262626),
-            contentColor = Color.White,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
         )
     ) {
         Text(

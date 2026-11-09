@@ -31,4 +31,6 @@ include(":file_ops")
 include(":ums")
 include(":llama-kt")
 include(":workspace")
+include(":bitnet-kt")
+
 

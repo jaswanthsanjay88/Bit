@@ -60,6 +60,12 @@ class WorkspaceDetailViewModel @Inject constructor(
     private val _pythonVersion = MutableStateFlow<String?>(null)
     val pythonVersion: StateFlow<String?> = _pythonVersion.asStateFlow()
 
+    private val _gitVersion = MutableStateFlow<String?>(null)
+    val gitVersion: StateFlow<String?> = _gitVersion.asStateFlow()
+
+    private val _nodeVersion = MutableStateFlow<String?>(null)
+    val nodeVersion: StateFlow<String?> = _nodeVersion.asStateFlow()
+
     fun loadWorkspace(id: String) {
         _workspaceId.value = id
         refresh()
@@ -91,6 +97,15 @@ class WorkspaceDetailViewModel @Inject constructor(
             } else {
                 _pythonVersion.value = null
             }
+            val gitResult = repository.executeCommand(id, "git --version", timeoutMillis = 5_000L)
+            _gitVersion.value = if (gitResult.exitCode == 0 && gitResult.stdout.contains("git", ignoreCase = true)) {
+                gitResult.stdout.trim().replace("git version ", "v")
+            } else null
+
+            val nodeResult = repository.executeCommand(id, "node --version", timeoutMillis = 5_000L)
+            _nodeVersion.value = if (nodeResult.exitCode == 0 && nodeResult.stdout.trim().startsWith("v")) {
+                nodeResult.stdout.trim()
+            } else null
         }
     }
 

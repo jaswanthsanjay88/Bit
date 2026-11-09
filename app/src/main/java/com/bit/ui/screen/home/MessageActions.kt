@@ -81,7 +81,8 @@ internal fun AssistantMessageFooter(
     onSelectVersion: ((String) -> Unit)? = null
 ) {
     val showMetrics = remember(message.decodingMetrics) {
-        message.decodingMetrics?.tokensPerSecond?.let { it > 0 } ?: false
+        val m = message.decodingMetrics
+        m != null && (m.tokensPerSecond > 0f || m.tokensPredicted > 0 || m.totalTokens > 0 || m.cachedTokens > 0 || m.totalTimeMs > 0f)
     }
     val showImageMetrics = remember(message.imageMetrics) {
         message.imageMetrics != null

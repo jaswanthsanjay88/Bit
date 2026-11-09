@@ -321,6 +321,39 @@ object RemoteInferenceClient {
             }
             if (list.isNotEmpty()) return list
 
+            val functionXmlRegex = Regex(
+                """<function\s+name="([^"]+)"\s*>(.*?)(?:</function>|$)""",
+                RegexOption.DOT_MATCHES_ALL
+            )
+            functionXmlRegex.findAll(content).forEach { match ->
+                val name = match.groupValues[1].trim()
+                val inner = match.groupValues[2]
+                val argsObj = JSONObject()
+                val paramMatches = Regex("""<param\s+name="([^"]+)"\s*>(.*?)</param>""", RegexOption.DOT_MATCHES_ALL).findAll(inner)
+                for (pMatch in paramMatches) {
+                    val pName = pMatch.groupValues[1].trim()
+                    val pVal = pMatch.groupValues[2].trim()
+                    if ((pName == "args" || pName == "arguments") && pVal.startsWith("{") && pVal.endsWith("}")) {
+                        runCatching {
+                            val parsed = JSONObject(pVal)
+                            val keys = parsed.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                argsObj.put(k, parsed.get(k))
+                            }
+                        }
+                    } else if (pName == "args" && (pVal.isBlank() || pVal == "{}")) {
+                        // ignore empty args
+                    } else {
+                        argsObj.put(pName, pVal)
+                    }
+                }
+                if (!name.isNullOrEmpty()) {
+                    list.add(ToolCall(name, argsObj))
+                }
+            }
+            if (list.isNotEmpty()) return list
+
             val toolCallsJsonRegex = Regex(
                 "\\{\\s*\"tool_calls\"\\s*:\\s*\\[.*?\\]\\s*\\}",
                 RegexOption.DOT_MATCHES_ALL
@@ -365,6 +398,10 @@ object RemoteInferenceClient {
     private fun filterToolCallSyntax(content: String): String {
         var filtered = content
         filtered = filtered.replace(Regex("<tool_call>\\s*\\{.*?\\}\\s*</tool_call>", RegexOption.DOT_MATCHES_ALL), "")
+        filtered = filtered.replace(Regex("<function\\s+name=\"[^\"]*\"\\s*>.*?</function>", RegexOption.DOT_MATCHES_ALL), "")
+        filtered = filtered.replace(Regex("<function\\s+name=\"[^\"]*\"\\s*>.*", RegexOption.DOT_MATCHES_ALL), "")
+        filtered = filtered.replace(Regex("</?function(?:\\s+[^>]*)?>", RegexOption.DOT_MATCHES_ALL), "")
+        filtered = filtered.replace(Regex("</?param(?:\\s+[^>]*)?>", RegexOption.DOT_MATCHES_ALL), "")
         filtered = filtered.replace(Regex("```json\\s*\\{[^`]*```", RegexOption.DOT_MATCHES_ALL), "")
         filtered = filtered.replace(Regex("```\\s*\\{[^`]*```", RegexOption.DOT_MATCHES_ALL), "")
         filtered = filtered.replace(Regex("\\{\\s*\"tool_calls\"\\s*:[^}]*\\}\\s*", RegexOption.DOT_MATCHES_ALL), "")

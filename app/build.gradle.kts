@@ -37,6 +37,7 @@ android {
         buildConfigField("Long", "BUILD_TIMESTAMP", "${System.currentTimeMillis()}L")
         buildConfigField("int", "BETA_EXPIRY_DAYS", "0")
         buildConfigField("boolean", "ENABLE_GITHUB_UPDATES", (!isPlayStoreTarget).toString())
+        buildConfigField("boolean", "FEATURE_BITNET_ENGINE", "true")
     }
     splits {
         abi {
@@ -225,6 +226,7 @@ dependencies {
 
     // AndroidX Core & Lifecycle
     implementation(libs.androidx.core.ktx)
+    implementation("androidx.core:core-splashscreen:1.2.0")
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
 
@@ -262,6 +264,9 @@ dependencies {
     implementation("androidx.camera:camera-camera2:1.4.1")
     implementation("androidx.camera:camera-lifecycle:1.4.1")
     implementation("androidx.camera:camera-view:1.4.1")
+
+    // BitNet isolated engine module
+    implementation(project(":bitnet-kt"))
 }
 
 fun getProperty(value: String): String {

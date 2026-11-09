@@ -25,12 +25,38 @@ import com.dark.gguf_lib.models.GenerationEvent as LibGenerationEvent
 
 class GGUFEngine {
     private val engine = GGMLEngine()
+    private val bitnetEngine by lazy { com.bit.bitnet.BitNetEngine() }
+    private var isRoutedToBitNet = false
     private var currentModelId: String? = null
+
+    var lastErrorMessage: String? = null
+        private set
+
+    private fun extractNativeError(fallback: String): String {
+        return try {
+            val errJson = com.dark.gguf_lib.ErrorTracker.getLastErrorJson()
+            if (!errJson.isNullOrBlank() && errJson != "{}") {
+                val obj = org.json.JSONObject(errJson)
+                val msg = obj.optString("message").takeIf { it.isNotBlank() }
+                val cat = obj.optString("category").takeIf { it.isNotBlank() }
+                when {
+                    msg != null && cat != null -> "$cat: $msg"
+                    msg != null -> msg
+                    cat != null -> cat
+                    else -> fallback
+                }
+            } else {
+                fallback
+            }
+        } catch (_: Exception) {
+            fallback
+        }
+    }
 
     private var currentToolsJson: String? = null
     private var currentToolCallingConfig: ToolCallingConfig? = null
 
-    val isLoaded: Boolean get() = engine.isLoaded
+    val isLoaded: Boolean get() = if (isRoutedToBitNet) bitnetEngine.isLoaded else engine.isLoaded
 
     private fun isCompactModel(fileSize: Long?): Boolean {
         // Models under 500 MB correspond to sub-1B parameter models
@@ -38,7 +64,7 @@ class GGUFEngine {
     }
 
     suspend fun load(model: Model, config: ModelConfig?): Boolean = withContext(Dispatchers.IO) {
-        if (engine.isLoaded) unload()
+        if (isLoaded) unload()
 
         val schema = GgufEngineSchema.fromJson(
             config?.modelLoadingParams,
@@ -54,6 +80,35 @@ class GGUFEngine {
                 maxTokens = if (inference.maxTokens == 4096) 256 else inference.maxTokens,
                 repeatPenalty = if (inference.repeatPenalty == 1.0f) 1.1f else inference.repeatPenalty
             )
+        }
+
+        val jsonLoading = config?.modelLoadingParams?.takeIf { it.isNotBlank() }?.let {
+            runCatching { org.json.JSONObject(it) }.getOrNull()
+        }
+        val arch = jsonLoading?.optString("architecture")
+        val tensorType = jsonLoading?.optInt("tensor_type", -1)?.takeIf { it != -1 }
+        val quantName = jsonLoading?.optString("quantization")
+
+        if (BitNetModelRouter.shouldRouteToBitNet(arch, tensorType, quantName, model.modelPath)) {
+            Log.i(TAG, "BitNetModelRouter: routing ${model.modelName} to BitNetEngine")
+            val powerMode = if (loading.threads in 1..2) {
+                com.bit.bitnet.BitNetEngine.PowerMode.BATTERY_SAVER_2T
+            } else {
+                com.bit.bitnet.BitNetEngine.PowerMode.PERFORMANCE_4T
+            }
+            val ok = bitnetEngine.load(
+                path = model.modelPath,
+                contextSize = loading.ctxSize,
+                threads = loading.threads,
+                powerMode = powerMode
+            )
+            if (ok) {
+                isRoutedToBitNet = true
+                currentModelId = model.id
+                return@withContext true
+            } else {
+                Log.w(TAG, "BitNetEngine load failed, falling back to llama.kt pipeline")
+            }
         }
 
         // Pre-configure native thread mode to pre-spawn & attach worker threadpools
@@ -157,6 +212,7 @@ class GGUFEngine {
                 }
             }
 
+            lastErrorMessage = null
             currentModelId = model.id
 
             if (inference.systemPrompt.isNotEmpty()) {
@@ -166,6 +222,8 @@ class GGUFEngine {
                 engine.setChatTemplate(inference.chatTemplate)
             }
         } else {
+            lastErrorMessage = extractNativeError("Failed to load model '${model.modelName}' in native runtime")
+            Log.e(TAG, "GGUF load failed: $lastErrorMessage")
             try { engine.unload() } catch (_: Throwable) {}
         }
 
@@ -173,8 +231,38 @@ class GGUFEngine {
     }
 
 
-    suspend fun loadFromFd(fd: Int, config: ModelConfig? = null): Boolean = withContext(Dispatchers.IO) {
-        if (engine.isLoaded) unload()
+    private fun rewindFd(fd: Int) {
+        try {
+            val pfd = android.os.ParcelFileDescriptor.fromFd(fd)
+            android.system.Os.lseek(pfd.fileDescriptor, 0, android.system.OsConstants.SEEK_SET)
+        } catch (_: Throwable) {}
+    }
+
+    private fun isBitNetFd(fd: Int): Boolean {
+        return try {
+            val pfd = android.os.ParcelFileDescriptor.fromFd(fd)
+            val dupPfd = pfd.dup()
+            val stream = java.io.FileInputStream(dupPfd.fileDescriptor)
+            val buf = ByteArray(8192)
+            val n = stream.read(buf)
+            dupPfd.close()
+            rewindFd(fd)
+            if (n > 0) {
+                val str = String(buf, 0, n, java.nio.charset.StandardCharsets.ISO_8859_1)
+                str.contains("bitnet", ignoreCase = true) ||
+                        str.contains("i2_s", ignoreCase = true) ||
+                        str.contains("falcon3", ignoreCase = true) ||
+                        str.contains("1.58", ignoreCase = true)
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun loadFromFd(fd: Int, config: ModelConfig? = null, modelPathOrName: String? = null): Boolean = withContext(Dispatchers.IO) {
+        if (isLoaded) unload()
 
         val schema = GgufEngineSchema.fromJson(
             config?.modelLoadingParams,
@@ -189,6 +277,60 @@ class GGUFEngine {
                 com.bit.di.AppContainer.getModelRepository().getModelById(it)
             } catch (e: Exception) {
                 null
+            }
+        }
+
+        val resolvedPath = try {
+            val f = java.io.File("/proc/self/fd/$fd")
+            if (f.exists()) f.canonicalPath else null
+        } catch (_: Exception) {
+            null
+        }
+
+        val jsonLoading = config?.modelLoadingParams?.takeIf { it.isNotBlank() }?.let {
+            runCatching { org.json.JSONObject(it) }.getOrNull()
+        }
+        val arch = jsonLoading?.optString("architecture")
+        val tensorType = jsonLoading?.optInt("tensor_type", -1)?.takeIf { it != -1 }
+        val quantName = jsonLoading?.optString("quantization")
+        val candidatePath = modelPathOrName ?: config?.modelId ?: model?.modelPath ?: resolvedPath
+
+        val isBitNet = BitNetModelRouter.shouldRouteToBitNet(arch, tensorType, quantName, candidatePath) ||
+                isBitNetFd(fd)
+
+        if (isBitNet) {
+            Log.i(TAG, "BitNetModelRouter: routing FD $fd ($candidatePath) to BitNetEngine")
+            val powerMode = if (loading.threads in 1..2) {
+                com.bit.bitnet.BitNetEngine.PowerMode.BATTERY_SAVER_2T
+            } else {
+                com.bit.bitnet.BitNetEngine.PowerMode.PERFORMANCE_4T
+            }
+
+            var ok = false
+            if (!resolvedPath.isNullOrBlank() && java.io.File(resolvedPath).canRead()) {
+                ok = bitnetEngine.load(
+                    path = resolvedPath,
+                    contextSize = loading.ctxSize,
+                    threads = loading.threads,
+                    powerMode = powerMode
+                )
+            }
+            if (!ok) {
+                rewindFd(fd)
+                ok = bitnetEngine.loadFromFd(
+                    fd = fd,
+                    contextSize = loading.ctxSize,
+                    threads = loading.threads,
+                    powerMode = powerMode,
+                    modelNameOrPath = candidatePath
+                )
+            }
+            if (ok) {
+                isRoutedToBitNet = true
+                currentModelId = config?.modelId ?: modelPathOrName ?: "fd_$fd"
+                return@withContext true
+            } else {
+                Log.w(TAG, "BitNetEngine loadFromFd failed for $candidatePath, falling back to llama.kt pipeline")
             }
         }
 
@@ -214,6 +356,7 @@ class GGUFEngine {
             Log.w(TAG, "Failed to set thread mode prior to loadFromFd", e)
         }
 
+        rewindFd(fd)
         var success = false
         try {
             success = engine.loadFromFd(
@@ -232,6 +375,7 @@ class GGUFEngine {
         // Retry 1: Fallback to standard f16 KV cache (maximum compatibility) if primary attempt fails
         if (!success && (loading.cacheTypeK != 1 || loading.cacheTypeV != 1)) {
             Log.w(TAG, "Retrying model load from FD with unquantized f16 KV cache for compatibility...")
+            rewindFd(fd)
             try {
                 success = engine.loadFromFd(
                     fd = fd,
@@ -250,6 +394,7 @@ class GGUFEngine {
         // Retry 2: Fallback with f16 cache + no flash attention
         if (!success) {
             Log.w(TAG, "Retrying model load from FD with f16 KV cache and no flash attention...")
+            rewindFd(fd)
             try {
                 success = engine.loadFromFd(
                     fd = fd,
@@ -301,6 +446,7 @@ class GGUFEngine {
                 }
             }
 
+            lastErrorMessage = null
             currentModelId = config?.modelId ?: "fd_$fd"
 
             if (inference.systemPrompt.isNotEmpty()) {
@@ -310,6 +456,8 @@ class GGUFEngine {
                 engine.setChatTemplate(inference.chatTemplate)
             }
         } else {
+            lastErrorMessage = extractNativeError("Failed to load model '${modelPathOrName ?: "FD"}' in native runtime")
+            Log.e(TAG, "GGUF loadFromFd failed: $lastErrorMessage")
             try { engine.unload() } catch (_: Throwable) {}
         }
 
@@ -318,17 +466,37 @@ class GGUFEngine {
 
     // ── Generation ──
 
-    fun generateFlow(prompt: String, maxTokens: Int): Flow<GenerationEvent> =
-        engine.generateFlow(prompt, maxTokens).mapNotNull { it.toLocal() }
+    fun generateFlow(prompt: String, maxTokens: Int): Flow<GenerationEvent> {
+        if (isRoutedToBitNet) {
+            return bitnetEngine.generateFlow(prompt, maxTokens).map { piece ->
+                GenerationEvent.Token(piece) as GenerationEvent
+            }
+        }
+        return engine.generateFlow(prompt, maxTokens).mapNotNull { it.toLocal() }
+    }
 
-    fun generateMultiTurnFlow(messagesJson: String, maxTokens: Int): Flow<GenerationEvent> =
-        engine.generateMultiTurnFlow(messagesJson, maxTokens).mapNotNull { it.toLocal() }
+    fun generateMultiTurnFlow(messagesJson: String, maxTokens: Int): Flow<GenerationEvent> {
+        if (isRoutedToBitNet) {
+            return bitnetEngine.generateMultiTurnFlow(messagesJson, maxTokens).map { piece ->
+                GenerationEvent.Token(piece) as GenerationEvent
+            }
+        }
+        return engine.generateMultiTurnFlow(messagesJson, maxTokens).mapNotNull { it.toLocal() }
+    }
 
     fun stopGeneration() {
-        engine.stopGeneration()
+        if (isRoutedToBitNet) {
+            bitnetEngine.stopGeneration()
+        } else {
+            engine.stopGeneration()
+        }
     }
 
     suspend fun unload() = withContext(Dispatchers.IO) {
+        if (isRoutedToBitNet) {
+            bitnetEngine.unload()
+            isRoutedToBitNet = false
+        }
         if (engine.isLoaded) {
             releaseVlmProjector()
             engine.unload()
@@ -342,7 +510,9 @@ class GGUFEngine {
         engine.isLoaded && currentModelId == modelId
 
     fun getModelInfo(): String? =
-        if (engine.isLoaded) engine.getModelInfoJson() else null
+        if (isRoutedToBitNet) bitnetEngine.getModelInfo()
+        else if (engine.isLoaded) engine.getModelInfoJson()
+        else null
 
     // ── Tool Calling ──
 

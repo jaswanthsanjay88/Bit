@@ -67,8 +67,10 @@ internal fun TopBar(
     onStoreButtonClicked: (String?) -> Unit,
     onMemoryClick: () -> Unit = {},
     onSettingsClick: () -> Unit = {},
+    onOpenBrowser: () -> Unit = {},
     chatViewModel: ChatViewModel? = null,
-    llmModelViewModel: LLMModelViewModel? = null
+    llmModelViewModel: LLMModelViewModel? = null,
+    bit: com.bit.ui.bitbot.BitController? = null
 ) {
     val haptics = LocalBitHaptics.current
     val bg = MaterialTheme.colorScheme.background
@@ -84,6 +86,7 @@ internal fun TopBar(
         }
     }
 
+    val appMode by (llmModelViewModel?.appMode ?: kotlinx.coroutines.flow.MutableStateFlow(com.bit.data.AppMode.BOTH)).collectAsStateWithLifecycle(initialValue = com.bit.data.AppMode.BOTH)
     val currentModelID by (llmModelViewModel?.currentModelID ?: MutableStateFlow("")).collectAsStateWithLifecycle()
     val installedModels by (llmModelViewModel?.installedModels ?: MutableStateFlow(emptyList())).collectAsStateWithLifecycle(initialValue = emptyList())
     val activeSessionModelId by ActiveModelSession.currentModelId.collectAsStateWithLifecycle()
@@ -119,9 +122,12 @@ internal fun TopBar(
                     1.0f to Color.Transparent
                 )
             )
-            .padding(bottom = 4.dp)
+            .padding(bottom = 6.dp)
     ) {
         TopAppBar(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
             colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = Color.Transparent,
                 scrolledContainerColor = Color.Transparent
@@ -132,13 +138,15 @@ internal fun TopBar(
                         haptics.pop()
                         onMenuClick()
                     },
-                    modifier = Modifier.padding(start = 4.dp)
+                    modifier = Modifier
+                        .size(44.dp)
+                        .padding(start = 6.dp)
                 ) {
                     Icon(
                         imageVector = TnIcons.Menu,
                         contentDescription = "Menu",
                         tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(26.dp)
                     )
                 }
             },
@@ -150,6 +158,7 @@ internal fun TopBar(
                     activeDownload = activeDownload,
                     contextUsageState = contextUsageState,
                     isLoading = appState is AppState.LoadingModel,
+                    bit = bit,
                     onClick = {
                         haptics.pop()
                         showDynamicWindow()
@@ -161,13 +170,14 @@ internal fun TopBar(
                     onClick = {
                         haptics.pop()
                         onNewChatClick()
-                    }
+                    },
+                    modifier = Modifier.size(44.dp)
                 ) {
                     Icon(
                         imageVector = TnIcons.Edit,
                         contentDescription = "New chat",
                         tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                 }
 
@@ -179,13 +189,15 @@ internal fun TopBar(
                             haptics.pop()
                             menuExpanded = true
                         },
-                        modifier = Modifier.padding(end = 4.dp)
+                        modifier = Modifier
+                            .size(44.dp)
+                            .padding(end = 6.dp)
                     ) {
                         Icon(
                             imageVector = TnIcons.DotsHorizontal,
                             contentDescription = "More options",
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                     }
 
@@ -194,6 +206,23 @@ internal fun TopBar(
                         onDismissRequest = { menuExpanded = false },
                         modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     ) {
+                        if (appMode != com.bit.data.AppMode.OFFLINE) {
+                        DropdownMenuItem(
+                            text = { Text("Web Browser & Preview") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = TnIcons.World,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                haptics.pop()
+                                onOpenBrowser()
+                            }
+                        )
+                        }
                         DropdownMenuItem(
                             text = { Text("Model Store") },
                             leadingIcon = {
@@ -270,6 +299,7 @@ private fun GoogleStyleModelSelector(
     activeDownload: ModelDownloadService.DownloadState?,
     contextUsageState: ContextUsageState,
     isLoading: Boolean = false,
+    bit: com.bit.ui.bitbot.BitController? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -298,52 +328,71 @@ private fun GoogleStyleModelSelector(
                     sharedTransitionScope.rememberSharedContentState(key = "chat_header"),
                     animatedVisibilityScope = animatedVisibilityScope
                 )
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = ripple(bounded = true)
-                ) {
-                    onClick()
-                }
-                .padding(horizontal = 6.dp, vertical = 4.dp)
+                .padding(horizontal = 4.dp, vertical = 2.dp)
         ) {
-            Text(
-                text = displayTitle,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 18.5.sp,
-                    letterSpacing = (-0.2).sp
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 190.dp)
+            // Interactive Bit Mascot: reflects real agent state (Searching, Browsing, Thinking, Working, Replying, Error, Done)
+            // plus full touch physics: tap startles into sad/angry, rubbing pets cute with wink, drag tracks gaze!
+            val activeExpr = bit?.phase?.mood?.expression ?: com.bit.ui.bitbot.BitExpression.Neutral
+            val activeTint = bit?.phase?.mood?.tint
+            com.bit.ui.bitbot.InteractiveBitBot(
+                expression = activeExpr,
+                tint = activeTint,
+                modifier = Modifier
+                    .size(36.dp)
+                    .padding(end = 6.dp),
+                bodyColor = MaterialTheme.colorScheme.onSurface
             )
 
-            Spacer(modifier = Modifier.width(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = ripple(bounded = true)
+                    ) {
+                        onClick()
+                    }
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = displayTitle,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 20.sp,
+                        letterSpacing = (-0.2).sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 210.dp)
+                )
 
-            if (activeDownload == null) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                } else {
-                    TopContextIndicator(
-                        contextUsageState = contextUsageState
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+
+                if (activeDownload == null) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    } else if (contextUsageState.totalUsedTokens > 0) {
+                        TopContextIndicator(
+                            contextUsageState = contextUsageState
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
                 }
-            }
 
-            Icon(
-                imageVector = TnIcons.ChevronDown,
-                contentDescription = "Select Model",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
+                Icon(
+                    imageVector = TnIcons.ChevronDown,
+                    contentDescription = "Select Model",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

@@ -88,17 +88,74 @@ data class InlineColors(
     val mathColor: Color
 )
 
+// ── Global Markdown LRU Cache (Fast 120fps Scroll Recycled View Cache) ──
+
+internal object MarkdownCache {
+    private val preprocessedCache = android.util.LruCache<String, String>(600)
+    private val parsedContentCache = android.util.LruCache<String, List<MarkdownElement>>(600)
+    private val inlineFormatCache = android.util.LruCache<Int, AnnotatedString>(1500)
+
+    fun getOrPreprocess(raw: String): String {
+        if (raw.isEmpty()) return ""
+        synchronized(preprocessedCache) {
+            preprocessedCache.get(raw)?.let { return it }
+        }
+        val processed = com.bit.ui.components.markdown.MarkdownPreprocessor.toRenderableMarkdownText(raw)
+        synchronized(preprocessedCache) {
+            preprocessedCache.put(raw, processed)
+        }
+        return processed
+    }
+
+    fun getOrParse(processed: String): List<MarkdownElement> {
+        if (processed.isEmpty()) return emptyList()
+        synchronized(parsedContentCache) {
+            parsedContentCache.get(processed)?.let { return it }
+        }
+        val parsed = parseMarkdown(processed)
+        synchronized(parsedContentCache) {
+            parsedContentCache.put(processed, parsed)
+        }
+        return parsed
+    }
+
+    fun getOrBuildInline(text: String, colors: InlineColors, citationHandler: ((Int) -> Unit)?): AnnotatedString {
+        if (text.isEmpty()) return AnnotatedString("")
+        val key = java.util.Objects.hash(
+            text,
+            colors.codeBg.value.toLong(),
+            colors.codeTextColor.value.toLong(),
+            colors.highlightBg.value.toLong(),
+            colors.mathColor.value.toLong(),
+            citationHandler != null
+        )
+        synchronized(inlineFormatCache) {
+            inlineFormatCache.get(key)?.let { return it }
+        }
+        val built = buildInlineFormatted(text, colors, citationHandler)
+        synchronized(inlineFormatCache) {
+            inlineFormatCache.put(key, built)
+        }
+        return built
+    }
+
+    fun prewarm(raw: String) {
+        if (raw.isNotBlank()) {
+            val processed = getOrPreprocess(raw)
+            getOrParse(processed)
+        }
+    }
+}
+
 /**
  * Full markdown renderer for completed (non-streaming) messages.
  * Parses text into elements and renders each with appropriate styling.
- * Result is cached by [text] — stable for completed messages.
+ * Result is cached by [text] — instant O(1) cache hits when recycled during scrolling.
  */
 @Composable
 fun MarkdownText(text: String, modifier: Modifier = Modifier) {
-    val processedText = remember(text) { 
-        com.bit.ui.components.markdown.MarkdownPreprocessor.toRenderableMarkdownText(text) 
-    }
-    val parsedContent = remember(processedText) { parseMarkdown(processedText) }
+    val processedText = remember(text) { MarkdownCache.getOrPreprocess(text) }
+    val parsedContent = remember(processedText) { MarkdownCache.getOrParse(processedText) }
     val isDark = com.bit.ui.theme.LocalDarkMode.current
     val surfaceContainer = MaterialTheme.colorScheme.surfaceContainerHighest
     val onSurface = MaterialTheme.colorScheme.onSurface
@@ -129,7 +186,8 @@ fun LazyListScope.lazyMarkdownItems(
     keyPrefix: String,
     modifier: Modifier = Modifier
 ) {
-    val elements = parseMarkdownCached(text)
+    val processed = MarkdownCache.getOrPreprocess(text)
+    val elements = MarkdownCache.getOrParse(processed)
     items(
         count = elements.size,
         key = { index -> "${keyPrefix}-md-$index" },
@@ -208,18 +266,8 @@ internal sealed class MarkdownElement {
 
 // ── Parser cache & precompiled regex ──
 
-private val parseCache = java.util.concurrent.ConcurrentHashMap<String, List<MarkdownElement>>(16)
-
 private fun parseMarkdownCached(text: String): List<MarkdownElement> {
-    parseCache[text]?.let { return it }
-    synchronized(parseCache) {
-        parseCache[text]?.let { return it }
-        if (parseCache.size >= 16) {
-            val keysToRemove = parseCache.keys.take(parseCache.size / 2)
-            keysToRemove.forEach { parseCache.remove(it) }
-        }
-        return parseMarkdown(text).also { parseCache[text] = it }
-    }
+    return MarkdownCache.getOrParse(text)
 }
 
 private val BULLET_REGEX = Regex("^\\s*[+\\-*]\\s+.+")
@@ -542,6 +590,31 @@ internal fun buildInlineFormatted(
                     i = end + 1
                 } else { append(chars[i]); i++ }
             }
+            // Markdown link `[text](url)`
+            chars[i] == '[' && text.indexOf(']', i + 1).let { it != -1 && text.getOrNull(it + 1) == '(' } -> {
+                val closeBracket = text.indexOf(']', i + 1)
+                val closeParen = text.indexOf(')', closeBracket + 2)
+                if (closeParen != -1) {
+                    val linkText = text.substring(i + 1, closeBracket)
+                    val linkUrl = text.substring(closeBracket + 2, closeParen)
+                    val startPos = length
+                    withStyle(SpanStyle(
+                        color = colors.mathColor,
+                        textDecoration = TextDecoration.Underline,
+                        fontWeight = FontWeight.Medium
+                    )) {
+                        append(linkText)
+                    }
+                    addLink(
+                        androidx.compose.ui.text.LinkAnnotation.Url(linkUrl),
+                        startPos,
+                        length
+                    )
+                    i = closeParen + 1
+                } else {
+                    append(chars[i]); i++
+                }
+            }
             // Citation `[1]`, `[2]`, `[id]` (plain superscript with tap-to-expand / highlight)
             chars[i] == '[' && text.indexOf(']', i + 1).let { it in (i + 2)..(i + 6) } -> {
                 val closeIdx = text.indexOf(']', i + 1)
@@ -587,7 +660,7 @@ internal fun buildInlineFormatted(
 private fun cachedInlineFormatting(text: String, colors: InlineColors): AnnotatedString {
     val citationHandler = LocalCitationHandler.current
     return remember(text, colors, citationHandler) {
-        buildInlineFormatted(text, colors, citationHandler)
+        MarkdownCache.getOrBuildInline(text, colors, citationHandler)
     }
 }
 

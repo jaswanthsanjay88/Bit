@@ -114,15 +114,8 @@ internal fun StreamingView(
         val isAgentRunning = agentPhase != AgentPhase.Complete && agentPhase != AgentPhase.Idle
         val isAgentBusy = liveResearchTrace.isRunning || (isAgentRunning && assistantMessage.isEmpty())
 
-        if (hasLiveActivity) {
-            ActivityBlock(
-                steps = liveSteps,
-                elapsedMs = maxOf(liveResearchTrace.durationMs, toolChainSteps.sumOf { it.executionTimeMs }),
-                isRunning = isAgentBusy,
-                runningPhase = liveResearchTrace.phases.lastOrNull()?.title,
-                isStreamingAnswer = assistantMessage.isNotEmpty()
-            )
-        }
+        // User requested: "no work summary and resaerched i need only the bit doing its work"
+        // Suppress bulky ActivityBlock in favor of BitStatusRow and live code preview
 
         when {
             isImageGeneration -> {

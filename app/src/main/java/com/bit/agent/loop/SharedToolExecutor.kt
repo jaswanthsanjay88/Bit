@@ -30,6 +30,7 @@ class SharedToolExecutor(
                 val cmd = AgentLoop.extractCommandString(argumentsJson)
                 !AgentLoop.isShellCommandAutoAllowed(cmd, alwaysAllowedPrefixes())
             }
+            toolName in setOf("browser_navigate", "browser_click", "browser_type", "browser_eval") -> true
             isToolSensitive(toolName, argumentsJson) -> true
             else -> false
         }

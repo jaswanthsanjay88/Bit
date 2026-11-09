@@ -13,6 +13,12 @@
       "skillPath": "skills/goldie/SKILL.md",
       "computedHash": "641388b15b4db53206e4b08614f212823c324da3ca99c2acff5c17d9e5a7beb6"
     },
+    "gravitas": {
+      "source": "udaysharmadev/Gravitas",
+      "sourceType": "github",
+      "skillPath": "skills/gravitas/SKILL.md",
+      "computedHash": "5d80d2ba5e74b151cff1ce9b4d1409019b22939154d82a938ad280554c447695"
+    },
     "mobile-design": {
       "source": "sickn33/antigravity-awesome-skills",
       "sourceType": "github",

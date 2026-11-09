@@ -13,5 +13,7 @@ object Constants {
     const val PROVIDER_DEEPSEEK = "DeepSeek"
     const val PROVIDER_QWEN = "Qwen"
     const val PROVIDER_OPEN_ROUTER = "Open Router"
+    const val PROVIDER_KILO = "Kilo AI"
+    const val PROVIDER_POLLINATIONS = "Pollinations AI"
     const val PROVIDER_UNKNOWN = "Unknown"
 }

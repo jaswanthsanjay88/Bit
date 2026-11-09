@@ -11,11 +11,28 @@ import com.bit.global.PerformanceMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
+enum class AppMode {
+    BOTH,
+    OFFLINE,
+    CLOUD;
+
+    companion object {
+        fun fromString(value: String?): AppMode = when (value?.uppercase()) {
+            "OFFLINE" -> OFFLINE
+            "CLOUD" -> CLOUD
+            else -> BOTH
+        }
+    }
+}
+
+
 private val Context.appSettingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "app_settings")
 
 class AppSettingsDataStore(private val context: Context) {
 
     companion object {
+        val APP_MODE = stringPreferencesKey("app_mode")
+        val LAST_ACTIVE_PROVIDER_TYPE = stringPreferencesKey("last_active_provider_type")
         private val STREAMING_ENABLED = booleanPreferencesKey("streaming_enabled")
         private val CHAT_MEMORY_ENABLED = booleanPreferencesKey("chat_memory_enabled")
         private val TOOL_CALLING_ENABLED = booleanPreferencesKey("tool_calling_enabled")
@@ -460,6 +477,35 @@ class AppSettingsDataStore(private val context: Context) {
             prefs[WEBDAV_PATH] = config.path
             prefs[WEBDAV_AUTO_BACKUP] = config.autoBackupEnabled
             prefs[WEBDAV_AUTO_BACKUP_HOURS] = config.autoBackupIntervalHours
+        }
+    }
+
+    val appMode: Flow<AppMode> = context.appSettingsDataStore.data.map { preferences ->
+        AppMode.fromString(preferences[APP_MODE])
+    }
+
+    suspend fun saveAppMode(mode: AppMode) {
+        context.appSettingsDataStore.edit { preferences ->
+            preferences[APP_MODE] = mode.name
+        }
+    }
+
+    val lastActiveProviderType: Flow<String?> = context.appSettingsDataStore.data.map { preferences ->
+        preferences[LAST_ACTIVE_PROVIDER_TYPE]
+    }
+
+    suspend fun saveActiveModel(modelId: String?, providerType: String?) {
+        context.appSettingsDataStore.edit { preferences ->
+            if (modelId != null) {
+                preferences[LAST_MODEL_ID] = modelId
+            } else {
+                preferences.remove(LAST_MODEL_ID)
+            }
+            if (providerType != null) {
+                preferences[LAST_ACTIVE_PROVIDER_TYPE] = providerType
+            } else {
+                preferences.remove(LAST_ACTIVE_PROVIDER_TYPE)
+            }
         }
     }
 

@@ -802,59 +802,76 @@ fun WorkspaceShellTraceView(uiModel: ToolUiModel.WorkspaceShellUi) {
 
 @Composable
 fun FileOpTraceView(uiModel: ToolUiModel.FileOpUi) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
+    var draft by remember(uiModel) { mutableStateOf<com.bit.agent.harness.coding.LiveCodeDraft?>(null) }
+    LaunchedEffect(uiModel) {
+        val raw = if (uiModel.rawJson.isNotBlank()) uiModel.rawJson else ""
+        if (raw.isNotBlank()) {
+            draft = com.bit.agent.harness.coding.LiveCodePreview.build(
+                id = "file_${uiModel.path.hashCode()}",
+                tool = uiModel.operation.lowercase(),
+                arguments = raw,
+                complete = true
+            )
+        }
+    }
+
+    if (draft != null && draft!!.files.any { it.lines.isNotEmpty() }) {
+        LiveCodeCard(draft = draft!!)
+    } else {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Icon(
-                imageVector = com.bit.ui.icons.TnIcons.FileText,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier.size(14.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "${uiModel.operation} ${uiModel.path.substringAfterLast('/').ifBlank { uiModel.path }}",
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-            if (uiModel.lineCount != null) {
-                Spacer(Modifier.width(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = com.bit.ui.icons.TnIcons.FileText,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "${uiModel.lineCount} lines",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                    text = "${uiModel.operation} ${uiModel.path.substringAfterLast('/').ifBlank { uiModel.path }}",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (uiModel.lineCount != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "${uiModel.lineCount} lines",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        )
                     )
+                }
+            }
+
+            if (uiModel.summary.isNotBlank()) {
+                Text(
+                    text = uiModel.summary,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                    ),
+                    modifier = Modifier.padding(start = 20.dp)
                 )
             }
-        }
 
-        if (uiModel.summary.isNotBlank()) {
-            Text(
-                text = uiModel.summary,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-                ),
-                modifier = Modifier.padding(start = 20.dp)
-            )
-        }
-
-        if (uiModel.rawJson.isNotBlank()) {
-            RawDetailToggle(raw = uiModel.rawJson)
+            if (uiModel.rawJson.isNotBlank()) {
+                RawDetailToggle(raw = uiModel.rawJson)
+            }
         }
     }
 }
@@ -916,7 +933,7 @@ fun ThinkingHeader(
     val isRunning = thinkingUi.showsAsRunning
     val isWaiting = thinkingUi.isWaiting
     val labelText = if (isRunning) {
-        if (thinkingUi.hasWebSearch) "Researching…" else thinkingUi.liveLabel
+        "Thoughts"
     } else {
         thinkingUi.finishedLabel
     }
@@ -931,7 +948,7 @@ fun ThinkingHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
+            .defaultMinSize(minHeight = 44.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = {
                 haptics.selection()
@@ -940,6 +957,16 @@ fun ThinkingHeader(
             .padding(horizontal = 0.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // Leading BrainCircuit vector icon (+2dp)
+        Icon(
+            imageVector = com.bit.ui.icons.TnIcons.BrainCircuit,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+        )
+
+        Spacer(Modifier.width(8.dp))
+
         // Label with vertical slide crossfade (in 180ms, out 120ms)
         AnimatedContent(
             targetState = labelText,
@@ -965,7 +992,7 @@ fun ThinkingHeader(
                 text = targetLabel,
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.Normal
+                    fontWeight = FontWeight.Medium
                 ),
                 color = when {
                     thinkingUi.interrupted -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
@@ -983,8 +1010,19 @@ fun ThinkingHeader(
             )
         }
 
-        // Gap: label to timer 8dp
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(4.dp))
+
+        // Chevron immediately next to label rotating down when expanded (+2dp)
+        Icon(
+            imageVector = com.bit.ui.icons.TnIcons.ChevronDown,
+            contentDescription = if (isExpanded) "Collapse" else "Expand",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            modifier = Modifier
+                .size(18.dp)
+                .rotate(if (isExpanded) 180f else 0f)
+        )
+
+        Spacer(Modifier.weight(1f))
 
         // Timer: tabular figures, wall-clock aligned leaf composable
         ElapsedTimerText(
@@ -995,19 +1033,6 @@ fun ThinkingHeader(
                 fontFeatureSettings = "tnum"
             ),
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-        )
-
-        // Gap: timer to chevron 2dp
-        Spacer(Modifier.width(2.dp))
-
-        // Chevron: 18dp, right › collapsed, rotates 90° to down ⌄ expanded
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = if (isExpanded) "Collapse" else "Expand",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-            modifier = Modifier
-                .size(18.dp)
-                .rotate(chevronRotation)
         )
     }
 }

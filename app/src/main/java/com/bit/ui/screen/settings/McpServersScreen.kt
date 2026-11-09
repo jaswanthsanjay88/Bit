@@ -40,6 +40,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bit.global.Standards
 import com.bit.mcp.McpCommonOptions
 import com.bit.mcp.McpManager
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.SolidColor
+import com.bit.mcp.McpMarketplaceCatalog
+import com.bit.mcp.McpMarketplaceListing
 import com.bit.mcp.McpOAuthState
 import com.bit.mcp.McpServerConfig
 import com.bit.mcp.McpStatus
@@ -50,6 +59,7 @@ import com.bit.mcp.name
 import com.bit.mcp.parseMcpServersFromJson
 import com.bit.mcp.tools
 import com.bit.mcp.url
+import com.bit.mcp.serverUrl
 import com.bit.ui.components.ItemPosition
 import com.bit.ui.components.PhysicsSwipeToDelete
 import com.bit.ui.icons.TnIcons
@@ -64,6 +74,8 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 
 
+
+enum class McpScreenTab { CONFIGURED, MARKETPLACE }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,6 +95,30 @@ fun McpServersScreen(
     var editingServer by remember { mutableStateOf<McpServerConfig?>(null) }
     var showBulkImportDialog by remember { mutableStateOf(false) }
     var isSyncingAll by remember { mutableStateOf(false) }
+    var currentTab by remember { mutableStateOf(McpScreenTab.CONFIGURED) }
+    var marketplaceQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("All") }
+    var selectedMarketplaceListing by remember { mutableStateOf<McpMarketplaceListing?>(null) }
+
+    var marketplaceSearchResults by remember { mutableStateOf<List<McpMarketplaceListing>>(emptyList()) }
+    var isLoadingMarketplace by remember { mutableStateOf(false) }
+
+    LaunchedEffect(marketplaceQuery, selectedCategory, currentTab) {
+        if (currentTab == McpScreenTab.MARKETPLACE) {
+            isLoadingMarketplace = true
+            if (marketplaceQuery.isNotBlank()) {
+                kotlinx.coroutines.delay(250L)
+            }
+            marketplaceSearchResults = McpMarketplaceCatalog.searchMarketplace(
+                context = context,
+                query = marketplaceQuery,
+                category = selectedCategory
+            )
+            isLoadingMarketplace = false
+        }
+    }
+
+    val filteredMarketplaceListings = marketplaceSearchResults
 
     val lazyListState = rememberLazyListState()
     val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
@@ -215,97 +251,419 @@ fun McpServersScreen(
             }
         }
 
-        if (servers.isEmpty()) {
+        // Tab Selector (Configured vs Marketplace)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .background(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(24.dp)
+                )
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val configuredCount = servers.size
+            val marketplaceCount = if (marketplaceSearchResults.isNotEmpty()) marketplaceSearchResults.size else McpMarketplaceCatalog.listings.size
+
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(
+                        if (currentTab == McpScreenTab.CONFIGURED) MaterialTheme.colorScheme.surfaceContainerHighest
+                        else Color.Transparent
+                    )
+                    .clickable {
+                        bitHaptics.selection()
+                        currentTab = McpScreenTab.CONFIGURED
+                    },
                 contentAlignment = Alignment.Center
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(24.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        imageVector = TnIcons.Mcp,
+                        imageVector = Icons.Rounded.Storage,
                         contentDescription = null,
-                        modifier = Modifier.size(64.dp),
-                        tint = MaterialTheme.colorScheme.outlineVariant
+                        tint = if (currentTab == McpScreenTab.CONFIGURED) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = "No MCP Servers Configured",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
+                        text = "Configured ($configuredCount)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (currentTab == McpScreenTab.CONFIGURED) FontWeight.Bold else FontWeight.Medium,
+                        color = if (currentTab == McpScreenTab.CONFIGURED) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Add Streamable HTTP or SSE remote tool endpoints or import Claude Desktop config.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(onClick = { showAddDialog = true }) {
-                        Icon(imageVector = Icons.Rounded.Add, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Add First Server")
-                    }
                 }
             }
-        } else {
-            LazyColumn(
-                state = lazyListState,
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 96.dp)
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(
+                        if (currentTab == McpScreenTab.MARKETPLACE) MaterialTheme.colorScheme.surfaceContainerHighest
+                        else Color.Transparent
+                    )
+                    .clickable {
+                        bitHaptics.selection()
+                        currentTab = McpScreenTab.MARKETPLACE
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                items(localOrder, key = { it.id }) { server ->
-                    ReorderableItem(reorderableState, key = server.id) { isDragging ->
-                        val status = serverStatusMap[server.id] ?: McpStatus.Idle
-                        PhysicsSwipeToDelete(
-                            onDelete = {
-                                mcpManager.removeServer(server.id)
-                                Toast.makeText(context, "Removed '${server.name}'", Toast.LENGTH_SHORT).show()
-                            },
-                            position = ItemPosition.ONLY
-                        ) {
-                            McpServerCard(
-                                server = server,
-                                status = status,
-                                isDragging = isDragging,
-                                onToggleServer = { mcpManager.toggleServer(server.id, it) },
-                                onToggleTool = { toolName, enabled -> mcpManager.toggleTool(server.id, toolName, enabled) },
-                                onToggleToolApproval = { toolName, needsApproval ->
-                                    mcpManager.toggleToolNeedsApproval(server.id, toolName, needsApproval)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Explore,
+                        contentDescription = null,
+                        tint = if (currentTab == McpScreenTab.MARKETPLACE) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Marketplace ($marketplaceCount)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (currentTab == McpScreenTab.MARKETPLACE) FontWeight.Bold else FontWeight.Medium,
+                        color = if (currentTab == McpScreenTab.MARKETPLACE) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        if (currentTab == McpScreenTab.CONFIGURED) {
+            if (servers.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = TnIcons.Mcp,
+                            contentDescription = null,
+                            modifier = Modifier.size(64.dp),
+                            tint = MaterialTheme.colorScheme.outlineVariant
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = "No MCP Servers Configured",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Add Streamable HTTP or SSE remote tool endpoints or import Claude Desktop config.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(onClick = { showAddDialog = true }) {
+                            Icon(imageVector = Icons.Rounded.Add, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Add First Server")
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    state = lazyListState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 96.dp)
+                ) {
+                    items(localOrder, key = { it.id }) { server ->
+                        ReorderableItem(reorderableState, key = server.id) { isDragging ->
+                            val status = serverStatusMap[server.id] ?: McpStatus.Idle
+                            PhysicsSwipeToDelete(
+                                onDelete = {
+                                    mcpManager.removeServer(server.id)
+                                    Toast.makeText(context, "Removed '${server.name}'", Toast.LENGTH_SHORT).show()
                                 },
-                                onSyncServer = {
-                                    scope.launch {
-                                        val res = mcpManager.syncServer(server.id)
-                                        if (res.isSuccess) {
-                                            Toast.makeText(context, "Discovered ${res.getOrNull()?.size ?: 0} tools", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            Toast.makeText(context, "Sync failed: ${res.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                                position = ItemPosition.ONLY
+                            ) {
+                                McpServerCard(
+                                    server = server,
+                                    status = status,
+                                    isDragging = isDragging,
+                                    onToggleServer = { mcpManager.toggleServer(server.id, it) },
+                                    onToggleTool = { toolName, enabled -> mcpManager.toggleTool(server.id, toolName, enabled) },
+                                    onToggleToolApproval = { toolName, needsApproval ->
+                                        mcpManager.toggleToolNeedsApproval(server.id, toolName, needsApproval)
+                                    },
+                                    onSyncServer = {
+                                        scope.launch {
+                                            val res = mcpManager.syncServer(server.id)
+                                            if (res.isSuccess) {
+                                                Toast.makeText(context, "Discovered ${res.getOrNull()?.size ?: 0} tools", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "Sync failed: ${res.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                                            }
                                         }
+                                    },
+                                    onStartOAuth = {
+                                        mcpManager.startAuthorization(server, context)
+                                    },
+                                    onClearOAuth = {
+                                        scope.launch {
+                                            mcpManager.clearAuthorization(server)
+                                            Toast.makeText(context, "OAuth credentials cleared", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    onEditServer = { editingServer = server },
+                                    onDeleteServer = {
+                                        mcpManager.removeServer(server.id)
+                                        Toast.makeText(context, "Removed '${server.name}'", Toast.LENGTH_SHORT).show()
                                     }
-                                },
-                                onStartOAuth = {
-                                    mcpManager.startAuthorization(server, context)
-                                },
-                                onClearOAuth = {
-                                    scope.launch {
-                                        mcpManager.clearAuthorization(server)
-                                        Toast.makeText(context, "OAuth credentials cleared", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                onEditServer = { editingServer = server },
-                                onDeleteServer = { mcpManager.removeServer(server.id) }
-                            )
+                                )
+                            }
                         }
                     }
                 }
             }
+        } else {
+            // MARKETPLACE VIEW
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 96.dp)
+            ) {
+                item(key = "mcp_mkt_search") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                                .background(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(24.dp)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(24.dp)
+                                )
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = TnIcons.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            BasicTextField(
+                                value = marketplaceQuery,
+                                onValueChange = { marketplaceQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.weight(1f),
+                                decorationBox = { innerTextField ->
+                                    Box(contentAlignment = Alignment.CenterStart) {
+                                        if (marketplaceQuery.isEmpty()) {
+                                            Text(
+                                                text = "Search MCP servers (e.g. Brave, Context7, SQLite)...",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                }
+                            )
+
+                            if (marketplaceQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { marketplaceQuery = "" },
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Clear",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Category filter chips
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(McpMarketplaceCatalog.categories) { category ->
+                                val isSelected = selectedCategory == category
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        bitHaptics.selection()
+                                        selectedCategory = category
+                                    },
+                                    label = {
+                                        Text(
+                                            text = category,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = isSelected,
+                                        borderColor = if (isSelected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                    )
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${filteredMarketplaceListings.size} servers available",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (marketplaceQuery.isNotEmpty() || selectedCategory != "All") {
+                                TextButton(
+                                    onClick = {
+                                        marketplaceQuery = ""
+                                        selectedCategory = "All"
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Reset Filters", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isLoadingMarketplace) {
+                    item(key = "loading_mcp_indicator") {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                if (filteredMarketplaceListings.isEmpty() && !isLoadingMarketplace) {
+                    item(key = "empty_mcp_mkt") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 40.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = TnIcons.Mcp,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.outlineVariant,
+                                    modifier = Modifier.size(48.dp)
+                                )
+                                Text(
+                                    text = "No MCP servers match \"$marketplaceQuery\"",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Try searching for search, docs, database or devtools",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(
+                        items = filteredMarketplaceListings.distinctBy { "${it.id}_${it.defaultUrl}" },
+                        key = { "mcp_mkt_${it.id}_${it.defaultUrl.hashCode()}" }
+                    ) { listing ->
+                        val isConfigured = servers.any {
+                            it.name.equals(listing.name, ignoreCase = true) || it.serverUrl == listing.defaultUrl
+                        }
+                        McpMarketplaceCard(
+                            listing = listing,
+                            isConfigured = isConfigured,
+                            onInstall = {
+                                val newConfig = listing.toServerConfig()
+                                mcpManager.addServer(
+                                    name = newConfig.name,
+                                    url = newConfig.serverUrl,
+                                    isStreamableHttp = newConfig is McpServerConfig.StreamableHTTPServer,
+                                    headers = newConfig.commonOptions.headers,
+                                    oauth = newConfig.commonOptions.oauth
+                                )
+                                scope.launch { mcpManager.syncAll() }
+                                bitHaptics.success()
+                                Toast.makeText(context, "Added '${listing.name}' MCP Server", Toast.LENGTH_SHORT).show()
+                            },
+                            onClick = {
+                                bitHaptics.pop()
+                                selectedMarketplaceListing = listing
+                            }
+                        )
+                    }
+                }
+            }
         }
+    }
+
+    selectedMarketplaceListing?.let { listing ->
+        val isConfigured = servers.any {
+            it.name.equals(listing.name, ignoreCase = true) || it.serverUrl == listing.defaultUrl
+        }
+        McpMarketplacePreviewSheet(
+            listing = listing,
+            isConfigured = isConfigured,
+            onDismiss = { selectedMarketplaceListing = null },
+            onInstall = {
+                val newConfig = listing.toServerConfig()
+                mcpManager.addServer(
+                    name = newConfig.name,
+                    url = newConfig.serverUrl,
+                    isStreamableHttp = newConfig is McpServerConfig.StreamableHTTPServer,
+                    headers = newConfig.commonOptions.headers,
+                    oauth = newConfig.commonOptions.oauth
+                )
+                scope.launch { mcpManager.syncAll() }
+                bitHaptics.success()
+                Toast.makeText(context, "Added '${listing.name}' MCP Server", Toast.LENGTH_SHORT).show()
+                selectedMarketplaceListing = null
+            }
+        )
     }
 
     if (showAddDialog) {
@@ -965,4 +1323,390 @@ fun McpBulkImportDialog(
         },
         shape = RoundedCornerShape(20.dp)
     )
+}
+
+
+// ─────────────────────────────────────────────────────────────
+// MCP MARKETPLACE CARD & PREVIEW SHEET
+// ─────────────────────────────────────────────────────────────
+
+@Composable
+fun McpMarketplaceCard(
+    listing: McpMarketplaceListing,
+    isConfigured: Boolean,
+    onInstall: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = if (isConfigured) scheme.surfaceContainer else scheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Header: Icon + Title + Version + Action Button
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(scheme.secondaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = TnIcons.Mcp,
+                        contentDescription = null,
+                        tint = scheme.onSecondaryContainer,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = listing.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "by ${listing.author} · v${listing.version}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (isConfigured) {
+                    FilledTonalButton(
+                        onClick = onClick,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Added", style = MaterialTheme.typography.labelSmall)
+                    }
+                } else {
+                    Button(
+                        onClick = onInstall,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Add", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+
+            // Description
+            Text(
+                text = listing.description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            // Tags row: Transport, Tools Count, Stars, Auth Warning
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = scheme.surfaceContainerHigh
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Hub,
+                            contentDescription = null,
+                            tint = scheme.primary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = listing.transportType,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = scheme.surfaceContainerHigh
+                ) {
+                    Text(
+                        text = "${listing.tools.size} tools",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = scheme.surfaceContainerHigh
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = null,
+                            tint = Color(0xFFFFB800),
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "${listing.stars}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                if (listing.requiresAuth) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = scheme.errorContainer.copy(alpha = 0.7f)
+                    ) {
+                        Text(
+                            text = "Key Needed",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun McpMarketplacePreviewSheet(
+    listing: McpMarketplaceListing,
+    isConfigured: Boolean,
+    onDismiss: () -> Unit,
+    onInstall: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = scheme.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 36.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Header: Title + Author
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(scheme.secondaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = TnIcons.Mcp,
+                        contentDescription = null,
+                        tint = scheme.onSecondaryContainer,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = listing.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.onSurface
+                    )
+                    Text(
+                        text = "by ${listing.author} · v${listing.version} · ${listing.category}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Description
+            Text(
+                text = listing.description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurface
+            )
+
+            // Endpoint URL container
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Endpoint URL",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface
+                )
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = scheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = listing.defaultUrl,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = scheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        IconButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("MCP URL", listing.defaultUrl))
+                                android.widget.Toast.makeText(context, "URL copied", android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            // Auth hint if required
+            if (listing.requiresAuth && !listing.authHint.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = scheme.errorContainer.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, scheme.error.copy(alpha = 0.3f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Key,
+                            contentDescription = null,
+                            tint = scheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = listing.authHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+
+            // Tools provided
+            if (listing.tools.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Exposed Tools (${listing.tools.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listing.tools.forEach { tool ->
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                color = scheme.surfaceContainer
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = tool.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = scheme.primary
+                                    )
+                                    if (!tool.description.isNullOrBlank()) {
+                                        Text(
+                                            text = tool.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = scheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Install Button
+            if (isConfigured) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Already Added to MCP Servers")
+                }
+            } else {
+                Button(
+                    onClick = onInstall,
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Add MCP Server")
+                }
+            }
+        }
+    }
 }

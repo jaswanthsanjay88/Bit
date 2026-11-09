@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.bit.models.messages.Messages
 import com.bit.ui.components.ExpandCollapseIcon
@@ -55,6 +56,8 @@ import androidx.compose.ui.text.PlaceholderVerticalAlign
 
 // ── UserMessageBubble ──
 
+private val userImageBitmapCache = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(50)
+
 @Composable
 internal fun UserMessageBubble(
     message: Messages,
@@ -63,10 +66,19 @@ internal fun UserMessageBubble(
 ) {
     val imageBitmap = remember(message.content.imageData) {
         message.content.imageData?.let { base64 ->
+            synchronized(userImageBitmapCache) {
+                userImageBitmapCache.get(base64)?.let { return@remember it }
+            }
             try {
                 val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
                 val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                bitmap?.asImageBitmap()
+                val imgBmp = bitmap?.asImageBitmap()
+                if (imgBmp != null) {
+                    synchronized(userImageBitmapCache) {
+                        userImageBitmapCache.put(base64, imgBmp)
+                    }
+                }
+                imgBmp
             } catch (e: Exception) {
                 null
             }
@@ -310,7 +322,8 @@ internal fun AssistantStreamingBubble(
                 .padding(vertical = Standards.SpacingSm),
             verticalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
         ) {
-            if (thinkingEnabled && !suppressThinking && (parsedMessage.thinkingContent != null || parsedMessage.isThinkingInProgress)) {
+            val hasThinking = parsedMessage.thinkingContent != null || parsedMessage.isThinkingInProgress
+            if (hasThinking) {
                 ThinkingBlock(
                     thinkingText = parsedMessage.thinkingContent ?: "",
                     isStreaming = parsedMessage.isThinkingInProgress
@@ -594,19 +607,15 @@ internal fun ImageMessageBubble(message: Messages, imageBlurEnabled: Boolean = f
 
 // ── ThinkingBlock ──
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun ThinkingBlock(
     thinkingText: String,
     isStreaming: Boolean = false
 ) {
-    var isExpanded by remember { mutableStateOf(isStreaming) }
+    var isExpanded by remember { mutableStateOf(false) }
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
-
-    LaunchedEffect(isStreaming) {
-        if (isStreaming) {
-            isExpanded = true
-        }
-    }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     // Live elapsed timer tracking
     val startTime = remember { System.currentTimeMillis() }
@@ -627,7 +636,7 @@ internal fun ThinkingBlock(
         isStreaming && elapsedSeconds > 0.5f -> "Thinking (${String.format(java.util.Locale.US, "%.1fs", elapsedSeconds)})"
         isStreaming -> "Thinking"
         elapsedSeconds > 0.5f -> "Thought for ${String.format(java.util.Locale.US, "%.1fs", elapsedSeconds)}"
-        else -> "Thinking"
+        else -> "Thought for 1s"
     }
 
     val chevronRotation by animateFloatAsState(
@@ -638,66 +647,110 @@ internal fun ThinkingBlock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 3.dp)
+            .padding(horizontal = 16.dp, vertical = 2.dp)
             .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
     ) {
-        Surface(
-            modifier = Modifier.wrapContentWidth(),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        // Collapsed row: single tiny muted line (~12sp, no card, no background), like "Thought for 1s ›"
+        Row(
+            modifier = Modifier
+                .wrapContentWidth()
+                .clip(RoundedCornerShape(4.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    haptics.selection()
+                    isExpanded = !isExpanded
+                }
+                .padding(horizontal = 2.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Row(
+            Text(
+                text = labelText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Normal,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+            )
+
+            Icon(
+                imageVector = TnIcons.ChevronRight,
+                contentDescription = if (isExpanded) "Collapse" else "Expand",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                 modifier = Modifier
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        haptics.selection()
-                        isExpanded = !isExpanded
-                    }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = TnIcons.BrainCircuit,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                )
-
-                Text(
-                    text = labelText,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
-                )
-
-                Icon(
-                    imageVector = TnIcons.ChevronRight,
-                    contentDescription = if (isExpanded) "Collapse" else "Expand",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                    modifier = Modifier
-                        .size(13.dp)
-                        .rotate(chevronRotation)
-                )
-            }
+                    .size(11.dp)
+                    .rotate(chevronRotation)
+            )
         }
 
+        // Expanded content: compact, indented block with thin left border, small muted text, copy on long press / small icon
         AnimatedVisibility(
             visible = isExpanded,
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically()
         ) {
-            Text(
-                text = thinkingText,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    lineHeight = 20.sp
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 6.dp)
-            )
+            val outlineVariant = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 6.dp, top = 4.dp, bottom = 4.dp)
+                    .drawBehind {
+                        drawLine(
+                            color = outlineVariant,
+                            start = Offset(0f, 0f),
+                            end = Offset(0f, size.height),
+                            strokeWidth = 1.5.dp.toPx()
+                        )
+                    }
+                    .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                        onLongClick = {
+                            haptics.selection()
+                            try {
+                                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                val clip = android.content.ClipData.newPlainText("Thinking", thinkingText)
+                                clipboard.setPrimaryClip(clip)
+                                android.widget.Toast.makeText(context, "Copied thinking", android.widget.Toast.LENGTH_SHORT).show()
+                            } catch (_: Exception) {}
+                        }
+                    )
+                    .padding(start = 10.dp, top = 2.dp, bottom = 2.dp, end = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    SelectionContainer(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = thinkingText.trim(),
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                            fontFamily = FontFamily.Default
+                        )
+                    }
+                    Icon(
+                        imageVector = TnIcons.Copy,
+                        contentDescription = "Copy thinking",
+                        modifier = Modifier
+                            .size(13.dp)
+                            .padding(top = 2.dp)
+                            .clickable {
+                                haptics.selection()
+                                try {
+                                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    val clip = android.content.ClipData.newPlainText("Thinking", thinkingText)
+                                    clipboard.setPrimaryClip(clip)
+                                    android.widget.Toast.makeText(context, "Copied thinking", android.widget.Toast.LENGTH_SHORT).show()
+                                } catch (_: Exception) {}
+                            },
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    )
+                }
+            }
         }
     }
 }

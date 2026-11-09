@@ -45,6 +45,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bit.global.Standards
 import com.bit.models.Skill
 import com.bit.skills.SkillManager
+import com.bit.skills.SkillMarketplaceCatalog
+import com.bit.skills.SkillMarketplaceListing
+import com.bit.skills.InstallCommands
+import com.bit.skills.InstallCommandResult
+import com.bit.models.SkillType
 import com.bit.ui.components.ItemPosition
 import com.bit.ui.components.PhysicsSwipeToDelete
 import com.bit.ui.icons.TnIcons
@@ -55,6 +60,11 @@ import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
 
+
+
+enum class SkillsScreenTab {
+    INSTALLED, DISCOVER, ADD
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,6 +90,67 @@ fun SkillsScreen(
     var selectedFilterIndex by remember { mutableIntStateOf(0) } // 0: All, 1: Active, 2: Built-in, 3: Custom
 
     val filters = listOf("All", "Active", "Built-in", "Custom")
+
+    var currentTab by remember { mutableStateOf(SkillsScreenTab.INSTALLED) }
+
+    // Marketplace state
+    var marketplaceQuery by remember { mutableStateOf("") }
+    var selectedMarketplaceCategory by remember { mutableStateOf("All") }
+    var marketplaceSearchResults by remember { mutableStateOf<List<SkillMarketplaceListing>>(emptyList()) }
+    var isLoadingMarketplace by remember { mutableStateOf(false) }
+    var selectedMarketplaceListing by remember { mutableStateOf<SkillMarketplaceListing?>(null) }
+
+    // Command state
+    var commandInput by remember { mutableStateOf("") }
+    var isExecutingCommand by remember { mutableStateOf(false) }
+    var commandOutputMessage by remember { mutableStateOf<String?>(null) }
+    var isCommandSuccess by remember { mutableStateOf(true) }
+
+    val archiveImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val result = InstallCommands.importFromUri(context, uri, skillManager)
+                when (result) {
+                    is InstallCommandResult.SkillResult -> {
+                        bitHaptics.success()
+                        commandOutputMessage = result.installMessage
+                        isCommandSuccess = true
+                        Toast.makeText(context, result.installMessage, Toast.LENGTH_SHORT).show()
+                    }
+                    is InstallCommandResult.McpResult -> {
+                        bitHaptics.success()
+                        commandOutputMessage = "Registered MCP server ${result.name}"
+                        isCommandSuccess = true
+                        Toast.makeText(context, "Registered MCP server ${result.name}", Toast.LENGTH_SHORT).show()
+                    }
+                    is InstallCommandResult.Error -> {
+                        bitHaptics.thud()
+                        commandOutputMessage = result.message
+                        isCommandSuccess = false
+                        Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(marketplaceQuery, selectedMarketplaceCategory, currentTab) {
+        if (currentTab == SkillsScreenTab.DISCOVER) {
+            isLoadingMarketplace = true
+            if (marketplaceQuery.isNotBlank()) {
+                kotlinx.coroutines.delay(250L)
+            }
+            marketplaceSearchResults = SkillMarketplaceCatalog.searchMarketplace(
+                context = context,
+                query = marketplaceQuery,
+                category = selectedMarketplaceCategory
+            )
+            isLoadingMarketplace = false
+        }
+    }
+
 
     val filteredSkills = remember(localOrder, searchQuery, selectedFilterIndex) {
         localOrder.filter { skill ->
@@ -203,351 +274,895 @@ fun SkillsScreen(
         )
     }
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 16.dp)
     ) {
-        LazyColumn(
-            state = lazyListState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 88.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        // ── 1. HEADER / TOOLBAR ──
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // ── 1. HEADER / TOOLBAR (PLAIN TOP BAR WITH SUBTITLE & ACTIONS) ──
-            item(key = "header_toolbar") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Agent Skills",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${skills.count { it.enabled }} of ${skills.size} active",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        IconButton(
-                            onClick = {
-                                bitHaptics.selection()
-                                isReorderMode = !isReorderMode
-                            }
-                        ) {
-                            Icon(
-                                imageVector = if (isReorderMode) Icons.Rounded.Check else Icons.Rounded.SwapVert,
-                                contentDescription = if (isReorderMode) "Done reordering" else "Reorder skills",
-                                tint = if (isReorderMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        Box {
-                            IconButton(
-                                onClick = {
-                                    bitHaptics.pop()
-                                    showMoreMenu = true
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "More options",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            DropdownMenu(
-                                expanded = showMoreMenu,
-                                onDismissRequest = { showMoreMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Import from file") },
-                                    leadingIcon = { Icon(Icons.Rounded.FileUpload, null) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        bitHaptics.pop()
-                                        importLauncher.launch(arrayOf("*/*", "text/markdown", "application/json"))
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Import from URL") },
-                                    leadingIcon = { Icon(Icons.Rounded.CloudDownload, null) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        bitHaptics.pop()
-                                        showImportUrlDialog = true
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Agent Skills",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${skills.count { it.enabled }} of ${skills.size} active",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
-            // ── 2. SEARCH BAR & FILTER CHIPS ──
-            item(key = "search_and_filters") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // Search bar
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .background(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(24.dp)
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                                shape = RoundedCornerShape(24.dp)
-                            )
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (currentTab == SkillsScreenTab.INSTALLED) {
+                    IconButton(
+                        onClick = {
+                            bitHaptics.selection()
+                            isReorderMode = !isReorderMode
+                        }
                     ) {
                         Icon(
-                            imageVector = TnIcons.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
+                            imageVector = if (isReorderMode) Icons.Rounded.Check else Icons.Rounded.SwapVert,
+                            contentDescription = if (isReorderMode) "Done reordering" else "Reorder skills",
+                            tint = if (isReorderMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
 
-                        Spacer(modifier = Modifier.width(8.dp))
+                Box {
+                    IconButton(
+                        onClick = {
+                            bitHaptics.pop()
+                            showMoreMenu = true
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "More options",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
 
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.weight(1f),
-                            decorationBox = { innerTextField ->
-                                Box(contentAlignment = Alignment.CenterStart) {
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            text = "Search skills or /commands...",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                        )
-                                    }
-                                    innerTextField()
-                                }
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = { showMoreMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Import from file (.zip, .md, .json)") },
+                            leadingIcon = { Icon(Icons.Rounded.FileUpload, null) },
+                            onClick = {
+                                showMoreMenu = false
+                                bitHaptics.pop()
+                                archiveImportLauncher.launch(arrayOf("*/*", "application/zip", "application/gzip", "text/markdown", "application/json"))
                             }
                         )
-
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = { searchQuery = "" },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    imageVector = TnIcons.X,
-                                    contentDescription = "Clear",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                        DropdownMenuItem(
+                            text = { Text("Import from URL") },
+                            leadingIcon = { Icon(Icons.Rounded.CloudDownload, null) },
+                            onClick = {
+                                showMoreMenu = false
+                                bitHaptics.pop()
+                                showImportUrlDialog = true
                             }
-                        }
-                    }
-
-                    // Filter Chips (Scrollable LazyRow with counts)
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(filters.size) { index ->
-                            val filter = filters[index]
-                            val count = when (index) {
-                                1 -> localOrder.count { it.enabled }
-                                2 -> localOrder.count { it.isBuiltIn }
-                                3 -> localOrder.count { !it.isBuiltIn }
-                                else -> localOrder.size
-                            }
-                            val isSelected = selectedFilterIndex == index
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = {
-                                    bitHaptics.selection()
-                                    selectedFilterIndex = index
-                                },
-                                label = {
-                                    Text(
-                                        "$filter $count",
-                                        softWrap = false,
-                                        maxLines = 1,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                                    )
-                                },
-                                shape = RoundedCornerShape(Standards.RadiusMd),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = isSelected,
-                                    borderColor = if (isSelected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                                )
-                            )
-                        }
+                        )
                     }
                 }
-            }
-
-            // ── 3. SKILL CARDS ──
-            if (filteredSkills.isEmpty()) {
-                item(key = "empty_state") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 40.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = TnIcons.Sparkles,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.outlineVariant,
-                                modifier = Modifier.size(48.dp)
-                            )
-                            Text(
-                                text = if (searchQuery.isNotEmpty()) "No matching skills" else "No skills configured",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (searchQuery.isNotEmpty()) "Try a different search term" else "Tap 'New skill' to create an agent skill",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (searchQuery.isNotEmpty()) {
-                                TextButton(onClick = { searchQuery = "" }) {
-                                    Text("Clear Search")
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                items(
-                    items = filteredSkills,
-                    key = { it.id }
-                ) { skill ->
-                    ReorderableItem(reorderableState, key = skill.id) { isDragging ->
-                        val slug = skillManager.getSkillSlug(skill)
-
-                        Box(modifier = Modifier.animateItem()) {
-                            if (!skill.isBuiltIn) {
-                                PhysicsSwipeToDelete(
-                                    onDelete = {
-                                        bitHaptics.thud()
-                                        skillManager.removeSkill(skill.id)
-                                        Toast.makeText(context, "Deleted \"${skill.name}\"", Toast.LENGTH_SHORT).show()
-                                    }
-                                ) { shape ->
-                                    SkillCard(
-                                        skill = skill,
-                                        slug = slug,
-                                        isDragging = isDragging,
-                                        isReorderMode = isReorderMode,
-                                        shape = shape,
-                                        dragHandle = {
-                                            IconButton(
-                                                onClick = {},
-                                                modifier = Modifier.draggableHandle()
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.DragHandle,
-                                                    contentDescription = "Reorder",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                        },
-                                        onToggle = { enabled ->
-                                            skillManager.toggleSkill(skill.id, enabled)
-                                        },
-                                        onClick = {
-                                            bitHaptics.pop()
-                                            selectedSkillForDetail = skill
-                                        }
-                                    )
-                                }
-                            } else {
-                                SkillCard(
-                                    skill = skill,
-                                    slug = slug,
-                                    isDragging = isDragging,
-                                    isReorderMode = isReorderMode,
-                                    dragHandle = {
-                                        IconButton(
-                                            onClick = {},
-                                            modifier = Modifier.draggableHandle()
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DragHandle,
-                                                contentDescription = "Reorder",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                        }
-                                    },
-                                    onToggle = { enabled ->
-                                        skillManager.toggleSkill(skill.id, enabled)
-                                    },
-                                    onClick = {
-                                        bitHaptics.pop()
-                                        selectedSkillForDetail = skill
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            item(key = "bottom_spacer") {
-                Spacer(modifier = Modifier.height(24.dp))
             }
         }
 
-        ExtendedFloatingActionButton(
-            onClick = {
-                bitHaptics.pop()
-                showCreateSheet = true
-            },
-            icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-            text = { Text("New skill") },
-            shape = RoundedCornerShape(16.dp),
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        // ── 2. THREE-TAB SELECTOR (Installed | Discover | Add) ──
+        Row(
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-        )
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .background(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(24.dp)
+                )
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val installedCount = skills.size
+            val discoverCount = if (marketplaceSearchResults.isNotEmpty()) marketplaceSearchResults.size else SkillMarketplaceCatalog.listings.size.takeIf { it > 0 } ?: 317
+
+            // Tab 0: Installed
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(
+                        if (currentTab == SkillsScreenTab.INSTALLED) MaterialTheme.colorScheme.surfaceContainerHighest
+                        else Color.Transparent
+                    )
+                    .clickable {
+                        bitHaptics.selection()
+                        currentTab = SkillsScreenTab.INSTALLED
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Extension,
+                        contentDescription = null,
+                        tint = if (currentTab == SkillsScreenTab.INSTALLED) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Installed ($installedCount)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (currentTab == SkillsScreenTab.INSTALLED) FontWeight.Bold else FontWeight.Medium,
+                        color = if (currentTab == SkillsScreenTab.INSTALLED) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Tab 1: Discover
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(
+                        if (currentTab == SkillsScreenTab.DISCOVER) MaterialTheme.colorScheme.surfaceContainerHighest
+                        else Color.Transparent
+                    )
+                    .clickable {
+                        bitHaptics.selection()
+                        currentTab = SkillsScreenTab.DISCOVER
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Explore,
+                        contentDescription = null,
+                        tint = if (currentTab == SkillsScreenTab.DISCOVER) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Discover ($discoverCount)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (currentTab == SkillsScreenTab.DISCOVER) FontWeight.Bold else FontWeight.Medium,
+                        color = if (currentTab == SkillsScreenTab.DISCOVER) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Tab 2: Add
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(
+                        if (currentTab == SkillsScreenTab.ADD) MaterialTheme.colorScheme.surfaceContainerHighest
+                        else Color.Transparent
+                    )
+                    .clickable {
+                        bitHaptics.selection()
+                        currentTab = SkillsScreenTab.ADD
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Terminal,
+                        contentDescription = null,
+                        tint = if (currentTab == SkillsScreenTab.ADD) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Add",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (currentTab == SkillsScreenTab.ADD) FontWeight.Bold else FontWeight.Medium,
+                        color = if (currentTab == SkillsScreenTab.ADD) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // ── 3. TAB BODIES ──
+        when (currentTab) {
+            SkillsScreenTab.INSTALLED -> {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = lazyListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 88.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Search bar & filters
+                        item(key = "search_and_filters") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .background(
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            shape = RoundedCornerShape(24.dp)
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                            shape = RoundedCornerShape(24.dp)
+                                        )
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = TnIcons.Search,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                        modifier = Modifier.weight(1f),
+                                        decorationBox = { innerTextField ->
+                                            Box(contentAlignment = Alignment.CenterStart) {
+                                                if (searchQuery.isEmpty()) {
+                                                    Text(
+                                                        text = "Search skills or /commands...",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                                    )
+                                                }
+                                                innerTextField()
+                                            }
+                                        }
+                                    )
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = { searchQuery = "" },
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Clear",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    items(filters.size) { index ->
+                                        val isSelected = selectedFilterIndex == index
+                                        FilterChip(
+                                            selected = isSelected,
+                                            onClick = {
+                                                bitHaptics.selection()
+                                                selectedFilterIndex = index
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = filters[index],
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(16.dp),
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                                labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                            ),
+                                            border = FilterChipDefaults.filterChipBorder(
+                                                enabled = true,
+                                                selected = isSelected,
+                                                borderColor = if (isSelected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Skills list
+                        if (filteredSkills.isEmpty()) {
+                            item(key = "empty_state") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 40.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Code,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.outlineVariant,
+                                            modifier = Modifier.size(48.dp)
+                                        )
+                                        Text(
+                                            text = if (searchQuery.isNotEmpty()) "No skills match \"$searchQuery\"" else "No skills in this category",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Explore the Discover tab or install via Command",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            items(
+                                items = filteredSkills,
+                                key = { it.id }
+                            ) { skill ->
+                                ReorderableItem(
+                                    state = reorderableState,
+                                    key = skill.id,
+                                    enabled = isReorderMode
+                                ) { isDragging ->
+                                    val slug = skillManager.getSkillSlug(skill)
+                                    if (!skill.isBuiltIn && !isReorderMode) {
+                                        PhysicsSwipeToDelete(
+                                            onDelete = {
+                                                skillManager.removeSkill(skill.id)
+                                                Toast.makeText(context, "Removed \"${skill.name}\"", Toast.LENGTH_SHORT).show()
+                                            }
+                                        ) {
+                                            SkillCard(
+                                                skill = skill,
+                                                slug = slug,
+                                                isDragging = isDragging,
+                                                isReorderMode = isReorderMode,
+                                                onToggle = { enabled -> skillManager.toggleSkill(skill.id, enabled) },
+                                                onClick = {
+                                                    bitHaptics.pop()
+                                                    selectedSkillForDetail = skill
+                                                }
+                                            )
+                                        }
+                                    } else {
+                                        SkillCard(
+                                            skill = skill,
+                                            slug = slug,
+                                            isDragging = isDragging,
+                                            isReorderMode = isReorderMode,
+                                            dragHandle = {
+                                                IconButton(onClick = {}, modifier = Modifier.draggableHandle()) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DragHandle,
+                                                        contentDescription = "Reorder",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                            },
+                                            onToggle = { enabled -> skillManager.toggleSkill(skill.id, enabled) },
+                                            onClick = {
+                                                bitHaptics.pop()
+                                                selectedSkillForDetail = skill
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "bottom_spacer") {
+                            Spacer(modifier = Modifier.height(24.dp))
+                        }
+                    }
+
+                    ExtendedFloatingActionButton(
+                        onClick = {
+                            bitHaptics.pop()
+                            showCreateSheet = true
+                        },
+                        icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                        text = { Text("New skill") },
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(16.dp)
+                    )
+                }
+            }
+
+            SkillsScreenTab.DISCOVER -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 88.dp)
+                ) {
+                    item(key = "discover_search_and_filters") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // Search bar
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                                    .background(
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        shape = RoundedCornerShape(24.dp)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                        shape = RoundedCornerShape(24.dp)
+                                    )
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = TnIcons.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                BasicTextField(
+                                    value = marketplaceQuery,
+                                    onValueChange = { marketplaceQuery = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier.weight(1f),
+                                    decorationBox = { innerTextField ->
+                                        Box(contentAlignment = Alignment.CenterStart) {
+                                            if (marketplaceQuery.isEmpty()) {
+                                                Text(
+                                                    text = "Search skills, plugins, npm tools...",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                                )
+                                            }
+                                            innerTextField()
+                                        }
+                                    }
+                                )
+                                if (marketplaceQuery.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { marketplaceQuery = "" },
+                                        modifier = Modifier.size(24.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Clear",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Category chips
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(SkillMarketplaceCatalog.categories) { cat ->
+                                    val isSelected = selectedMarketplaceCategory == cat
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = {
+                                            bitHaptics.selection()
+                                            selectedMarketplaceCategory = cat
+                                        },
+                                        label = {
+                                            Text(
+                                                text = cat,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = isSelected,
+                                            borderColor = if (isSelected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                        )
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${marketplaceSearchResults.size} skills available",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (marketplaceQuery.isNotEmpty() || selectedMarketplaceCategory != "All") {
+                                    TextButton(
+                                        onClick = {
+                                            marketplaceQuery = ""
+                                            selectedMarketplaceCategory = "All"
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("Reset Filters", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (isLoadingMarketplace) {
+                        item(key = "loading_indicator") {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    if (marketplaceSearchResults.isEmpty() && !isLoadingMarketplace) {
+                        item(key = "empty_discover") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 40.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Explore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.outlineVariant,
+                                        modifier = Modifier.size(48.dp)
+                                    )
+                                    Text(
+                                        text = "No skills found for \"$marketplaceQuery\"",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Try searching for frontend, security, git, or npm package names",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(
+                            items = marketplaceSearchResults.distinctBy { it.id },
+                            key = { "mkt_${it.id}" }
+                        ) { listing ->
+                            val isInstalled = skills.any {
+                                it.name.equals(listing.name, ignoreCase = true) || it.id.contains(listing.id)
+                            }
+                            SkillMarketplaceCard(
+                                listing = listing,
+                                isInstalled = isInstalled,
+                                onInstall = {
+                                    coroutineScope.launch {
+                                        val res = SkillMarketplaceCatalog.installListing(context, listing, skillManager)
+                                        when (res) {
+                                            is InstallCommandResult.SkillResult -> {
+                                                bitHaptics.success()
+                                                Toast.makeText(context, res.installMessage, Toast.LENGTH_SHORT).show()
+                                            }
+                                            is InstallCommandResult.Error -> {
+                                                bitHaptics.thud()
+                                                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                            }
+                                            else -> {}
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    bitHaptics.pop()
+                                    selectedMarketplaceListing = listing
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            SkillsScreenTab.ADD -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 88.dp)
+                ) {
+                    // Command Section
+                    item(key = "command_install_card") {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Terminal,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Column {
+                                        Text(
+                                            text = "Install by Command",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "npm, npx, git clone, or claude plugin",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "Paste an installer command, npm package, GitHub repository link, or Claude plugin install command:",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                OutlinedTextField(
+                                    value = commandInput,
+                                    onValueChange = { commandInput = it },
+                                    placeholder = { Text("npm i <pkg>, npx <pkg>, or git clone <url>", fontFamily = FontFamily.Monospace, fontSize = 13.sp) },
+                                    singleLine = false,
+                                    maxLines = 3,
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+
+                                // Suggestions row
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Quick Examples:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    val examples = listOf(
+                                        "npm i @modelcontextprotocol/server-filesystem",
+                                        "npx -y playwright",
+                                        "git clone anthropics/skills",
+                                        "claude plugin install superpowers"
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(examples) { ex ->
+                                            SuggestionChip(
+                                                onClick = {
+                                                    bitHaptics.selection()
+                                                    commandInput = ex
+                                                },
+                                                label = {
+                                                    Text(ex, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                                                },
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Button(
+                                    onClick = {
+                                        if (commandInput.isNotBlank() && !isExecutingCommand) {
+                                            isExecutingCommand = true
+                                            commandOutputMessage = null
+                                            coroutineScope.launch {
+                                                val res = InstallCommands.processCommand(context, commandInput.trim(), skillManager)
+                                                isExecutingCommand = false
+                                                when (res) {
+                                                    is InstallCommandResult.SkillResult -> {
+                                                        bitHaptics.success()
+                                                        commandOutputMessage = res.installMessage
+                                                        isCommandSuccess = true
+                                                        commandInput = ""
+                                                    }
+                                                    is InstallCommandResult.McpResult -> {
+                                                        bitHaptics.success()
+                                                        commandOutputMessage = "Registered MCP server '${res.name}' at ${res.url}"
+                                                        isCommandSuccess = true
+                                                        commandInput = ""
+                                                    }
+                                                    is InstallCommandResult.Error -> {
+                                                        bitHaptics.thud()
+                                                        commandOutputMessage = res.message
+                                                        isCommandSuccess = false
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                    enabled = commandInput.isNotBlank() && !isExecutingCommand,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    if (isExecutingCommand) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Installing...")
+                                    } else {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Run & Install")
+                                    }
+                                }
+
+                                if (commandOutputMessage != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (isCommandSuccess) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                                                else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isCommandSuccess) Icons.Rounded.CheckCircle else Icons.Rounded.Error,
+                                                contentDescription = null,
+                                                tint = if (isCommandSuccess) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Text(
+                                                text = commandOutputMessage.orEmpty(),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (isCommandSuccess) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Local File / Archive Section
+                    item(key = "local_archive_import_card") {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.secondaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.FolderZip,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Column {
+                                        Text(
+                                            text = "Import Local Archive / File",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = ".zip, .tar.gz, .tgz, .md, or .json",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "Select any exported skill bundle or archive from device storage. BIT extracts the bundle safely with path-traversal protection and registers sovereign agent skills.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                OutlinedButton(
+                                    onClick = {
+                                        bitHaptics.pop()
+                                        archiveImportLauncher.launch(
+                                            arrayOf("*/*", "application/zip", "application/gzip", "text/markdown", "application/json")
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Choose File From Device")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
+
 
     // Detail Sheet
     selectedSkillForDetail?.let { skill ->
@@ -615,6 +1230,32 @@ fun SkillsScreen(
                 selectedSkillForEdit = null
                 bitHaptics.success()
                 Toast.makeText(context, "Skill updated", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    // Marketplace Detail Sheet
+    selectedMarketplaceListing?.let { listing ->
+        SkillMarketplaceDetailSheet(
+            listing = listing,
+            isInstalled = skills.any { it.name.equals(listing.name, ignoreCase = true) || it.id.contains(listing.id) },
+            onDismiss = { selectedMarketplaceListing = null },
+            onInstall = {
+                coroutineScope.launch {
+                    val res = SkillMarketplaceCatalog.installListing(context, listing, skillManager)
+                    selectedMarketplaceListing = null
+                    when (res) {
+                        is InstallCommandResult.SkillResult -> {
+                            bitHaptics.success()
+                            Toast.makeText(context, res.installMessage, Toast.LENGTH_SHORT).show()
+                        }
+                        is InstallCommandResult.Error -> {
+                            bitHaptics.thud()
+                            Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                        }
+                        else -> {}
+                    }
+                }
             }
         )
     }
@@ -1316,4 +1957,323 @@ private fun ImportSkillUrlDialog(
             }
         }
     )
+}
+
+
+// ─────────────────────────────────────────────────────────────
+// MARKETPLACE CARD & DETAIL SHEET
+// ─────────────────────────────────────────────────────────────
+@Composable
+fun SkillMarketplaceCard(
+    listing: SkillMarketplaceListing,
+    isInstalled: Boolean,
+    onInstall: () -> Unit,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(Standards.RadiusLg),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = when (listing.icon) {
+                                "palette" -> Icons.Rounded.Palette
+                                "shield" -> Icons.Rounded.Security
+                                "search" -> Icons.Rounded.Search
+                                "terminal" -> Icons.Rounded.Terminal
+                                "sparkles" -> Icons.Rounded.AutoAwesome
+                                else -> Icons.Rounded.Code
+                            },
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = listing.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (listing.isFeatured) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    modifier = Modifier.padding(start = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "Featured",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "by ${listing.author} • v${listing.version}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (isInstalled) {
+                    FilledTonalButton(
+                        onClick = {},
+                        enabled = false,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Installed", style = MaterialTheme.typography.labelSmall)
+                    }
+                } else {
+                    Button(
+                        onClick = onInstall,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text("Install", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+
+            Text(
+                text = listing.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest
+                ) {
+                    Text(
+                        text = listing.category,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Star,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "${listing.stars}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (listing.downloads.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = listing.downloads,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SkillMarketplaceDetailSheet(
+    listing: SkillMarketplaceListing,
+    isInstalled: Boolean,
+    onDismiss: () -> Unit,
+    onInstall: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = when (listing.icon) {
+                            "palette" -> Icons.Rounded.Palette
+                            "shield" -> Icons.Rounded.Security
+                            "search" -> Icons.Rounded.Search
+                            "terminal" -> Icons.Rounded.Terminal
+                            "sparkles" -> Icons.Rounded.AutoAwesome
+                            else -> Icons.Rounded.Code
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = listing.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "by ${listing.author} • v${listing.version} • ${listing.category}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Text(
+                text = listing.description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            if (listing.instructions.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = "Instructions / Capability Preview",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = listing.instructions.take(400) + if (listing.instructions.length > 400) "..." else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (listing.repoUrl != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Link,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Source: github.com/${listing.repoUrl}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            if (isInstalled) {
+                FilledTonalButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Already Installed")
+                }
+            } else {
+                Button(
+                    onClick = onInstall,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Install as Sovereign Skill")
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
 }

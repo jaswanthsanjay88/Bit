@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bit.data.AppSettingsDataStore
+import com.bit.data.AppMode
 import com.bit.data.HuggingFaceTokenManager
 import com.bit.di.AppContainer
 import com.bit.global.DeviceTuner
@@ -72,6 +73,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val _webDavBackups = MutableStateFlow<List<com.bit.sync.WebDavBackupItem>>(emptyList())
     val webDavBackups: StateFlow<List<com.bit.sync.WebDavBackupItem>> = _webDavBackups
+
+    // ── Thinking / App Mode ──
+    val appMode: StateFlow<AppMode> = appSettingsDataStore.appMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppMode.BOTH)
+
+    fun setAppMode(mode: AppMode) {
+        viewModelScope.launch {
+            appSettingsDataStore.saveAppMode(mode)
+            com.bit.api.LlmProviderResolver.currentAppMode = mode
+        }
+    }
 
     fun refreshStorage() {
         viewModelScope.launch {

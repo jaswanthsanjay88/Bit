@@ -2,7 +2,13 @@ package com.bit.ui.components
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -13,8 +19,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +36,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +51,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -278,7 +290,9 @@ fun summarizeActivity(
     val searches = steps.filterIsInstance<TraceStep.Search>()
     val tools = steps.filterIsInstance<TraceStep.Tool>()
     val thoughts = steps.filterIsInstance<TraceStep.Thought>()
-    val secs = (elapsedMs / 1000L).coerceAtLeast(1L)
+    val totalStepDuration = steps.sumOf { it.durationMs }
+    val effectiveElapsedMs = if (elapsedMs > 0L) elapsedMs else totalStepDuration
+    val secs = (effectiveElapsedMs / 1000L).coerceAtLeast(1L)
 
     return when {
         searches.isNotEmpty() -> {
@@ -375,6 +389,7 @@ fun buildTraceStepsFromMessage(message: Messages): List<TraceStep> {
             ?.replace(Regex("""^-\s*\[.*?\]\s*"""), "")
             ?.replace("`", "")?.trim()
         val initialThoughtText = when {
+            rawThink.isNotBlank() -> rawThink
             cleanThink.isNotBlank() -> cleanThink
             !planDesc.isNullOrBlank() -> planDesc
             queries.isNotEmpty() -> "Searching: ${queries.joinToString(", ")}"
@@ -421,10 +436,15 @@ fun buildTraceStepsFromMessage(message: Messages): List<TraceStep> {
         }
     } else {
         // Non-search tools or thinking-only
-        if (cleanThink.isNotBlank()) {
+        val thoughtText = when {
+            rawThink.isNotBlank() -> rawThink
+            cleanThink.isNotBlank() -> cleanThink
+            else -> ""
+        }
+        if (thoughtText.isNotBlank()) {
             result.add(
                 TraceStep.Thought(
-                    text = cleanThink,
+                    text = thoughtText,
                     startMs = 0L,
                     endMs = 1500L
                 )
@@ -443,6 +463,43 @@ fun buildTraceStepsFromMessage(message: Messages): List<TraceStep> {
                     endMs = step.executionTimeMs
                 )
             )
+        }
+    }
+
+    val execSteps = message.executionSteps?.steps.orEmpty()
+    if (execSteps.isNotEmpty()) {
+        execSteps.forEach { step ->
+            when (step.kind) {
+                com.bit.agent.harness.event.StepKind.Thinking -> {
+                    val text = step.detail?.ifBlank { null } ?: rawThink.ifBlank { null }
+                    if (!text.isNullOrBlank() && result.none { it is TraceStep.Thought }) {
+                        result.add(
+                            TraceStep.Thought(
+                                text = text,
+                                startMs = step.startedAtMs,
+                                endMs = step.endedAtMs ?: (step.startedAtMs + 1000L)
+                            )
+                        )
+                    }
+                }
+                com.bit.agent.harness.event.StepKind.Tool -> {
+                    val name = step.toolName ?: step.label
+                    if (result.none { it is TraceStep.Tool && (it as TraceStep.Tool).name == name }) {
+                        result.add(
+                            TraceStep.Tool(
+                                name = name,
+                                pluginName = "",
+                                args = "",
+                                output = step.detail.orEmpty(),
+                                success = step.status != com.bit.agent.harness.event.StepStatus.Failed,
+                                startMs = step.startedAtMs,
+                                endMs = step.endedAtMs ?: (step.startedAtMs + 500L)
+                            )
+                        )
+                    }
+                }
+                else -> {}
+            }
         }
     }
 
@@ -652,53 +709,40 @@ fun StepTimeline(
             }
         }
 
-        // Compact inline pill: wrapContentWidth, chevron sits immediately next to label (e.g. "Thinking >")
-        Surface(
+        // Collapsed row: single tiny muted line (~12sp, no card, no background), like "Thought for 1s ›"
+        Row(
             modifier = Modifier
                 .wrapContentWidth()
-                .padding(horizontal = 16.dp, vertical = 3.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                .padding(horizontal = 16.dp, vertical = 2.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    haptics.selection()
+                    isExpanded = !isExpanded
+                }
+                .padding(horizontal = 2.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Row(
+            Text(
+                text = cleanTitle,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Normal,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Icon(
+                imageVector = TnIcons.ChevronRight,
+                contentDescription = if (isExpanded) "Collapse" else "Expand",
                 modifier = Modifier
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        haptics.selection()
-                        isExpanded = !isExpanded
-                    }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = summary.icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                )
-
-                Text(
-                    text = cleanTitle,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Icon(
-                    imageVector = TnIcons.ChevronRight,
-                    contentDescription = if (isExpanded) "Collapse" else "Expand",
-                    modifier = Modifier
-                        .size(13.dp)
-                        .rotate(chevronRotation),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                )
-            }
+                    .size(11.dp)
+                    .rotate(chevronRotation),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            )
         }
 
         // Expanded content: shows thoughts/steps with smooth fluid expansion
@@ -822,10 +866,10 @@ private fun StepRow(
             .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
             .drawBehind {
                 if (totalSteps > 1) {
-                    val iconCenterX = 26.dp.toPx()
-                    val iconCenterY = 24.dp.toPx()
-                    val railColor = outlineVariantColor.copy(alpha = 0.35f)
-                    val strokeWidth = 1.dp.toPx()
+                    val iconCenterX = 24.dp.toPx()
+                    val iconCenterY = 16.dp.toPx()
+                    val railColor = outlineVariantColor.copy(alpha = 0.22f)
+                    val strokeWidth = 0.75.dp.toPx()
 
                     // Vertical rail from top of row to icon center (all rows except first)
                     if (index > 0) {
@@ -855,49 +899,56 @@ private fun StepRow(
             label = "chevron_rotation"
         )
 
-        // Header Row (~48dp height, fully tappable)
+        // Compact Header Row (~32dp height, fully tappable)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
+                .defaultMinSize(minHeight = 32.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) {
                     onToggleExpand()
                 }
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left Column: 20dp icon
+            // Left Node: unified light 16dp icon
             Box(
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(16.dp),
                 contentAlignment = Alignment.Center
             ) {
                 when (step) {
                     is TraceStep.Thought -> Icon(
                         imageVector = TnIcons.Bulb,
                         contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                        modifier = Modifier.size(12.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
                     )
                     is TraceStep.Search -> Icon(
                         imageVector = TnIcons.World,
                         contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                        modifier = Modifier.size(12.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
                     )
-                    is TraceStep.Tool -> Icon(
-                        imageVector = TnIcons.Wrench,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = if (step.success) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                               else MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
-                    )
+                    is TraceStep.Tool -> {
+                        val toolIcon = when {
+                            step.name.contains("edit", ignoreCase = true) || step.name.contains("write", ignoreCase = true) -> TnIcons.Edit
+                            step.name.contains("read", ignoreCase = true) -> TnIcons.FileText
+                            else -> TnIcons.Wrench
+                        }
+                        Icon(
+                            imageVector = toolIcon,
+                            contentDescription = null,
+                            modifier = Modifier.size(12.dp),
+                            tint = if (step.success) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                   else MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
+                        )
+                    }
                 }
             }
 
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
 
             // Label in secondary text color: "Thought for 6s", "Searched the web for 2s", "Ran {tool} for 1s"
             StepLabel(
@@ -906,16 +957,16 @@ private fun StepRow(
                 modifier = Modifier.weight(1f)
             )
 
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
 
             // Right: rotating chevron
             Icon(
                 imageVector = TnIcons.ChevronRight,
                 contentDescription = if (isExpanded) "Collapse" else "Expand",
                 modifier = Modifier
-                    .size(16.dp)
+                    .size(11.dp)
                     .rotate(chevronRotation),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
             )
         }
 
@@ -924,7 +975,7 @@ private fun StepRow(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 48.dp, end = 16.dp, bottom = 12.dp)
+                    .padding(start = 42.dp, end = 16.dp, bottom = 8.dp)
             ) {
                 when (step) {
                     is TraceStep.Thought -> ExpandedThoughtContent(step = step)
@@ -963,20 +1014,26 @@ private fun StepLabel(
             is TraceStep.Tool -> "Running ${step.name}…"
         }
     } else {
-        val secs = (step.durationMs / 1000L).coerceAtLeast(1L)
         when (step) {
-            is TraceStep.Thought -> "Thought for ${secs}s"
-            is TraceStep.Search -> "Searched the web for ${secs}s"
-            is TraceStep.Tool -> "Ran ${step.name} for ${secs}s"
+            is TraceStep.Thought -> {
+                val secs = (step.durationMs / 1000L).coerceAtLeast(1L)
+                "Thought for ${secs}s"
+            }
+            is TraceStep.Search -> {
+                val count = step.sources.size
+                if (count > 0) "Searched the web · $count source${if (count != 1) "s" else ""}"
+                else "Searched the web"
+            }
+            is TraceStep.Tool -> formatToolSummary(step)
         }
     }
 
     Text(
         text = labelText,
-        fontSize = 13.5.sp,
-        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Normal,
         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-            alpha = if (isRunning) shimmerAlpha else 0.8f
+            alpha = if (isRunning) shimmerAlpha else 0.75f
         ),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -986,17 +1043,71 @@ private fun StepLabel(
 
 // ── Expanded Content Renderers ──
 
+private fun copyThoughtToClipboard(context: android.content.Context, text: String) {
+    try {
+        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val clip = android.content.ClipData.newPlainText("Thinking", text)
+        clipboard.setPrimaryClip(clip)
+        android.widget.Toast.makeText(context, "Copied thinking", android.widget.Toast.LENGTH_SHORT).show()
+    } catch (_: Exception) {}
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ExpandedThoughtContent(step: TraceStep.Thought) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+    val context = LocalContext.current
+    val haptics = com.bit.ui.theme.LocalBitHaptics.current
+    val outlineVariant = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                drawLine(
+                    color = outlineVariant,
+                    start = Offset(0f, 0f),
+                    end = Offset(0f, size.height),
+                    strokeWidth = 1.5.dp.toPx()
+                )
+            }
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+                onLongClick = {
+                    haptics.selection()
+                    copyThoughtToClipboard(context, step.text)
+                }
+            )
+            .padding(start = 10.dp, top = 2.dp, bottom = 2.dp, end = 4.dp)
     ) {
-        MarkdownText(
-            text = step.text,
-            modifier = Modifier.padding(10.dp)
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+        ) {
+            SelectionContainer(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = step.text.trim(),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    fontFamily = FontFamily.Default
+                )
+            }
+            Icon(
+                imageVector = TnIcons.Copy,
+                contentDescription = "Copy thinking",
+                modifier = Modifier
+                    .size(13.dp)
+                    .padding(top = 2.dp)
+                    .clickable {
+                        haptics.selection()
+                        copyThoughtToClipboard(context, step.text)
+                    },
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+            )
+        }
     }
 }
 
@@ -1014,54 +1125,161 @@ private fun ExpandedSearchContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
                     imageVector = TnIcons.Search,
                     contentDescription = null,
-                    modifier = Modifier.size(13.dp),
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                    modifier = Modifier.size(11.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                 )
-                Spacer(Modifier.width(8.dp))
                 Text(
                     text = "\"$q\"",
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        // Source rows (up to 4)
+        // Horizontal scroll of source cards with staggered fade-in
         if (step.sources.isNotEmpty()) {
-            val initialDisplayLimit = 4
-            val visibleSources = step.sources.take(initialDisplayLimit)
-            val overflowCount = step.sources.size - initialDisplayLimit
-
-            Spacer(Modifier.height(2.dp))
-            Column(
+            LazyRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 2.dp)
             ) {
-                visibleSources.forEach { source ->
-                    ResearchSourceRow(source = source)
+                items(
+                    count = step.sources.size,
+                    key = { idx -> step.sources[idx].url.ifBlank { "src_$idx" } }
+                ) { idx ->
+                    val source = step.sources[idx]
+                    var visible by remember { mutableStateOf(false) }
+                    LaunchedEffect(source.url) {
+                        kotlinx.coroutines.delay(idx * 40L)
+                        visible = true
+                    }
+                    AnimatedVisibility(
+                        visible = visible,
+                        enter = fadeIn(animationSpec = tween(220)) +
+                                slideInHorizontally(animationSpec = tween(220)) { it / 3 }
+                    ) {
+                        SearchSourceCard(source = source)
+                    }
                 }
+            }
+        }
+    }
+}
 
-                if (overflowCount > 0) {
-                    Text(
-                        text = "+$overflowCount more sources",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable { onOpenSourcesSheet(step.sources) }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                    )
+private fun formatToolSummary(step: TraceStep.Tool): String {
+    val secs = (step.durationMs / 1000L).coerceAtLeast(1L)
+    return when {
+        step.name.contains("search", ignoreCase = true) -> {
+            val sources = extractSourcesFromJson(step.output.orEmpty())
+            if (sources.isNotEmpty()) "Searched the web · ${sources.size} sources"
+            else "Searched the web · ${secs}s"
+        }
+        step.name.equals("read_file", ignoreCase = true) -> {
+            val path = extractArgValue(step.args, "path", "file_path", "Path")
+            val name = path.substringAfterLast('/').substringAfterLast('\\')
+            if (name.isNotBlank()) "Read $name" else "Read file"
+        }
+        step.name.equals("write_file", ignoreCase = true) -> {
+            val path = extractArgValue(step.args, "path", "file_path", "Path")
+            val name = path.substringAfterLast('/').substringAfterLast('\\')
+            if (name.isNotBlank()) "Wrote $name" else "Wrote file"
+        }
+        step.name.equals("edit_file", ignoreCase = true) -> {
+            val path = extractArgValue(step.args, "path", "file_path", "Path")
+            val name = path.substringAfterLast('/').substringAfterLast('\\')
+            if (name.isNotBlank()) "Edited $name" else "Edited file"
+        }
+        step.name.equals("run_command", ignoreCase = true) || step.name.equals("bash", ignoreCase = true) -> {
+            val cmd = extractArgValue(step.args, "command", "cmd", "CommandLine")
+            if (cmd.isNotBlank()) "Ran ${cmd.take(28)}" else "Ran command"
+        }
+        else -> {
+            val label = com.bit.agent.harness.event.labelForTool(step.name)
+            "Ran $label · ${secs}s"
+        }
+    }
+}
+
+private fun extractArgValue(jsonStr: String, vararg keys: String): String {
+    if (jsonStr.isBlank()) return ""
+    return try {
+        val obj = JSONObject(jsonStr)
+        keys.firstNotNullOfOrNull { k -> obj.optString(k, "").takeIf { it.isNotBlank() } } ?: ""
+    } catch (_: Exception) {
+        keys.firstNotNullOfOrNull { k ->
+            val regex = Regex("\"$k\"\\s*:\\s*\"([^\"]+)\"")
+            regex.find(jsonStr)?.groupValues?.get(1)
+        } ?: ""
+    }
+}
+
+@Composable
+private fun SearchSourceCard(
+    source: ResearchSourceItem,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    Surface(
+        onClick = {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(source.url)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
+                context.startActivity(intent)
+            } catch (_: Exception) {}
+        },
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+        modifier = modifier
+            .width(180.dp)
+            .padding(vertical = 2.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                SourceAvatar(source = source)
+                Text(
+                    text = source.domain,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            Text(
+                text = source.title.ifBlank { source.domain },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (source.snippet.isNotBlank()) {
+                Text(
+                    text = source.snippet,
+                    fontSize = 10.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 13.sp
+                )
             }
         }
     }
@@ -1070,7 +1288,8 @@ private fun ExpandedSearchContent(
 @Composable
 private fun ExpandedToolRunContent(step: TraceStep.Tool) {
     val isSearchTool = step.name.equals("web_search", ignoreCase = true) ||
-            step.name.equals("search_web", ignoreCase = true)
+            step.name.equals("search_web", ignoreCase = true) ||
+            step.name.equals("web_fetch", ignoreCase = true)
     val parsedSources = remember(step.output) {
         if (isSearchTool && !step.output.isNullOrBlank()) {
             extractSourcesFromJson(step.output)
@@ -1093,69 +1312,151 @@ private fun ExpandedToolRunContent(step: TraceStep.Tool) {
         return
     }
 
+    var showDetails by remember { mutableStateOf(false) }
+    val haptics = com.bit.ui.theme.LocalBitHaptics.current
+
     Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        if (step.args.isNotBlank()) {
-            Column {
-                Text(
-                    text = "PARAMETERS",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    letterSpacing = 0.5.sp
+        // Clean summary row
+        val summaryLabel = remember(step.name, step.args, step.output) {
+            formatToolSummary(step)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = if (step.success) TnIcons.Wrench else TnIcons.AlertCircle,
+                    contentDescription = null,
+                    modifier = Modifier.size(12.dp),
+                    tint = if (step.success) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                           else MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
                 )
-                Spacer(Modifier.height(2.dp))
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color(0xFF0F172A),
-                    border = BorderStroke(0.5.dp, Color(0xFF334155))
+                Text(
+                    text = summaryLabel,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // "Details ›" toggle for raw JSON (collapsed by default)
+            val hasJsonDetails = step.args.isNotBlank() || !step.output.isNullOrBlank()
+            if (hasJsonDetails) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable {
+                            haptics.selection()
+                            showDetails = !showDetails
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    SelectionContainer {
-                        Text(
-                            text = step.args.trim(),
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = Color(0xFFE2E8F0),
-                            modifier = Modifier.padding(8.dp)
-                        )
-                    }
+                    Text(
+                        text = if (showDetails) "Hide" else "Details",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
+                        fontWeight = FontWeight.Medium
+                    )
+                    Icon(
+                        imageVector = if (showDetails) TnIcons.ChevronUp else TnIcons.ChevronRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(10.dp),
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                    )
                 }
             }
         }
 
-        val outputText = step.output?.trim()
-        if (!outputText.isNullOrBlank()) {
-            Column {
-                Text(
-                    text = "OUTPUT",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    letterSpacing = 0.5.sp
-                )
-                Spacer(Modifier.height(2.dp))
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color(0xFF0F172A),
-                    border = BorderStroke(
-                        0.5.dp,
-                        if (!step.success) MaterialTheme.colorScheme.error.copy(alpha = 0.4f) else Color(0xFF334155)
-                    )
-                ) {
-                    SelectionContainer {
+        // Raw JSON only visible under Details toggle (collapsed by default)
+        AnimatedVisibility(
+            visible = showDetails,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (step.args.isNotBlank()) {
+                    Column {
                         Text(
-                            text = outputText,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = if (!step.success) Color(0xFFFCA5A5) else Color(0xFFE2E8F0),
-                            modifier = Modifier.padding(8.dp),
-                            maxLines = 15,
-                            overflow = TextOverflow.Ellipsis
+                            text = "PARAMETERS",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            letterSpacing = 0.5.sp
                         )
+                        Spacer(Modifier.height(2.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
+                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                        ) {
+                            SelectionContainer {
+                                Text(
+                                    text = step.args.trim(),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val outputText = step.output?.trim()
+                if (!outputText.isNullOrBlank()) {
+                    Column {
+                        Text(
+                            text = "OUTPUT",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            letterSpacing = 0.5.sp
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
+                            border = BorderStroke(
+                                0.5.dp,
+                                if (!step.success) MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                            )
+                        ) {
+                            SelectionContainer {
+                                Text(
+                                    text = outputText,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (!step.success) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(8.dp),
+                                    maxLines = 15,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }
