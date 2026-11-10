@@ -328,6 +328,8 @@ fun BodyContent(
     val isAgentBrowsing by com.bit.browser.BitBrowserEngine.isAgentBrowsing.collectAsStateWithLifecycle()
     val activeBrowserUrl by com.bit.browser.BitBrowserEngine.activeUrl.collectAsStateWithLifecycle()
     val activeBrowserTitle by com.bit.browser.BitBrowserEngine.activeTitle.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     val context = androidx.compose.ui.platform.LocalContext.current
     val imageBlurEnabled by remember { com.bit.data.AppSettingsDataStore(context).imageBlurEnabled }
@@ -558,9 +560,28 @@ fun BodyContent(
                         if (!isImageGen && liveCodeDraft != null) {
                             item(key = "live-code-draft-${liveCodeDraft?.id}") {
                                 val openBrowser = com.bit.ui.components.LocalOpenBrowser.current
+                                val openEditor = com.bit.ui.screen.workspace.LocalOpenEditor.current
                                 com.bit.ui.components.LiveCodeCard(
                                     draft = liveCodeDraft!!,
                                     onPreviewInBrowser = { path -> openBrowser(path) },
+                                    onOpenInEditor = { path -> openEditor(path) },
+                                    onRevert = {
+                                        val wsName = liveCodeDraft?.workspaceName
+                                        if (wsName.isNullOrBlank()) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Cannot revert: No workspace associated with this chat")
+                                            }
+                                        } else {
+                                            val success = chatViewModel.undoLastAgentTurn(rootName = wsName)
+                                            scope.launch {
+                                                if (success) {
+                                                    snackbarHostState.showSnackbar("Turn changes reverted successfully")
+                                                } else {
+                                                    snackbarHostState.showSnackbar("Failed to revert changes")
+                                                }
+                                            }
+                                        }
+                                    },
                                     modifier = Modifier.padding(horizontal = Standards.SpacingMd)
                                 )
                             }
@@ -853,6 +874,13 @@ fun BodyContent(
                 }
             )
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp)
+        )
     }
 }
 

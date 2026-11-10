@@ -194,6 +194,16 @@ open class AgentToolRegistry {
 
     fun names(): List<String> = tools().map { it.definition.function.name }
 
+    fun toolsForKind(kind: String?): List<AgentTool> {
+        val safeKind = kind?.trim()?.uppercase() ?: "CHAT"
+        if (safeKind != "AGENT") {
+            return tools().filter { tool ->
+                tool.definition.function.name in com.bit.agent.approval.ShellSafetyPolicy.CHAT_ALLOWED_TOOLS
+            }
+        }
+        return tools()
+    }
+
     fun toolsForModeAndTier(
         mode: com.bit.agent.harness.coding.AgentExecutionMode,
         tier: com.bit.agent.harness.coding.ToolTier

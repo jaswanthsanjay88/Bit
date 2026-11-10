@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.bit.global.AppPaths
+import com.bit.agent.harness.coding.FuzzyEdit
 import com.bit.models.plugins.PluginInfo
 import com.bit.plugins.api.SuperPlugin
 import com.dark.gguf_lib.toolcalling.ToolCall
@@ -192,10 +193,14 @@ class MemoryPlugin(private val context: Context) : SuperPlugin {
                                 val currentText = existingNote?.content
                                     ?: if (file.extension.lowercase() == "md") String(file.readBytes(), Charsets.UTF_8)
                                     else return@withContext Result.success("Error: Cannot edit non-text file '${file.name}'.")
-                                if (currentText.contains(oldString)) {
-                                    currentText.replace(oldString, newString)
-                                } else {
-                                    return@withContext Result.success("Error: old_string not found in file.")
+                                when (val r = FuzzyEdit.replace(currentText, oldString, newString, replaceAll = false)) {
+                                    is FuzzyEdit.Result.Ok -> r.newText
+                                    is FuzzyEdit.Result.Ambiguous -> {
+                                        return@withContext Result.success("Error: old_string appears ${r.count} times in '${file.name}'. Make it more specific.")
+                                    }
+                                    is FuzzyEdit.Result.NotFound -> {
+                                        return@withContext Result.success("Error: old_string not found in file '${file.name}'.\n${r.detail}")
+                                    }
                                 }
                             }
                             content.isNotEmpty() -> content

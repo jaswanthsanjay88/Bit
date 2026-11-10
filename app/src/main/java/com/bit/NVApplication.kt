@@ -81,6 +81,13 @@ class NVApplication : Application() {
         TTSManager.init(applicationContext, autoLoad = false)
         Log.d(TAG, "TTSManager initialized")
 
+        // Reset TURBO mode to DEFAULT on application restart per safety invariants
+        appScope.launch(Dispatchers.IO) {
+            runCatching {
+                AppSettingsDataStore(applicationContext).resetTurboModeOnStartup()
+            }
+        }
+
         // Non-destructive migration of legacy BIT_files into canonical workspace root
         appScope.launch(Dispatchers.IO) {
             try {

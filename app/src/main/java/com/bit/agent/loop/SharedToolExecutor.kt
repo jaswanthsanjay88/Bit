@@ -1,5 +1,10 @@
 package com.bit.agent.loop
 
+import com.bit.agent.approval.ApprovalMode
+import com.bit.agent.approval.RememberedGrants
+import com.bit.agent.approval.ShellSafetyPolicy
+import java.io.File
+
 data class ToolExecutionOutcome(
     val success: Boolean,
     val result: String,
@@ -12,27 +17,82 @@ data class ToolExecutionOutcome(
  * both the remote API path (AgentLoop) and the local GGUF path (ChatViewModel).
  *
  * Invariants:
- * 1. Commands with shell metacharacters (; & | > < $( backtick newline) or dangerous
- *    options (-exec, -delete, sed -i) are NEVER auto-allowed.
- * 2. Only single simple commands (ls, cat, pwd, grep, head, tail, wc, git status/diff/log)
- *    or explicitly user-whitelisted project prefixes without metacharacters auto-run.
- * 3. All other shell commands and sensitive tools require approval via approvalGate.
- * 4. Denied commands return factual "User denied this command" without executing underlying tools.
+ * 1. Enforced in ONE place before every tool dispatch.
+ * 2. Hard denylist is strictly checked in all modes except TURBO.
+ * 3. Remembered grants live in memory per session and clear when the chat ends.
+ * 4. Per-workspace tool approvals still override.
  */
 class SharedToolExecutor(
     val approvalGate: (suspend (toolName: String, args: String) -> Boolean)? = null,
+    val approvalMode: () -> ApprovalMode = { ApprovalMode.DEFAULT },
+    val chatKind: () -> String = { "AGENT" },
+    val sessionId: () -> String = { "default" },
+    val workspaceRoot: () -> File? = { null },
+    val perWorkspaceApprovals: () -> Set<String> = { emptySet() },
     private val alwaysAllowedPrefixes: () -> Set<String> = { emptySet() },
     private val isToolSensitive: (toolName: String, args: String) -> Boolean = { _, _ -> false }
 ) {
     fun needsApproval(toolName: String, argumentsJson: String): Boolean {
-        return when {
-            toolName == "workspace_shell" -> {
-                val cmd = AgentLoop.extractCommandString(argumentsJson)
-                !AgentLoop.isShellCommandAutoAllowed(cmd, alwaysAllowedPrefixes())
+        val mode = approvalMode()
+        val sid = sessionId()
+        val kind = chatKind().trim().uppercase()
+
+        // In CHAT mode, delete_memory requires explicit user confirmation
+        if (kind != "AGENT") {
+            if (toolName == "delete_memory") return true
+            if (toolName !in ShellSafetyPolicy.CHAT_ALLOWED_TOOLS) return false
+        }
+
+        // 1. TURBO mode requires no approvals
+        if (mode == ApprovalMode.TURBO) {
+            return false
+        }
+
+        val cmd = if (toolName == "workspace_shell") {
+            AgentLoop.extractCommandString(argumentsJson)
+        } else argumentsJson
+
+        val grantKey = ShellSafetyPolicy.computeGrantKey(toolName, cmd)
+
+        // 2. Check in-memory remembered grants for this chat session
+        if (RememberedGrants.isGranted(sid, grantKey)) {
+            return false
+        }
+
+        // 3. Per-workspace tool approvals override
+        val wsApprovals = perWorkspaceApprovals()
+        if (wsApprovals.contains(grantKey) || wsApprovals.contains(toolName)) {
+            return false
+        }
+
+        // 4. Check workspace always-allowed command prefixes
+        if (toolName == "workspace_shell") {
+            for (prefix in alwaysAllowedPrefixes()) {
+                if (prefix.isNotBlank() && cmd.startsWith(prefix)) {
+                    return false
+                }
             }
-            toolName in setOf("browser_navigate", "browser_click", "browser_type", "browser_eval") -> true
-            isToolSensitive(toolName, argumentsJson) -> true
-            else -> false
+        }
+
+        // 5. Evaluate according to active ApprovalMode
+        return when (mode) {
+            ApprovalMode.REQUEST_REVIEW -> {
+                // Review every action (including reads)
+                true
+            }
+            ApprovalMode.AUTO -> {
+                // Runs automatically unless denylisted; package installs and deletes still ask
+                ShellSafetyPolicy.isPackageInstallOrDelete(toolName, cmd)
+            }
+            ApprovalMode.DEFAULT -> {
+                when {
+                    ShellSafetyPolicy.isReadOnlyTool(toolName, cmd, workspaceRoot()) -> false
+                    toolName == "workspace_shell" -> !AgentLoop.isShellCommandAutoAllowed(cmd, alwaysAllowedPrefixes())
+                    toolName in setOf("browser_navigate", "browser_click", "browser_type", "browser_eval") -> true
+                    else -> isToolSensitive(toolName, argumentsJson)
+                }
+            }
+            ApprovalMode.TURBO -> false
         }
     }
 
@@ -41,12 +101,42 @@ class SharedToolExecutor(
         argumentsJson: String,
         runUnderlying: suspend () -> Pair<Boolean, String>
     ): ToolExecutionOutcome {
+        val mode = approvalMode()
+        val kind = chatKind().trim().uppercase()
+
+        // 1. CHAT mode dispatch barrier (covers MCP, plugins, skills, subagents, and workspace tools)
+        if (kind != "AGENT") {
+            if (toolName !in ShellSafetyPolicy.CHAT_ALLOWED_TOOLS) {
+                return ToolExecutionOutcome(
+                    success = false,
+                    result = "Tool '$toolName' is disabled in standard Chat mode. Switch this chat to Agent mode to use workspace, terminal, skill, subagent, and plugin tools.",
+                    isDenied = true,
+                    durationMs = 0L
+                )
+            }
+        }
+
+        // 2. Hard denylist check: enforced in all modes except TURBO, BEFORE approval prompt
+        if (mode != ApprovalMode.TURBO && toolName == "workspace_shell") {
+            val cmd = AgentLoop.extractCommandString(argumentsJson)
+            val blockedReason = ShellSafetyPolicy.checkHardDenylist(cmd, workspaceRoot())
+            if (blockedReason != null) {
+                return ToolExecutionOutcome(
+                    success = false,
+                    result = blockedReason,
+                    isDenied = true,
+                    durationMs = 0L
+                )
+            }
+        }
+
+        // 3. Approval gate prompt if required
         if (needsApproval(toolName, argumentsJson)) {
             val approved = approvalGate?.invoke(toolName, argumentsJson) ?: false
             if (!approved) {
                 return ToolExecutionOutcome(
                     success = false,
-                    result = "User denied this command",
+                    result = if (toolName == "workspace_shell") "User denied this command" else "User denied permission to run $toolName",
                     isDenied = true,
                     durationMs = 0L
                 )

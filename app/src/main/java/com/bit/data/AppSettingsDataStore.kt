@@ -81,6 +81,44 @@ class AppSettingsDataStore(private val context: Context) {
         private val WEBDAV_AUTO_BACKUP = booleanPreferencesKey("webdav_auto_backup")
         private val WEBDAV_AUTO_BACKUP_HOURS = androidx.datastore.preferences.core.intPreferencesKey("webdav_auto_backup_hours")
         private val AGENT_MODE_ENABLED = booleanPreferencesKey("agent_mode_enabled")
+        val EDITOR_FONT_SIZE = androidx.datastore.preferences.core.floatPreferencesKey("editor_font_size")
+        val EDITOR_WORD_WRAP = booleanPreferencesKey("editor_word_wrap")
+        val APPROVAL_MODE = stringPreferencesKey("approval_mode")
+        val CHAT_KIND_MIGRATION_COMPLETED = booleanPreferencesKey("chat_kind_migration_completed")
+        val CHAT_KIND_MIGRATION_FAILED = booleanPreferencesKey("chat_kind_migration_failed")
+    }
+
+    val editorFontSize: Flow<Float> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[EDITOR_FONT_SIZE] ?: 14f
+    }
+
+    suspend fun updateEditorFontSize(sizeSp: Float) {
+        context.appSettingsDataStore.edit { it[EDITOR_FONT_SIZE] = sizeSp.coerceIn(12f, 20f) }
+    }
+
+    val approvalMode: Flow<com.bit.agent.approval.ApprovalMode> = context.appSettingsDataStore.data.map { prefs ->
+        val saved = prefs[APPROVAL_MODE]
+        com.bit.agent.approval.ApprovalMode.fromString(saved)
+    }
+
+    suspend fun updateApprovalMode(mode: com.bit.agent.approval.ApprovalMode) {
+        context.appSettingsDataStore.edit { it[APPROVAL_MODE] = mode.name }
+    }
+
+    suspend fun resetTurboModeOnStartup() {
+        context.appSettingsDataStore.edit { prefs ->
+            if (prefs[APPROVAL_MODE] == com.bit.agent.approval.ApprovalMode.TURBO.name) {
+                prefs[APPROVAL_MODE] = com.bit.agent.approval.ApprovalMode.DEFAULT.name
+            }
+        }
+    }
+
+    val editorWordWrap: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[EDITOR_WORD_WRAP] ?: true // Wrap on by default for mobile
+    }
+
+    suspend fun updateEditorWordWrap(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[EDITOR_WORD_WRAP] = enabled }
     }
 
     val agentModeEnabled: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
@@ -506,6 +544,26 @@ class AppSettingsDataStore(private val context: Context) {
             } else {
                 preferences.remove(LAST_ACTIVE_PROVIDER_TYPE)
             }
+        }
+    }
+
+    val chatKindMigrationCompleted: Flow<Boolean> = context.appSettingsDataStore.data.map { preferences ->
+        preferences[CHAT_KIND_MIGRATION_COMPLETED] ?: false
+    }
+
+    suspend fun setChatKindMigrationCompleted(completed: Boolean) {
+        context.appSettingsDataStore.edit { preferences ->
+            preferences[CHAT_KIND_MIGRATION_COMPLETED] = completed
+        }
+    }
+
+    val chatKindMigrationFailed: Flow<Boolean> = context.appSettingsDataStore.data.map { preferences ->
+        preferences[CHAT_KIND_MIGRATION_FAILED] ?: false
+    }
+
+    suspend fun setChatKindMigrationFailed(failed: Boolean) {
+        context.appSettingsDataStore.edit { preferences ->
+            preferences[CHAT_KIND_MIGRATION_FAILED] = failed
         }
     }
 

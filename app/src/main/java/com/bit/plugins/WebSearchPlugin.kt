@@ -463,13 +463,7 @@ class WebSearchPlugin(private val context: Context) : SuperPlugin {
             if (url.isBlank() || url.startsWith("javascript:")) continue
             eventSink.emit(ResearchEvent.Fetching(phaseId, url))
             try {
-                val html = HttpClient.fetchModels(
-                    url,
-                    mapOf(
-                        "User-Agent" to WEB_FETCH_USER_AGENT,
-                        "Accept" to "text/html,application/xhtml+xml,*/*"
-                    )
-                )
+                val html = fetchHtmlSafely(url)
                 if (!html.isNullOrBlank()) {
                     val readable = htmlToReadableText(html).take(4000)
                     if (readable.isNotBlank()) {
@@ -491,6 +485,25 @@ class WebSearchPlugin(private val context: Context) : SuperPlugin {
         list
     }
 
+    private fun fetchHtmlSafely(url: String): String? {
+        val err = com.bit.network.WebSecurityPolicy.checkUrlSafety(url)
+        if (err != null) return null
+        return try {
+            val safeClient = com.bit.network.WebSecurityPolicy.createSafeHttpClient()
+            val req = okhttp3.Request.Builder()
+                .url(url)
+                .header("User-Agent", WEB_FETCH_USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,*/*")
+                .get()
+                .build()
+            safeClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private suspend fun executeFetch(
         toolCall: ToolCall,
         eventSink: ResearchEventSink = ResearchEventSink.NoOp
@@ -500,7 +513,8 @@ class WebSearchPlugin(private val context: Context) : SuperPlugin {
         val startTime = System.currentTimeMillis()
         val readingPhaseId = "phase_read_${System.currentTimeMillis()}"
         val domain = extractDomain(url)
-        val isValidHttpUrl = url.isNotBlank() && (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true))
+        val safetyErr = com.bit.network.WebSecurityPolicy.checkUrlSafety(url)
+        val isValidHttpUrl = safetyErr == null
 
         if (isValidHttpUrl) {
             eventSink.emit(ResearchEvent.PhaseStarted(readingPhaseId, "Reading source: $domain"))
@@ -521,22 +535,16 @@ class WebSearchPlugin(private val context: Context) : SuperPlugin {
                 return@withContext Result.success(
                     WebFetchResponse(
                         url = url,
-                        text = "Invalid or empty URL provided for web_fetch: '$url'",
+                        text = safetyErr ?: "Invalid or empty URL provided for web_fetch: '$url'",
                         truncated = false,
                         totalChars = 0,
-                        error = null
+                        error = safetyErr
                     )
                 )
             }
 
             Log.d(TAG, "Fetch URL: '$url' (maxChars $maxChars)")
-            val html = HttpClient.fetchModels(
-                url,
-                mapOf(
-                    "User-Agent" to WEB_FETCH_USER_AGENT,
-                    "Accept" to "text/html,application/xhtml+xml,*/*"
-                )
-            )
+            val html = fetchHtmlSafely(url)
             if (html == null) {
                 return@withContext Result.success(
                     WebFetchResponse(
@@ -728,10 +736,7 @@ class WebSearchPlugin(private val context: Context) : SuperPlugin {
                 scrapeErrorState.value = null
                 try {
                     val result = withContext(Dispatchers.IO) {
-                        val html = HttpClient.fetchModels(url, mapOf(
-                            "User-Agent" to WEB_FETCH_USER_AGENT,
-                            "Accept" to "text/html,application/xhtml+xml,*/*"
-                        ))
+                        val html = fetchHtmlSafely(url)
                         if (html != null) {
                             htmlToReadableText(html)
                         } else {

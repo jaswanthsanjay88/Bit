@@ -13,6 +13,7 @@ import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.bit.data.AppSettingsDataStore
+import com.bit.data.VaultManager
 import com.bit.di.AppContainer
 import com.bit.engine.GenerationEvent
 import com.bit.api.util.StreamingThinkTagParser
@@ -294,27 +295,41 @@ class ChatViewModel @Inject constructor(
 
     fun toggleAgentMode() {
         val next = !isAgentMode.value
-        viewModelScope.launch {
-            appSettings.updateAgentModeEnabled(next)
-        }
+        setAgentMode(next)
     }
 
     fun setAgentMode(enabled: Boolean) {
+        // Toggling mode must stop any running tool execution for that chat
+        stop(isSwitchingChat = false)
         viewModelScope.launch {
             appSettings.updateAgentModeEnabled(enabled)
+            val activeId = _currentChatId.value
+            if (!activeId.isNullOrBlank()) {
+                val newKind = if (enabled) "AGENT" else "CHAT"
+                VaultManager.chatRepo?.updateChatKind(activeId, newKind)
+            }
         }
+    }
+
+    fun switchActiveChatToAgent() {
+        setAgentMode(true)
     }
 
     fun approvePendingAgentStep(rememberForSession: Boolean = false) {
         val current = _pendingApproval.value
         if (current != null) {
             emitStepEvent(StepEvent.Resumed(current.activeStep.id, toolLabel(current.toolName)))
-            if (rememberForSession && current.toolName == "workspace_shell") {
+            if (rememberForSession) {
                 val cmd = com.bit.agent.loop.AgentLoop.extractCommandString(current.toolArguments)
-                val prefix = cmd.split(" ").firstOrNull()?.trim() ?: cmd
-                if (prefix.isNotBlank()) {
-                    val root = com.bit.workspace.WorkspacePaths.root(appContext)
-                    com.bit.agent.loop.ProjectCommandApprovalStore.addAllowedPrefix(root, prefix)
+                val grantKey = com.bit.agent.approval.ShellSafetyPolicy.computeGrantKey(current.toolName, cmd)
+                val sid = _currentChatId.value ?: "default"
+                com.bit.agent.approval.RememberedGrants.remember(sid, grantKey)
+                if (current.toolName == "workspace_shell") {
+                    val prefix = cmd.split(" ").firstOrNull()?.trim() ?: cmd
+                    if (prefix.isNotBlank()) {
+                        val root = com.bit.workspace.WorkspacePaths.root(appContext)
+                        com.bit.agent.loop.ProjectCommandApprovalStore.addAllowedPrefix(root, prefix)
+                    }
                 }
             }
             pendingApprovalDeferred?.complete(true)
@@ -367,8 +382,12 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    fun undoLastAgentTurn(): Boolean {
-        val root = com.bit.workspace.WorkspacePaths.root(appContext)
+    fun undoLastAgentTurn(rootName: String? = null, customRoot: java.io.File? = null): Boolean {
+        val root = customRoot ?: com.bit.workspace.WorkspacePaths.rollbackRootOrNull(appContext, rootName)
+        if (root == null) {
+            android.util.Log.w("ChatViewModel", "undoLastAgentTurn aborted: chat has no known workspace root (rootName=$rootName). Never guessing a root.")
+            return false
+        }
         val success = com.bit.agent.harness.coding.ShadowGitManager.rollback(root)
         if (success) {
             val lastMsg = _messages.lastOrNull()
@@ -380,6 +399,7 @@ class ChatViewModel @Inject constructor(
             }
             _turnUi.value = null
             _toolChainSteps.value = emptyList()
+            _liveCodeDraft.value = null
         }
         return success
     }
@@ -1075,6 +1095,7 @@ class ChatViewModel @Inject constructor(
             com.bit.agent.harness.engine.SubagentSessionBus.clear()
         }
 
+        _currentChatId.value?.let { com.bit.agent.approval.RememberedGrants.clear(it) }
         _currentChatId.value = null
         _allMessages.clear()
         _selectedBranches.clear()
@@ -1142,6 +1163,12 @@ class ChatViewModel @Inject constructor(
                     AppStateManager.chatRefreshed()
                 }.onFailure { e ->
                     reportError("Failed to load chat: ${e.message}")
+                }
+                // Sync agent mode to the loaded chat's kind
+                val currentChat = VaultManager.chatRepo?.getAllChats()?.firstOrNull { it.chatId == chatId }
+                if (currentChat != null) {
+                    val isAgent = (currentChat.kind == "AGENT")
+                    appSettings.updateAgentModeEnabled(isAgent)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load chat: ${e.message}")
@@ -1406,7 +1433,8 @@ class ChatViewModel @Inject constructor(
                 val chatId = if (isNewChat) {
                     var createdId: String? = null
                     withContext(Dispatchers.IO) {
-                        chatManager.createNewChat().onSuccess { id ->
+                        val initialKind = if (isAgentMode.value) "AGENT" else "CHAT"
+                        chatManager.createNewChat(kind = initialKind).onSuccess { id ->
                             createdId = id
                             _currentChatId.value = id
                             // Immediate title from user prompt (kills "New Chat" spam immediately)
@@ -1683,7 +1711,8 @@ class ChatViewModel @Inject constructor(
                 // Persist user message immediately so it survives navigation and cancellation
                 val chatId = if (isNewChat) {
                     var createdId: String? = null
-                    chatManager.createNewChat().onSuccess { id ->
+                    val initialKind = if (isAgentMode.value) "AGENT" else "CHAT"
+                    chatManager.createNewChat(kind = initialKind).onSuccess { id ->
                         createdId = id
                         _currentChatId.value = id
                         val instantTitle = prompt.trim().replace("\n", " ").take(45).trim()
@@ -2048,6 +2077,15 @@ class ChatViewModel @Inject constructor(
 
     // ==================== Unified Generation Flow ====================
 
+    val approvalMode: StateFlow<com.bit.agent.approval.ApprovalMode> = appSettings.approvalMode
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.bit.agent.approval.ApprovalMode.DEFAULT)
+
+    fun setApprovalMode(mode: com.bit.agent.approval.ApprovalMode) {
+        viewModelScope.launch {
+            appSettings.updateApprovalMode(mode)
+        }
+    }
+
     /**
      * Shared tool executor enforcing identical approval policies across
      * both the remote API path (AgentLoop) and the local GGUF path.
@@ -2084,6 +2122,10 @@ class ChatViewModel @Inject constructor(
                 com.bit.agent.runtime.AgentRuntimeCoordinator.setPendingAlert(alert)
                 deferred.await()
             },
+            approvalMode = { approvalMode.value },
+            chatKind = { if (isAgentMode.value) "AGENT" else "CHAT" },
+            sessionId = { _currentChatId.value ?: "default" },
+            workspaceRoot = { com.bit.workspace.WorkspacePaths.root(appContext) },
             alwaysAllowedPrefixes = {
                 val root = com.bit.workspace.WorkspacePaths.root(appContext)
                 com.bit.agent.loop.ProjectCommandApprovalStore.loadAllowedPrefixes(root)
@@ -2116,7 +2158,9 @@ class ChatViewModel @Inject constructor(
             stepCap = stepCap,
             projectDir = rootDir,
             baseConfig = baseConfig,
-            contextBudgetTokens = contextBudgetTokens
+            contextBudgetTokens = contextBudgetTokens,
+            approvalMode = approvalMode.value,
+            sessionId = _currentChatId.value ?: "default"
         )
     }
 
@@ -3578,7 +3622,8 @@ class ChatViewModel @Inject constructor(
 
         var chatId = _currentChatId.value
         if (chatId == null) {
-            chatManager.createNewChat().onSuccess { newId ->
+            val initialKind = if (isAgentMode.value) "AGENT" else "CHAT"
+            chatManager.createNewChat(kind = initialKind).onSuccess { newId ->
                 _currentChatId.value = newId
                 chatId = newId
             }
@@ -5245,7 +5290,8 @@ class ChatViewModel @Inject constructor(
         }
         val pluginResults = _messages.filter { it.content.contentType == ContentType.PluginResult }
 
-        chatManager.createNewChat().onSuccess { newChatId ->
+        val initialKind = if (isAgentMode.value) "AGENT" else "CHAT"
+        chatManager.createNewChat(kind = initialKind).onSuccess { newChatId ->
             _currentChatId.value = newChatId
             val userMsg = currentUserMessage?.let {
                 if (it.msgId.isEmpty()) it.copy(msgId = java.util.UUID.randomUUID().toString()) else it
@@ -5298,7 +5344,8 @@ class ChatViewModel @Inject constructor(
         userPrompt: String, imageBase64: String, imagePrompt: String, seed: Long
     ) {
         val diffusionModelId = LlmModelWorker.currentDiffusionModelId.value ?: ActiveModelSession.currentModelId.value.ifBlank { null }
-        chatManager.createNewChat().onSuccess { newChatId ->
+        val initialKind = if (isAgentMode.value) "AGENT" else "CHAT"
+        chatManager.createNewChat(kind = initialKind).onSuccess { newChatId ->
             _currentChatId.value = newChatId
             val userMsg = Messages(
                 role = Role.User,
@@ -5607,7 +5654,7 @@ class ChatViewModel @Inject constructor(
         }
         
         val cleanContent = processedContent.trim()
-        val targetChatId = chatId ?: if (userMsg != null) chatManager.createNewChat().getOrNull() else null
+        val targetChatId = chatId ?: if (userMsg != null) chatManager.createNewChat(kind = if (isAgentMode.value) "AGENT" else "CHAT").getOrNull() else null
 
         if (targetChatId != null && userMsg != null) {
             val existing = chatManager.getChatMessages(targetChatId).getOrNull() ?: emptyList()
@@ -5671,7 +5718,7 @@ class ChatViewModel @Inject constructor(
         wasUserAdded: Boolean,
         isSwitchingChat: Boolean = false
     ) {
-        val targetChatId = chatId ?: if (userMsg != null) chatManager.createNewChat().getOrNull() else null
+        val targetChatId = chatId ?: if (userMsg != null) chatManager.createNewChat(kind = if (isAgentMode.value) "AGENT" else "CHAT").getOrNull() else null
         if (targetChatId != null && userMsg != null && image != null) {
             if (!isSwitchingChat && !wasUserAdded) { addMessageToState(userMsg) }
             val imageBase64 = LlmModelWorker.bitmapToBase64(image)

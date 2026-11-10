@@ -332,7 +332,18 @@ class ListMemoryFilesTool(private val context: Context? = null) : AgentTool {
             val vaultRoot = com.bit.global.AppPaths.vaultRoot(ctx)
             val args = if (argumentsJson.isBlank()) JSONObject() else JSONObject(argumentsJson)
             val subfolder = args.optString("folder", "").trim()
-            val targetDir = if (subfolder.isNotBlank()) File(vaultRoot, subfolder) else vaultRoot
+            val targetDir = (if (subfolder.isNotBlank()) File(vaultRoot, subfolder) else vaultRoot).canonicalFile
+
+            val isContained = runCatching {
+                targetDir.toPath().toRealPath().startsWith(vaultRoot.canonicalFile.toPath().toRealPath())
+            }.getOrDefault(false)
+
+            if (!isContained) {
+                return ToolObservation.error(
+                    summary = "Path traversal outside Memory Vault is forbidden ($subfolder)",
+                    recoveryHint = "Specify a subfolder inside the Memory Vault."
+                )
+            }
 
             val files = if (targetDir.exists()) {
                 targetDir.walkTopDown()
@@ -419,7 +430,17 @@ class ReadMemoryFileTool(private val context: Context? = null) : AgentTool {
                     recoveryHint = "Specify a valid relative path from the available notes."
                 )
             }
-            val file = File(vaultRoot, path)
+            val file = (if (File(path).isAbsolute) File(path) else File(vaultRoot, path)).canonicalFile
+            val isContained = runCatching {
+                file.toPath().toRealPath().startsWith(vaultRoot.canonicalFile.toPath().toRealPath())
+            }.getOrDefault(false)
+
+            if (!isContained) {
+                return ToolObservation.error(
+                    summary = "Path traversal outside Memory Vault is forbidden ($path)",
+                    recoveryHint = "Specify a relative path inside the Memory Vault."
+                )
+            }
             if (!file.exists() || !file.isFile) {
                 val found = vaultRoot.walkTopDown().find { it.isFile && it.name.equals(path, ignoreCase = true) }
                 if (found != null) {

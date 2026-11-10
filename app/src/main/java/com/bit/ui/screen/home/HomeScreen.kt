@@ -79,6 +79,10 @@ fun HomeScreen(
         webPreviewTarget = target
         showWebPreview = true
     }
+    var editorFilePath by remember { mutableStateOf<String?>(null) }
+    val openEditor: (String) -> Unit = { path ->
+        editorFilePath = path
+    }
 
     val density = LocalDensity.current
     val bit = com.bit.ui.bitbot.rememberBitController()
@@ -151,6 +155,7 @@ fun HomeScreen(
     CompositionLocalProvider(
         LocalCodeHighlightEnabled provides codeHighlightEnabled,
         com.bit.ui.components.LocalOpenBrowser provides openBrowser,
+        com.bit.ui.screen.workspace.LocalOpenEditor provides openEditor,
         androidx.compose.ui.platform.LocalUriHandler provides customUriHandler
     ) {
         Box(
@@ -279,6 +284,9 @@ fun HomeScreen(
                             onMemoryClick = onVaultManagerClick,
                             onSettingsClick = onSettingsClick,
                             onOpenBrowser = { openBrowser(null) },
+                            onOpenFiles = onWorkspaceClick,
+                            onOpenTerminal = onWorkspaceClick,
+                            onOpenChanges = { /* changes viewer / dialog */ },
                             chatViewModel = chatViewModel,
                             llmModelViewModel = llmModelViewModel,
                             bit = bit
@@ -352,6 +360,24 @@ fun HomeScreen(
                             webPreviewTarget = null
                         }
                     )
+                }
+
+                // ── In-App Code Editor Overlay (Sora Editor) ──
+                if (editorFilePath != null) {
+                    androidx.compose.ui.window.Dialog(
+                        onDismissRequest = { editorFilePath = null },
+                        properties = androidx.compose.ui.window.DialogProperties(
+                            usePlatformDefaultWidth = false,
+                            decorFitsSystemWindows = false
+                        )
+                    ) {
+                        com.bit.ui.screen.workspace.WorkspaceFileEditorPage(
+                            workspaceId = "default",
+                            area = me.rerere.workspace.WorkspaceStorageArea.FILES,
+                            path = editorFilePath!!,
+                            onBack = { editorFilePath = null }
+                        )
+                    }
                 }
 
                 // ── Universal Material 3 Error Pop-up Modal ──

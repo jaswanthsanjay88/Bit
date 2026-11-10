@@ -94,6 +94,8 @@ object Tags {
         const val PRIMARY_PERSONA_ID = 5
         const val LAST_MESSAGE_AT = 6 // FIXED64
         const val MESSAGE_COUNT = 7   // VARINT
+        const val KIND = 8            // BYTES: "CHAT" or "AGENT"
+        const val WORKSPACE_ID = 9    // BYTES: nullable workspace ID
     }
 
     object Message {

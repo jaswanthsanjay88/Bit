@@ -11,8 +11,11 @@ import com.bit.repo.ums.UmsMemoryRepository
 import com.bit.repo.ums.UmsModelRepository
 import com.bit.repo.ums.UmsPersonaRepository
 import com.dark.ums.UnifiedMemorySystem
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -80,19 +83,25 @@ object VaultManager {
                 ok = u.createWithPassphrase(path, appKey, passphrase)
             }
             if (!ok) return false
-            initRepos(u)
+            initRepos(context, u)
             return true
         }
     }
 
-    private fun initRepos(u: UnifiedMemorySystem) {
+    private fun initRepos(context: Context, u: UnifiedMemorySystem) {
         _ums = u
         modelRepo = UmsModelRepository(u).also { it.init() }
         configRepo = UmsConfigRepository(u).also { it.init() }
         personaRepo = UmsPersonaRepository(u).also { it.init() }
         memoryRepo = UmsMemoryRepository(u).also { it.init() }
         knowledgeRepo = UmsKnowledgeRepository(u).also { it.init() }
-        chatRepo = UmsChatRepository(u).also { it.init() }
+        val settings = AppSettingsDataStore(context)
+        chatRepo = UmsChatRepository(u).also { repo ->
+            repo.init()
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                repo.runMigrationUnderLock(context, settings)
+            }
+        }
         _isReady.value = true
     }
 

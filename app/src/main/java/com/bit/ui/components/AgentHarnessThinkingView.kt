@@ -205,6 +205,27 @@ fun AgentApprovalCard(
     val haptics = LocalBitHaptics.current
     val isBrowser = remember(toolName) { toolName.startsWith("browser_", ignoreCase = true) }
 
+    val fileDiffPreview = remember(toolName, toolArguments) {
+        if (!toolName.contains("file", ignoreCase = true) && !toolName.contains("edit", ignoreCase = true)) null
+        else try {
+            val obj = org.json.JSONObject(toolArguments)
+            val p = obj.optString("path").ifBlank { obj.optString("filePath") }
+            val oldStr = obj.optString("old_str").ifBlank { obj.optString("target") }
+            val newStr = obj.optString("new_str").ifBlank { obj.optString("replacement") }
+            val content = obj.optString("content").ifBlank { obj.optString("text") }
+            when {
+                oldStr.isNotBlank() && newStr.isNotBlank() -> {
+                    "--- a/$p\n+++ b/$p\n- $oldStr\n+ $newStr"
+                }
+                content.isNotBlank() -> {
+                    "+++ $p\n" + content.lines().take(8).joinToString("\n") + if (content.lines().size > 8) "\n..." else ""
+                }
+                p.isNotBlank() -> "File: $p"
+                else -> null
+            }
+        } catch (_: Exception) { null }
+    }
+
     val browserPreview = remember(toolName, toolArguments) {
         if (!isBrowser) null
         else try {
@@ -334,6 +355,35 @@ fun AgentApprovalCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            } else if (fileDiffPreview != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "File Changes Preview",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                            .padding(8.dp)
+                    ) {
+                        Text(
+                            text = fileDiffPreview,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            maxLines = 8,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             } else if (commandPreview != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -385,12 +435,16 @@ fun AgentApprovalCard(
                 }
             }
 
-            // Clean 2-button approval row without cluttering checkboxes
+            val canAlways = remember(toolName, commandPreview, toolArguments) {
+                com.bit.agent.approval.ShellSafetyPolicy.canAlwaysAllow(toolName, commandPreview ?: toolArguments)
+            }
+
+            // 3-button approval row: Deny / Always (if safe) / Allow
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
@@ -399,17 +453,31 @@ fun AgentApprovalCard(
                         onDeny()
                     },
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                 ) {
                     Text("Deny", fontWeight = FontWeight.Medium)
                 }
+
+                if (canAlways) {
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.success()
+                            onApprove(true)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text("Always", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
                 Button(
                     onClick = {
                         haptics.success()
                         onApprove(false)
                     },
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = when {

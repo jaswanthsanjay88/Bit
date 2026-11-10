@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <!-- BIT 0: True circle disc of diameter 160dp (radius 80) centered at (144, 144) on a 288dp canvas -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M 144, 64 A 80,80 0 1,0 144, 224 A 80,80 0 1,0 144, 64 Z" />
+</vector>

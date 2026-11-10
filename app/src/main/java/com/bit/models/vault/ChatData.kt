@@ -14,7 +14,9 @@ data class ChatInfo(
     val createdAt: Long,
     val messageCount: Int,
     val lastMessageTime: Long?,
-    val title: String? = null
+    val title: String? = null,
+    val kind: String = "RESOLVING",
+    val workspaceId: String? = null
 )
 
 data class MessageSearchResult(

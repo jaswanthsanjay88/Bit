@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.Composable
 import com.bit.models.plugins.PluginInfo
+import com.bit.agent.harness.coding.FuzzyEdit
 import com.bit.plugins.api.SuperPlugin
 import com.bit.repo.WorkspaceRepository
 import com.dark.gguf_lib.toolcalling.ToolCall
@@ -188,22 +189,35 @@ class WorkspacePlugin(
                 TOOL_WORKSPACE_EDIT_FILE -> {
                     val rawPath = args.optString("path", "").trim()
                     require(rawPath.isNotBlank()) { "path is required" }
-                    val oldText = args.optString("old_text", "")
-                    val newText = args.optString("new_text", "")
+                    val oldText = args.optString("old_text", "").ifEmpty { args.optString("target_chunk", "") }
+                    val newText = args.optString("new_text", "").ifEmpty { args.optString("replacement_chunk", "") }
                     val replaceAll = args.optBoolean("replace_all", false)
                     require(oldText.isNotEmpty()) { "old_text must not be empty" }
 
                     val path = rawPath.removePrefix("/workspace/").removePrefix("/workspace").trimStart('/')
                     val current = workspaceRepository.readText(workspace.id, path, WorkspaceStorageArea.FILES)
-                    require(current.contains(oldText)) { "old_text was not found in $rawPath" }
-
-                    val updated = if (replaceAll) current.replace(oldText, newText) else current.replaceFirst(oldText, newText)
-                    val entry = workspaceRepository.writeText(workspace.id, path, updated, overwrite = true)
-
-                    JSONObject().apply {
-                        put("status", "success")
-                        put("path", "/workspace/${entry.path}")
-                        put("message", "File edited successfully")
+                    when (val r = FuzzyEdit.replace(current, oldText, newText, replaceAll)) {
+                        is FuzzyEdit.Result.Ok -> {
+                            val entry = workspaceRepository.writeText(workspace.id, path, r.newText, overwrite = true)
+                            val note = if (r.level != FuzzyEdit.Level.EXACT) {
+                                " (matched with ${r.level.name.lowercase().replace('_', ' ')} tolerance)"
+                            } else ""
+                            JSONObject().apply {
+                                put("status", "success")
+                                put("path", "/workspace/${entry.path}")
+                                put("message", "File edited successfully (${r.count} replacement(s)$note)")
+                            }
+                        }
+                        is FuzzyEdit.Result.Ambiguous -> {
+                            throw IllegalArgumentException(
+                                "old_text appears ${r.count} times in $rawPath; make it more specific or set replace_all = true."
+                            )
+                        }
+                        is FuzzyEdit.Result.NotFound -> {
+                            throw IllegalArgumentException(
+                                "old_text was not found in $rawPath.\n${r.detail}"
+                            )
+                        }
                     }
                 }
 

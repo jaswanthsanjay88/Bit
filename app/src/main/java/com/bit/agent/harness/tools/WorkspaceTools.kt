@@ -2,6 +2,7 @@ package com.bit.agent.harness.tools
 
 import android.content.Context
 import android.util.Log
+import com.bit.agent.harness.coding.FuzzyEdit
 import com.bit.agent.harness.model.ToolObservation
 import com.bit.api.ToolDefinition
 import com.bit.api.ToolFunction
@@ -147,8 +148,9 @@ class WorkspaceEditFileTool(private val context: Context) : AgentTool {
             parameters = ToolParameters(
                 properties = mapOf(
                     "path" to ToolProperty(type = "string", description = "Path to the file to edit"),
-                    "target_chunk" to ToolProperty(type = "string", description = "Exact string chunk to search and replace"),
-                    "replacement_chunk" to ToolProperty(type = "string", description = "New content to insert in place of target_chunk")
+                    "target_chunk" to ToolProperty(type = "string", description = "Target string chunk to search and replace"),
+                    "replacement_chunk" to ToolProperty(type = "string", description = "New content to insert in place of target_chunk"),
+                    "replace_all" to ToolProperty(type = "boolean", description = "If true, replace all occurrences. If false (default), replace single occurrence or fail if ambiguous.")
                 ),
                 required = listOf("path", "target_chunk", "replacement_chunk")
             )
@@ -160,8 +162,25 @@ class WorkspaceEditFileTool(private val context: Context) : AgentTool {
         return try {
             val args = JSONObject(argumentsJson)
             val path = args.optString("path", "").trim()
-            val targetChunk = args.optString("target_chunk", "")
-            val replacementChunk = args.optString("replacement_chunk", "")
+            val targetChunk = args.optString("target_chunk", "").ifEmpty {
+                args.optString("old_string", "").ifEmpty {
+                    args.optString("old_text", "")
+                }
+            }
+            val replacementChunk = args.optString("replacement_chunk", "").ifEmpty {
+                args.optString("new_string", "").ifEmpty {
+                    args.optString("new_text", "")
+                }
+            }
+            val replaceAll = args.optBoolean("replace_all", false)
+
+            if (targetChunk.isEmpty()) {
+                return ToolObservation.error(
+                    summary = "target_chunk cannot be empty",
+                    recoveryHint = "Provide the exact code block or string to replace.",
+                    executionTimeMs = System.currentTimeMillis() - startTime
+                )
+            }
 
             val file = resolveFile(context, path)
             if (!file.exists()) {
@@ -182,23 +201,35 @@ class WorkspaceEditFileTool(private val context: Context) : AgentTool {
             }
 
             val text = file.readText()
-            if (!text.contains(targetChunk)) {
-                return ToolObservation.error(
-                    summary = "target_chunk was not found in ${file.name}",
-                    recoveryHint = "Read current content using read_slice and apply changes using edit_file_slice with exact line numbers."
-                )
+            when (val r = FuzzyEdit.replace(text, targetChunk, replacementChunk, replaceAll)) {
+                is FuzzyEdit.Result.Ok -> {
+                    file.writeText(r.newText)
+                    com.bit.agent.harness.coding.FileReadTracker.recordRead(file)
+                    val note = if (r.level != FuzzyEdit.Level.EXACT) {
+                        " (matched with ${r.level.name.lowercase().replace('_', ' ')} tolerance)"
+                    } else ""
+                    ToolObservation.success(
+                        summary = "Successfully edited ${file.name} (${r.count} replacement${if (r.count > 1) "s" else ""})$note",
+                        payload = "Replaced chunk in ${file.absolutePath}",
+                        artifacts = listOf(file.absolutePath),
+                        executionTimeMs = System.currentTimeMillis() - startTime
+                    )
+                }
+                is FuzzyEdit.Result.Ambiguous -> {
+                    ToolObservation.error(
+                        summary = "target_chunk appears ${r.count} times in ${file.name}; make it more specific or set replace_all = true.",
+                        recoveryHint = "Include more surrounding context lines in target_chunk to ensure a unique match, or pass replace_all=true if you intend to replace all occurrences.",
+                        executionTimeMs = System.currentTimeMillis() - startTime
+                    )
+                }
+                is FuzzyEdit.Result.NotFound -> {
+                    ToolObservation.error(
+                        summary = "target_chunk was not found in ${file.name}",
+                        recoveryHint = r.detail,
+                        executionTimeMs = System.currentTimeMillis() - startTime
+                    )
+                }
             }
-
-            val updated = text.replaceFirst(targetChunk, replacementChunk)
-            file.writeText(updated)
-            com.bit.agent.harness.coding.FileReadTracker.recordRead(file)
-
-            ToolObservation.success(
-                summary = "Successfully edited ${file.name}",
-                payload = "Replaced chunk in ${file.absolutePath}",
-                artifacts = listOf(file.absolutePath),
-                executionTimeMs = System.currentTimeMillis() - startTime
-            )
         } catch (e: Exception) {
             Log.e(TAG, "workspace_edit_file error: ${e.message}", e)
             ToolObservation.error(
@@ -500,10 +531,13 @@ class WorkspaceShellTool(
             }
 
             val baseDir = context.getExternalFilesDir(null) ?: context.filesDir
-            val process = ProcessBuilder("sh", "-c", command)
+            val pb = ProcessBuilder("sh", "-c", command)
                 .directory(baseDir)
                 .redirectErrorStream(true)
-                .start()
+            pb.environment()["GIT_PAGER"] = "cat"
+            pb.environment()["PAGER"] = "cat"
+            pb.environment()["GIT_CONFIG_NOSYSTEM"] = "1"
+            val process = pb.start()
 
             val output = process.inputStream.bufferedReader().use { it.readText() }
             val exitCode = process.waitFor()
@@ -750,43 +784,36 @@ class StrReplaceEditorTool(private val context: Context? = null) : AgentTool {
         val newStr = args.optString("new_str", "")
         val content = target.readText()
 
-        val occurrences = mutableListOf<Int>()
-        var index = content.indexOf(oldStr)
-        while (index >= 0) {
-            occurrences.add(index)
-            index = content.indexOf(oldStr, index + oldStr.length)
-        }
-
-        if (occurrences.isEmpty()) {
-            return ToolObservation.error(
-                summary = "No replacement was performed, old_str did not appear verbatim in ${target.name}.",
-                recoveryHint = "View the file to inspect the exact lines and whitespace, then retry."
-            )
-        }
-
-        if (occurrences.size > 1) {
-            val lines = content.split("\n")
-            val matchingLines = mutableListOf<Int>()
-            for (occ in occurrences) {
-                val lineNum = content.substring(0, occ).count { it == '\n' } + 1
-                matchingLines.add(lineNum)
+        when (val r = FuzzyEdit.replace(content, oldStr, newStr, replaceAll = false)) {
+            is FuzzyEdit.Result.Ok -> {
+                target.writeText(r.newText)
+                com.bit.agent.harness.coding.FileReadTracker.recordRead(target)
+                val newVersion = computeFileVersion(target)
+                val note = if (r.level != FuzzyEdit.Level.EXACT) {
+                    " (matched with ${r.level.name.lowercase().replace('_', ' ')} tolerance)"
+                } else ""
+                return ToolObservation.success(
+                    summary = "The file ${target.name} has been edited successfully [version=$newVersion]$note.",
+                    payload = "Replaced unique block in ${target.absolutePath}",
+                    artifacts = listOf(target.absolutePath),
+                    executionTimeMs = System.currentTimeMillis() - startTime
+                )
             }
-            return ToolObservation.error(
-                summary = "No replacement was performed. Multiple occurrences of old_str in lines [${matchingLines.joinToString()}]. Please ensure it is unique.",
-                recoveryHint = "Include more surrounding context lines in old_str to make it unique."
-            )
+            is FuzzyEdit.Result.Ambiguous -> {
+                return ToolObservation.error(
+                    summary = "No replacement was performed. Multiple occurrences of old_str (${r.count}) in ${target.name}. Please ensure it is unique.",
+                    recoveryHint = "Include more surrounding context lines in old_str to make it unique.",
+                    executionTimeMs = System.currentTimeMillis() - startTime
+                )
+            }
+            is FuzzyEdit.Result.NotFound -> {
+                return ToolObservation.error(
+                    summary = "No replacement was performed, old_str did not match in ${target.name}.",
+                    recoveryHint = r.detail,
+                    executionTimeMs = System.currentTimeMillis() - startTime
+                )
+            }
         }
-
-        val updated = content.substring(0, occurrences[0]) + newStr + content.substring(occurrences[0] + oldStr.length)
-        target.writeText(updated)
-        com.bit.agent.harness.coding.FileReadTracker.recordRead(target)
-        val newVersion = computeFileVersion(target)
-        return ToolObservation.success(
-            summary = "The file ${target.name} has been edited successfully [version=$newVersion].",
-            payload = "Replaced unique block in ${target.absolutePath}",
-            artifacts = listOf(target.absolutePath),
-            executionTimeMs = System.currentTimeMillis() - startTime
-        )
     }
 
     private fun handleInsert(target: File, args: JSONObject, startTime: Long): ToolObservation {

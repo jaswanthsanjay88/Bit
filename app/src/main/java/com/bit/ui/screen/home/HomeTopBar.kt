@@ -17,6 +17,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.Surface
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -68,6 +72,9 @@ internal fun TopBar(
     onMemoryClick: () -> Unit = {},
     onSettingsClick: () -> Unit = {},
     onOpenBrowser: () -> Unit = {},
+    onOpenFiles: () -> Unit = {},
+    onOpenTerminal: () -> Unit = {},
+    onOpenChanges: () -> Unit = {},
     chatViewModel: ChatViewModel? = null,
     llmModelViewModel: LLMModelViewModel? = null,
     bit: com.bit.ui.bitbot.BitController? = null
@@ -110,6 +117,8 @@ internal fun TopBar(
     }
 
     val contextUsageState by (chatViewModel?.contextUsageState ?: MutableStateFlow(ContextUsageState())).collectAsStateWithLifecycle()
+    val approvalMode by (chatViewModel?.approvalMode ?: MutableStateFlow(com.bit.agent.approval.ApprovalMode.DEFAULT)).collectAsStateWithLifecycle()
+    val isAgentMode by (chatViewModel?.isAgentMode ?: MutableStateFlow(true)).collectAsStateWithLifecycle()
 
     Box(
         modifier = Modifier
@@ -151,21 +160,55 @@ internal fun TopBar(
                 }
             },
             title = {
-                GoogleStyleModelSelector(
-                    sharedTransitionScope = sharedTransitionScope,
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    rawModelName = rawModelName,
-                    activeDownload = activeDownload,
-                    contextUsageState = contextUsageState,
-                    isLoading = appState is AppState.LoadingModel,
-                    bit = bit,
-                    onClick = {
-                        haptics.pop()
-                        showDynamicWindow()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    GoogleStyleModelSelector(
+                        sharedTransitionScope = sharedTransitionScope,
+                        animatedVisibilityScope = animatedVisibilityScope,
+                        rawModelName = rawModelName,
+                        activeDownload = activeDownload,
+                        contextUsageState = contextUsageState,
+                        isLoading = appState is AppState.LoadingModel,
+                        bit = bit,
+                        onClick = {
+                            haptics.pop()
+                            showDynamicWindow()
+                        }
+                    )
+                    if (approvalMode == com.bit.agent.approval.ApprovalMode.TURBO) {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.error,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "TURBO",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onError,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
-                )
+                }
             },
             actions = {
+                if (isAgentMode) {
+                    IconButton(
+                        onClick = {
+                            haptics.pop()
+                            onOpenFiles()
+                        },
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            imageVector = TnIcons.Folder,
+                            contentDescription = "Files",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
                 IconButton(
                     onClick = {
                         haptics.pop()
@@ -183,6 +226,17 @@ internal fun TopBar(
 
                 Box {
                     var menuExpanded by remember { mutableStateOf(false) }
+                    var showPermissionPicker by remember { mutableStateOf(false) }
+
+                    if (showPermissionPicker) {
+                        com.bit.ui.components.ApprovalModePickerDialog(
+                            currentMode = approvalMode,
+                            onSelectMode = { newMode ->
+                                chatViewModel?.setApprovalMode(newMode)
+                            },
+                            onDismiss = { showPermissionPicker = false }
+                        )
+                    }
 
                     IconButton(
                         onClick = {
@@ -206,6 +260,60 @@ internal fun TopBar(
                         onDismissRequest = { menuExpanded = false },
                         modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("Permission · ${approvalMode.shortLabel}") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (approvalMode == com.bit.agent.approval.ApprovalMode.TURBO)
+                                        androidx.compose.material.icons.Icons.Outlined.WarningAmber
+                                    else
+                                        androidx.compose.material.icons.Icons.Outlined.Shield,
+                                    contentDescription = null,
+                                    tint = if (approvalMode == com.bit.agent.approval.ApprovalMode.TURBO)
+                                        MaterialTheme.colorScheme.error
+                                    else
+                                        MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                haptics.pop()
+                                showPermissionPicker = true
+                            }
+                        )
+                        if (isAgentMode) {
+                            DropdownMenuItem(
+                                text = { Text("Terminal") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = TnIcons.Terminal,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    haptics.pop()
+                                    onOpenTerminal()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Changes") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = TnIcons.Undo,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    haptics.pop()
+                                    onOpenChanges()
+                                }
+                            )
+                        }
                         if (appMode != com.bit.data.AppMode.OFFLINE) {
                         DropdownMenuItem(
                             text = { Text("Web Browser & Preview") },

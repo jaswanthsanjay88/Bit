@@ -37,6 +37,7 @@ object TnIcons {
     val Plus by lazy { tabler("M12 5l0 14", "M5 12l14 0") }
     val X by lazy { tabler("M18 6l-12 12", "M6 6l12 12") }
     val Check by lazy { tabler("M5 12l5 5l10 -10") }
+    val Undo by lazy { tabler("M9 14l-4 -4l4 -4", "M5 10h11a4 4 0 1 1 0 8h-1") }
     val Edit by lazy { tabler("M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4", "M13.5 6.5l4 4") }
     val Trash by lazy { tabler("M4 7l16 0", "M10 11l0 6", "M14 11l0 6", "M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12", "M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3") }
     val Search by lazy { tabler("M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0", "M21 21l-6 -6") }

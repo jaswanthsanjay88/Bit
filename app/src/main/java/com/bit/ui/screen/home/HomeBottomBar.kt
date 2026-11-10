@@ -250,6 +250,8 @@ internal fun BottomBar(
     val isVlmLoaded by chatViewModel.isVlmLoaded.collectAsStateWithLifecycle()
     val huggingFaceToken by chatViewModel.huggingFaceToken.collectAsStateWithLifecycle()
     val isAgentMode by chatViewModel.isAgentMode.collectAsStateWithLifecycle()
+    val approvalMode by chatViewModel.approvalMode.collectAsStateWithLifecycle()
+    var showPermissionPicker by remember { mutableStateOf(false) }
 
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var attachedImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
@@ -840,17 +842,30 @@ internal fun BottomBar(
                     }
                 }
 
-                // ── Mode Switch (Agent vs Chat) ──
+                if (showPermissionPicker) {
+                    com.bit.ui.components.ApprovalModePickerDialog(
+                        currentMode = approvalMode,
+                        onSelectMode = { newMode -> chatViewModel.setApprovalMode(newMode) },
+                        onDismiss = { showPermissionPicker = false }
+                    )
+                }
+
+                // ── Mode Switch (Agent vs Chat) & Approval Mode Chip ──
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 6.dp, start = 2.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Start
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start)
                 ) {
                     AgentChatModeToggle(
                         isAgentMode = isAgentMode,
                         onToggle = { chatViewModel.setAgentMode(it) }
+                    )
+
+                    com.bit.ui.components.ApprovalModeChip(
+                        mode = approvalMode,
+                        onClick = { showPermissionPicker = true }
                     )
                 }
 

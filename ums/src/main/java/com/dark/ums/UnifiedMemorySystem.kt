@@ -1,11 +1,14 @@
 package com.dark.ums
 
+data class FieldEntry(val tag: Int, val wireType: Int, val bytes: ByteArray)
+
 class UmsRecord internal constructor(internal val data: ByteArray) {
     companion object {
         private const val HEADER_SIZE = 16
         private const val MAGIC = 0x554D5352u
 
         fun create(): Builder = Builder()
+        fun fromBytes(bytes: ByteArray): UmsRecord = UmsRecord(bytes)
     }
 
     class Builder {
@@ -13,6 +16,25 @@ class UmsRecord internal constructor(internal val data: ByteArray) {
         private var id: Int = 0
 
         fun id(id: Int) = apply { this.id = id }
+
+        fun putRawField(tag: Int, wireType: Int, data: ByteArray) = apply {
+            fields.add(Triple(tag, wireType, data))
+        }
+
+        fun replaceStringTag(tag: Int, value: String) = apply {
+            fields.removeAll { it.first == tag }
+            putString(tag, value)
+        }
+
+        fun replaceTimestampTag(tag: Int, value: Long) = apply {
+            fields.removeAll { it.first == tag }
+            putTimestamp(tag, value)
+        }
+
+        fun replaceIntTag(tag: Int, value: Int) = apply {
+            fields.removeAll { it.first == tag }
+            putInt(tag, value)
+        }
 
         fun putInt(tag: Int, value: Int) = apply {
             putLong(tag, value.toLong())
@@ -110,6 +132,11 @@ class UmsRecord internal constructor(internal val data: ByteArray) {
         }
     }
 
+    // Raw binary record representation
+    val rawData: ByteArray get() = data
+
+    fun hasEqualBytes(other: UmsRecord): Boolean = data.contentEquals(other.data)
+
     // ID is at bytes 8-11 (LE)
     val id: Int get() {
         if (data.size < 12) return 0
@@ -119,16 +146,51 @@ class UmsRecord internal constructor(internal val data: ByteArray) {
                ((data[11].toInt() and 0xFF) shl 24)
     }
 
-    // parsed field cache: tag -> (wireType, raw bytes)
-    private class Field(val wireType: Int, val bytes: ByteArray)
+    private var _isParseable: Boolean = true
 
-    private val fields: Map<Int, Field> by lazy { parseFields() }
+    val isParseable: Boolean
+        get() {
+            // Accessing allFields forces parsing
+            allFields
+            return _isParseable
+        }
 
-    private fun parseFields(): Map<Int, Field> {
-        val result = mutableMapOf<Int, Field>()
-        if (data.size < HEADER_SIZE) return result
+    // Parsed fields list in appearance order, preserving repeated tags exactly
+    val allFields: List<FieldEntry> by lazy { parseAllFields() }
+
+    private fun parseAllFields(): List<FieldEntry> {
+        val list = mutableListOf<FieldEntry>()
+        if (data.size < HEADER_SIZE) {
+            _isParseable = false
+            return list
+        }
+
+        val magic = (data[0].toInt() and 0xFF) or
+                    ((data[1].toInt() and 0xFF) shl 8) or
+                    ((data[2].toInt() and 0xFF) shl 16) or
+                    ((data[3].toInt() and 0xFF) shl 24)
+        if (magic != MAGIC.toInt()) {
+            _isParseable = false
+            return list
+        }
+
+        val totalSize = (data[4].toInt() and 0xFF) or
+                        ((data[5].toInt() and 0xFF) shl 8) or
+                        ((data[6].toInt() and 0xFF) shl 16) or
+                        ((data[7].toInt() and 0xFF) shl 24)
+        if (totalSize != data.size) {
+            _isParseable = false
+            return list
+        }
+
+        val expectedFc = (data[12].toInt() and 0xFF) or ((data[13].toInt() and 0xFF) shl 8)
+
         var pos = HEADER_SIZE
-        while (pos + 3 <= data.size) {
+        while (pos < data.size) {
+            if (pos + 3 > data.size) {
+                _isParseable = false
+                return emptyList()
+            }
             val tag = (data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8)
             val wt = data[pos + 2].toInt() and 0xFF
             pos += 3
@@ -136,13 +198,21 @@ class UmsRecord internal constructor(internal val data: ByteArray) {
                 0 -> { // varint (LEB128)
                     val start = pos
                     while (pos < data.size && (data[pos].toInt() and 0x80) != 0) pos++
-                    if (pos < data.size) pos++
-                    result[tag] = Field(0, data.copyOfRange(start, pos))
+                    if (pos < data.size) {
+                        pos++
+                        list.add(FieldEntry(tag, 0, data.copyOfRange(start, pos)))
+                    } else {
+                        _isParseable = false
+                        return emptyList()
+                    }
                 }
                 1 -> { // fixed64
                     if (pos + 8 <= data.size) {
-                        result[tag] = Field(1, data.copyOfRange(pos, pos + 8))
+                        list.add(FieldEntry(tag, 1, data.copyOfRange(pos, pos + 8)))
                         pos += 8
+                    } else {
+                        _isParseable = false
+                        return emptyList()
                     }
                 }
                 2 -> { // length-prefixed bytes
@@ -152,26 +222,56 @@ class UmsRecord internal constructor(internal val data: ByteArray) {
                                   ((data[pos + 2].toInt() and 0xFF) shl 16) or
                                   ((data[pos + 3].toInt() and 0xFF) shl 24)
                         pos += 4
-                        if (pos + len <= data.size) {
-                            result[tag] = Field(2, data.copyOfRange(pos, pos + len))
+                        if (len >= 0 && pos + len <= data.size) {
+                            list.add(FieldEntry(tag, 2, data.copyOfRange(pos, pos + len)))
                             pos += len
+                        } else {
+                            _isParseable = false
+                            return emptyList()
                         }
+                    } else {
+                        _isParseable = false
+                        return emptyList()
                     }
                 }
                 3 -> { // fixed32
                     if (pos + 4 <= data.size) {
-                        result[tag] = Field(3, data.copyOfRange(pos, pos + 4))
+                        list.add(FieldEntry(tag, 3, data.copyOfRange(pos, pos + 4)))
                         pos += 4
+                    } else {
+                        _isParseable = false
+                        return emptyList()
                     }
+                }
+                else -> { // Unknown wire type!
+                    _isParseable = false
+                    return emptyList()
                 }
             }
         }
-        return result
+
+        // Verify all bytes consumed and field count matches
+        if (pos != data.size || list.size != expectedFc) {
+            _isParseable = false
+            return emptyList()
+        }
+
+        return list
+    }
+
+    fun toBuilder(): Builder {
+        check(isParseable) { "Cannot build from unparseable UmsRecord" }
+        val b = Builder()
+        b.id(this.id)
+        allFields.forEach { entry ->
+            b.putRawField(entry.tag, entry.wireType, entry.bytes)
+        }
+        return b
     }
 
     // read a varint field, zig-zag decoded
     fun getLong(tag: Int): Long? {
-        val f = fields[tag] ?: return null
+        val f = allFields.firstOrNull { it.tag == tag } ?: return null
         if (f.wireType != 0) return null
         var result = 0UL
         var shift = 0
@@ -190,7 +290,7 @@ class UmsRecord internal constructor(internal val data: ByteArray) {
 
     // read a fixed64 field (timestamp, raw long)
     fun getTimestamp(tag: Int): Long? {
-        val f = fields[tag] ?: return null
+        val f = allFields.firstOrNull { it.tag == tag } ?: return null
         if (f.wireType != 1) return null
         var v = 0L
         for (i in 0..7) v = v or ((f.bytes[i].toLong() and 0xFF) shl (i * 8))
@@ -199,21 +299,21 @@ class UmsRecord internal constructor(internal val data: ByteArray) {
 
     // read a length-prefixed bytes field as String
     fun getString(tag: Int): String? {
-        val f = fields[tag] ?: return null
+        val f = allFields.firstOrNull { it.tag == tag } ?: return null
         if (f.wireType != 2) return null
         return String(f.bytes)
     }
 
     // read a length-prefixed bytes field as raw ByteArray
     fun getBytes(tag: Int): ByteArray? {
-        val f = fields[tag] ?: return null
+        val f = allFields.firstOrNull { it.tag == tag } ?: return null
         if (f.wireType != 2) return null
         return f.bytes
     }
 
     // read a fixed32 field as Float
     fun getFloat(tag: Int): Float? {
-        val f = fields[tag] ?: return null
+        val f = allFields.firstOrNull { it.tag == tag } ?: return null
         if (f.wireType != 3) return null
         val bits = (f.bytes[0].toInt() and 0xFF) or
                    ((f.bytes[1].toInt() and 0xFF) shl 8) or

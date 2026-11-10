@@ -97,7 +97,9 @@ class AgentLoop(
     val projectDir: File? = null,
     initialAllowedPrefixes: Set<String> = emptySet(),
     private val baseConfig: ProviderConfig? = null,
-    private val contextBudgetTokens: Int = 131_072
+    private val contextBudgetTokens: Int = 131_072,
+    private val approvalMode: com.bit.agent.approval.ApprovalMode = com.bit.agent.approval.ApprovalMode.DEFAULT,
+    private val sessionId: String = "default"
 ) {
     val alwaysAllowedPrefixes: MutableSet<String> = initialAllowedPrefixes.toMutableSet()
 
@@ -187,6 +189,10 @@ class AgentLoop(
 
         val sharedToolExecutor = SharedToolExecutor(
             approvalGate = approvalGate,
+            approvalMode = { approvalMode },
+            chatKind = { "AGENT" },
+            sessionId = { sessionId },
+            workspaceRoot = { projectDir },
             alwaysAllowedPrefixes = { alwaysAllowedPrefixes },
             isToolSensitive = { name, args -> toolMap[name]?.needsApproval(args) == true }
         )
@@ -400,7 +406,7 @@ class AgentLoop(
                 val callKey = normalizeToolKey(req.name, req.arguments)
                 if (executedToolCache.containsKey(callKey)) {
                     val cached = executedToolCache[callKey] ?: ""
-                    val cachedNotice = "You already have this information above; synthesize your final answer.\n$cached"
+                    val cachedNotice = "You already have this information above (already executed with identical arguments); synthesize your final answer.\n$cached"
                     onStepFinished?.invoke(req.name, true, cachedNotice, req.arguments)
                     steps.add(AgentLoopStep(round, req.name, req.arguments, cachedNotice, true, 0L))
                     val tc = ToolCallData(req.name, req.arguments, cachedNotice, req.id)
@@ -530,15 +536,8 @@ class AgentLoop(
                 } catch (_: Exception) {}
 
                 if (finalText.isBlank()) {
-                    if (steps.isNotEmpty()) {
-                        val lastOutput = steps.lastOrNull()?.result?.trim()?.takeIf { it.isNotBlank() }
-                        finalText = lastOutput ?: ""
-                        exitReason = AgentLoopExitReason.FINAL_ANSWER
-                        stoppedNotice = null
-                    } else {
-                        exitReason = AgentLoopExitReason.EMPTY_RESPONSE
-                        stoppedNotice = "Stopped: model returned empty response after tools"
-                    }
+                    exitReason = AgentLoopExitReason.EMPTY_RESPONSE
+                    stoppedNotice = "Stopped: model returned empty response after tools"
                 }
             }
         }

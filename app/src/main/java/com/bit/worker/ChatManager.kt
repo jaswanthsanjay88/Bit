@@ -44,9 +44,9 @@ class ChatManager {
         }
     }
 
-    suspend fun createNewChat(): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun createNewChat(kind: String = "CHAT", workspaceId: String? = null): Result<String> = withContext(Dispatchers.IO) {
         withUmsReady {
-            val chatId = chatRepo.createChat()
+            val chatId = chatRepo.createChat(kind = kind, workspaceId = workspaceId)
             AppStateManager.chatRefreshed()
             chatId
         }

@@ -27,12 +27,16 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
 class UmsChatRepository(private val ums: UnifiedMemorySystem) {
 
     private val chats = UmsCollections.CHATS
     private val messages = UmsCollections.MESSAGES
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
 
+    private val migrationMutex = Mutex()
     private val _isReady = MutableStateFlow(false)
     val isReady: StateFlow<Boolean> = _isReady
 
@@ -44,43 +48,92 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
         ums.addIndex(messages, Tags.Message.MSG_ID, UnifiedMemorySystem.WIRE_BYTES)
         ums.addIndex(messages, Tags.Message.CHAT_ID, UnifiedMemorySystem.WIRE_BYTES)
         ums.addIndex(messages, Tags.Message.TIMESTAMP, UnifiedMemorySystem.WIRE_FIXED64)
-        _isReady.value = true
+    }
+
+    suspend fun runMigrationUnderLock(context: android.content.Context, settings: com.bit.data.AppSettingsDataStore): Boolean = migrationMutex.withLock {
+        val ok = com.bit.data.ChatKindMigrationJob.run(context, ums, settings)
+        if (ok) {
+            _isReady.value = true
+        }
+        ok
     }
 
     // ── Chat Management ──
 
-    suspend fun createChat(chatId: String = UUID.randomUUID().toString()): String =
+    suspend fun createChat(
+        chatId: String = UUID.randomUUID().toString(),
+        kind: String = "CHAT",
+        workspaceId: String? = null
+    ): String = migrationMutex.withLock {
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
-            val record = UmsRecord.create()
+            val builder = UmsRecord.create()
                 .putString(Tags.Chat.CHAT_ID, chatId)
                 .putTimestamp(Tags.Chat.CREATED_AT, now)
                 .putString(Tags.Chat.TITLE, "")
                 .putTimestamp(Tags.Chat.LAST_MESSAGE_AT, now)
                 .putInt(Tags.Chat.MESSAGE_COUNT, 0)
-                .build()
-            ums.put(chats, record)
+                .putString(Tags.Chat.KIND, kind)
+            if (workspaceId != null) {
+                builder.putString(Tags.Chat.WORKSPACE_ID, workspaceId)
+            }
+            ums.put(chats, builder.build())
             chatId
         }
+    }
 
-    suspend fun deleteChat(chatId: String) = withContext(Dispatchers.IO) {
-        // Delete all messages for this chat
-        ums.queryString(messages, Tags.Message.CHAT_ID, chatId)
-            .forEach { ums.delete(messages, it.id) }
-        // Delete chat record
-        ums.queryString(chats, Tags.Chat.CHAT_ID, chatId)
-            .forEach { ums.delete(chats, it.id) }
+    suspend fun deleteChat(chatId: String) = migrationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            // Delete all messages for this chat
+            ums.queryString(messages, Tags.Message.CHAT_ID, chatId)
+                .forEach { ums.delete(messages, it.id) }
+            // Delete chat record
+            ums.queryString(chats, Tags.Chat.CHAT_ID, chatId)
+                .forEach { ums.delete(chats, it.id) }
+        }
+    }
+
+    suspend fun updateChatKind(chatId: String, kind: String) = migrationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val chatRec = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId).firstOrNull() ?: return@withContext
+            val updated = chatRec.toBuilder()
+                .replaceStringTag(Tags.Chat.KIND, kind)
+                .build()
+            ums.put(chats, updated)
+        }
+    }
+
+    suspend fun updateChatWorkspace(chatId: String, workspaceId: String?) = migrationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val chatRec = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId).firstOrNull() ?: return@withContext
+            val builder = chatRec.toBuilder()
+            if (workspaceId != null) {
+                builder.replaceStringTag(Tags.Chat.WORKSPACE_ID, workspaceId)
+            } else {
+                builder.replaceStringTag(Tags.Chat.WORKSPACE_ID, "")
+            }
+            ums.put(chats, builder.build())
+        }
     }
 
     suspend fun getAllChats(): List<ChatInfo> = withContext(Dispatchers.IO) {
+        val isMigratedOrReady = _isReady.value
         ums.getAll(chats).map { rec ->
             val chatId = rec.getString(Tags.Chat.CHAT_ID) ?: ""
+            val storedKind = rec.getString(Tags.Chat.KIND)
+            val effectiveKind = when {
+                storedKind != null -> storedKind
+                isMigratedOrReady -> "CHAT"
+                else -> "RESOLVING"
+            }
             ChatInfo(
                 chatId = chatId,
                 createdAt = rec.getTimestamp(Tags.Chat.CREATED_AT) ?: 0L,
                 messageCount = rec.getInt(Tags.Chat.MESSAGE_COUNT) ?: 0,
                 lastMessageTime = rec.getTimestamp(Tags.Chat.LAST_MESSAGE_AT),
-                title = rec.getString(Tags.Chat.TITLE)
+                title = rec.getString(Tags.Chat.TITLE),
+                kind = effectiveKind,
+                workspaceId = rec.getString(Tags.Chat.WORKSPACE_ID)
             )
         }.sortedByDescending { it.lastMessageTime ?: it.createdAt }
     }
@@ -163,45 +216,32 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
         export.chatId
     }
 
-    suspend fun updateChatTitle(chatId: String, title: String) = withContext(Dispatchers.IO) {
-        val chatRecords = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId)
-        val chatRec = chatRecords.firstOrNull() ?: return@withContext
-        val updated = UmsRecord.create()
-            .id(chatRec.id)
-            .putString(Tags.Chat.CHAT_ID, chatId)
-            .putTimestamp(Tags.Chat.CREATED_AT, chatRec.getTimestamp(Tags.Chat.CREATED_AT) ?: 0L)
-            .putString(Tags.Chat.TITLE, title)
-            .putTimestamp(Tags.Chat.LAST_MESSAGE_AT, chatRec.getTimestamp(Tags.Chat.LAST_MESSAGE_AT) ?: 0L)
-            .putInt(Tags.Chat.MESSAGE_COUNT, chatRec.getInt(Tags.Chat.MESSAGE_COUNT) ?: 0)
-        val modelId = chatRec.getString(Tags.Chat.PRIMARY_MODEL_ID)
-        if (modelId != null) updated.putString(Tags.Chat.PRIMARY_MODEL_ID, modelId)
-        val personaId = chatRec.getString(Tags.Chat.PRIMARY_PERSONA_ID)
-        if (personaId != null) updated.putString(Tags.Chat.PRIMARY_PERSONA_ID, personaId)
-        ums.put(chats, updated.build())
+    suspend fun updateChatTitle(chatId: String, title: String) = migrationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val chatRecords = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId)
+            val chatRec = chatRecords.firstOrNull() ?: return@withContext
+            val updated = chatRec.toBuilder()
+                .replaceStringTag(Tags.Chat.TITLE, title)
+                .build()
+            ums.put(chats, updated)
+        }
     }
 
     // ── Helpers ──
 
-    private fun updateChatStats(chatId: String) {
+    private suspend fun updateChatStats(chatId: String) = migrationMutex.withLock {
         val chatRecords = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId)
-        val chatRec = chatRecords.firstOrNull() ?: return
+        val chatRec = chatRecords.firstOrNull() ?: return@withLock
         val msgRecords = ums.queryString(messages, Tags.Message.CHAT_ID, chatId)
         val count = msgRecords.size
         val lastTime = msgRecords.mapNotNull { it.getTimestamp(Tags.Message.TIMESTAMP) }.maxOrNull()
             ?: System.currentTimeMillis()
 
-        val updated = UmsRecord.create()
-            .id(chatRec.id)
-            .putString(Tags.Chat.CHAT_ID, chatId)
-            .putTimestamp(Tags.Chat.CREATED_AT, chatRec.getTimestamp(Tags.Chat.CREATED_AT) ?: 0L)
-            .putString(Tags.Chat.TITLE, chatRec.getString(Tags.Chat.TITLE) ?: "")
-            .putTimestamp(Tags.Chat.LAST_MESSAGE_AT, lastTime)
-            .putInt(Tags.Chat.MESSAGE_COUNT, count)
-        val modelId = chatRec.getString(Tags.Chat.PRIMARY_MODEL_ID)
-        if (modelId != null) updated.putString(Tags.Chat.PRIMARY_MODEL_ID, modelId)
-        val personaId = chatRec.getString(Tags.Chat.PRIMARY_PERSONA_ID)
-        if (personaId != null) updated.putString(Tags.Chat.PRIMARY_PERSONA_ID, personaId)
-        ums.put(chats, updated.build())
+        val updated = chatRec.toBuilder()
+            .replaceTimestampTag(Tags.Chat.LAST_MESSAGE_AT, lastTime)
+            .replaceIntTag(Tags.Chat.MESSAGE_COUNT, count)
+            .build()
+        ums.put(chats, updated)
     }
 
     // ── Message serialization ──

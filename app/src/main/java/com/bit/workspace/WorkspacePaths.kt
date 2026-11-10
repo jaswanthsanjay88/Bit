@@ -21,6 +21,18 @@ object WorkspacePaths {
     }
 
     /**
+     * Resolves an explicit workspace root for rollback without guessing or falling back
+     * to recently modified directories. Returns null if rootName is blank or directory does not exist.
+     */
+    fun rollbackRootOrNull(ctx: Context, rootName: String?): File? {
+        if (rootName.isNullOrBlank()) return null
+        val workspacesDir = File(ctx.applicationContext.filesDir, "workspaces")
+        val candidate = File(workspacesDir, rootName)
+        val filesDir = File(candidate, "files")
+        return if (filesDir.exists() && filesDir.isDirectory) filesDir.canonicalFile else null
+    }
+
+    /**
      * Overload for testability and headless environments.
      */
     fun root(appFilesDir: File, rootName: String? = null): File {

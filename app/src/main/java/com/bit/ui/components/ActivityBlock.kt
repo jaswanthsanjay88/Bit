@@ -389,8 +389,8 @@ fun buildTraceStepsFromMessage(message: Messages): List<TraceStep> {
             ?.replace(Regex("""^-\s*\[.*?\]\s*"""), "")
             ?.replace("`", "")?.trim()
         val initialThoughtText = when {
-            rawThink.isNotBlank() -> rawThink
             cleanThink.isNotBlank() -> cleanThink
+            rawThink.isNotBlank() -> rawThink
             !planDesc.isNullOrBlank() -> planDesc
             queries.isNotEmpty() -> "Searching: ${queries.joinToString(", ")}"
             else -> null
@@ -437,8 +437,8 @@ fun buildTraceStepsFromMessage(message: Messages): List<TraceStep> {
     } else {
         // Non-search tools or thinking-only
         val thoughtText = when {
-            rawThink.isNotBlank() -> rawThink
             cleanThink.isNotBlank() -> cleanThink
+            rawThink.isNotBlank() -> rawThink
             else -> ""
         }
         if (thoughtText.isNotBlank()) {
