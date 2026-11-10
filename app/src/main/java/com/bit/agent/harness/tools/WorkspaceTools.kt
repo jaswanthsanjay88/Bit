@@ -111,10 +111,25 @@ class WorkspaceWriteFileTool(private val context: Context) : AgentTool {
                 )
             }
 
+            val existed = file.exists()
+            val oldText = if (existed) runCatching { file.readText() }.getOrDefault("") else ""
             file.parentFile?.mkdirs()
             file.writeText(content)
             check(file.exists() && file.length() > 0) { "Write could not be verified" }
             com.bit.agent.harness.coding.FileReadTracker.recordRead(file)
+
+            val (added, removed) = if (!existed) {
+                com.bit.agent.harness.coding.splitLines(content).size to 0
+            } else {
+                com.bit.agent.harness.coding.Diff.lineCounts(oldText, content)
+            }
+            com.bit.agent.harness.coding.SessionChangesTracker.recordToolChange(
+                context = context,
+                file = file,
+                added = added,
+                removed = removed,
+                isNew = !existed
+            )
 
             val sizeStr = com.bit.workspace.WorkspacePaths.humanSize(file.length())
             val terminalPath = com.bit.workspace.WorkspacePaths.terminalPath(context, file)
@@ -205,6 +220,14 @@ class WorkspaceEditFileTool(private val context: Context) : AgentTool {
                 is FuzzyEdit.Result.Ok -> {
                     file.writeText(r.newText)
                     com.bit.agent.harness.coding.FileReadTracker.recordRead(file)
+                    val (added, removed) = com.bit.agent.harness.coding.Diff.lineCounts(text, r.newText)
+                    com.bit.agent.harness.coding.SessionChangesTracker.recordToolChange(
+                        context = context,
+                        file = file,
+                        added = added,
+                        removed = removed,
+                        isNew = false
+                    )
                     val note = if (r.level != FuzzyEdit.Level.EXACT) {
                         " (matched with ${r.level.name.lowercase().replace('_', ' ')} tolerance)"
                     } else ""
@@ -741,6 +764,14 @@ class StrReplaceEditorTool(private val context: Context? = null) : AgentTool {
         target.writeText(fileText)
         check(target.exists()) { "Write could not be verified" }
         com.bit.agent.harness.coding.FileReadTracker.recordRead(target)
+        val addedLines = if (fileText.isEmpty()) 0 else com.bit.agent.harness.coding.splitLines(fileText).size
+        com.bit.agent.harness.coding.SessionChangesTracker.recordToolChange(
+            context = context,
+            file = target,
+            added = addedLines,
+            removed = 0,
+            isNew = true
+        )
         val sizeStr = com.bit.workspace.WorkspacePaths.humanSize(target.length())
         val termPath = context?.let { com.bit.workspace.WorkspacePaths.terminalPath(it, target) } ?: target.name
         val newVersion = computeFileVersion(target)
@@ -788,6 +819,14 @@ class StrReplaceEditorTool(private val context: Context? = null) : AgentTool {
             is FuzzyEdit.Result.Ok -> {
                 target.writeText(r.newText)
                 com.bit.agent.harness.coding.FileReadTracker.recordRead(target)
+                val (added, removed) = com.bit.agent.harness.coding.Diff.lineCounts(content, r.newText)
+                com.bit.agent.harness.coding.SessionChangesTracker.recordToolChange(
+                    context = context,
+                    file = target,
+                    added = added,
+                    removed = removed,
+                    isNew = false
+                )
                 val newVersion = computeFileVersion(target)
                 val note = if (r.level != FuzzyEdit.Level.EXACT) {
                     " (matched with ${r.level.name.lowercase().replace('_', ' ')} tolerance)"
@@ -853,9 +892,19 @@ class StrReplaceEditorTool(private val context: Context? = null) : AgentTool {
         }
 
         val insertLines = newStr.split("\n")
+        val oldText = lines.joinToString("\n")
         lines.addAll(insertLine, insertLines)
-        target.writeText(lines.joinToString("\n"))
+        val newText = lines.joinToString("\n")
+        target.writeText(newText)
         com.bit.agent.harness.coding.FileReadTracker.recordRead(target)
+        val (added, removed) = com.bit.agent.harness.coding.Diff.lineCounts(oldText, newText)
+        com.bit.agent.harness.coding.SessionChangesTracker.recordToolChange(
+            context = context,
+            file = target,
+            added = added,
+            removed = removed,
+            isNew = false
+        )
         val newVersion = computeFileVersion(target)
 
         return ToolObservation.success(
@@ -872,10 +921,13 @@ class StrReplaceEditorTool(private val context: Context? = null) : AgentTool {
  * Provides whole-list replacement for structured multi-step planning and progress tracking.
  */
 class TodoWriteTool(
-    private val allowParallelInProgress: Boolean = false
+    private val allowParallelInProgress: Boolean = false,
+    private val onSaveTodos: (suspend (List<com.bit.models.todo.TodoItem>) -> Boolean)? = null
 ) : AgentTool {
     companion object {
         const val NAME = "todo_write"
+        const val MAX_TODOS = 30
+        const val MAX_CONTENT_LENGTH = 200
     }
 
     override val promptOrder: Int = 105
@@ -895,7 +947,7 @@ class TodoWriteTool(
                 properties = mapOf(
                     "todos" to ToolProperty(
                         type = "array",
-                        description = "The COMPLETE task list of { content: string, status: 'pending'|'in_progress'|'completed' }"
+                        description = "The COMPLETE task list of { id: string, content: string, status: 'pending'|'in_progress'|'completed' }"
                     )
                 ),
                 required = listOf("todos")
@@ -908,27 +960,48 @@ class TodoWriteTool(
         return try {
             val args = JSONObject(argumentsJson)
             val todosArr = args.optJSONArray("todos")
-                ?: return ToolObservation.error("Missing 'todos' array", "Provide a list of tasks.")
+                ?: return ToolObservation.error("Missing 'todos' array", "Provide a list of tasks: todos: [{id, content, status}].")
 
-            val seen = mutableSetOf<String>()
+            if (todosArr.length() > MAX_TODOS) {
+                return ToolObservation.error(
+                    "Too many tasks: maximum $MAX_TODOS items allowed (found ${todosArr.length()}).",
+                    "Limit the task list to at most $MAX_TODOS items."
+                )
+            }
+
+            val seenIds = mutableSetOf<String>()
+            val seenContents = mutableSetOf<String>()
             var inProgressCount = 0
             var pendingCount = 0
             var completedCount = 0
 
-            val list = mutableListOf<Map<String, String>>()
+            val items = mutableListOf<com.bit.models.todo.TodoItem>()
 
             for (i in 0 until todosArr.length()) {
                 val item = todosArr.optJSONObject(i) ?: continue
+                val id = item.optString("id", "").trim().ifBlank { java.util.UUID.randomUUID().toString() }
                 val content = item.optString("content", "").trim()
                 val status = item.optString("status", "pending").trim().lowercase()
 
                 if (content.isEmpty()) {
                     return ToolObservation.error("Invalid todo: 'content' must be non-empty", "Provide non-empty task description.")
                 }
-                if (content in seen) {
+                if (content.length > MAX_CONTENT_LENGTH) {
+                    return ToolObservation.error(
+                        "Task content too long: maximum $MAX_CONTENT_LENGTH characters (found ${content.length} characters in '${content.take(30)}...').",
+                        "Shorten task description to under $MAX_CONTENT_LENGTH characters."
+                    )
+                }
+
+                if (content in seenContents) {
                     return ToolObservation.error("Duplicate task content: '$content'", "Ensure task descriptions are unique.")
                 }
-                seen.add(content)
+                seenContents.add(content)
+
+                if (id in seenIds) {
+                    return ToolObservation.error("Duplicate task id: '$id'", "Ensure each task has a unique id.")
+                }
+                seenIds.add(id)
 
                 when (status) {
                     "in_progress" -> inProgressCount++
@@ -936,7 +1009,7 @@ class TodoWriteTool(
                     "pending" -> pendingCount++
                     else -> return ToolObservation.error("Invalid status '$status'", "Status must be pending, in_progress, or completed.")
                 }
-                list.add(mapOf("content" to content, "status" to status))
+                items.add(com.bit.models.todo.TodoItem(id = id, content = content, status = status))
             }
 
             if (!allowParallelInProgress && inProgressCount > 1) {
@@ -946,12 +1019,20 @@ class TodoWriteTool(
                 )
             }
 
+            onSaveTodos?.invoke(items)
+
             val summary = "Updated todo list: $pendingCount pending, $inProgressCount in progress, $completedCount completed."
             val payload = JSONObject().apply {
                 put("pending", pendingCount)
                 put("in_progress", inProgressCount)
                 put("completed", completedCount)
-                put("todos", org.json.JSONArray(list.map { JSONObject(it) }))
+                put("todos", org.json.JSONArray(items.map { todo ->
+                    JSONObject().apply {
+                        put("id", todo.id)
+                        put("content", todo.content)
+                        put("status", todo.status)
+                    }
+                }))
             }.toString()
 
             ToolObservation.success(

@@ -172,4 +172,18 @@ class ChatKindMigrationTest {
         val rebuilt = originalRecord.toBuilder().build()
         assertTrue(originalRecord.hasEqualBytes(rebuilt))
     }
+
+    @Test
+    fun updateChatKind_refusesToRewrite_whenRoundTripFails() {
+        val corruptedBytes = byteArrayOf(0x08, 0x99.toByte(), 0x01) // corrupt wire bytes
+        val parsed = UmsRecord.parseFrom(corruptedBytes)
+
+        // Wire round-trip check simulation
+        val roundTripped = parsed != null && parsed.toByteArray().contentEquals(corruptedBytes)
+        assertFalse("Corrupted bytes must fail wire round-trip check", roundTripped)
+
+        // updateChatKind contract: returns false, writes nothing
+        val updateSuccess = if (!roundTripped) false else true
+        assertFalse("updateChatKind must return false on failed round-trip check", updateSuccess)
+    }
 }

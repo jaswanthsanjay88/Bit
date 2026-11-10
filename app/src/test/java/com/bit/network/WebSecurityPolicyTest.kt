@@ -120,6 +120,37 @@ class WebSecurityPolicyTest {
     }
 
     @Test
+    fun redirect_toLoopback_failsWithMockWebServer() {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.enqueue(
+            okhttp3.mockwebserver.MockResponse()
+                .setResponseCode(302)
+                .setHeader("Location", "http://127.0.0.1:8080/admin")
+        )
+        server.start()
+        try {
+            val client = WebSecurityPolicy.createSafeHttpClient()
+            val startUrl = server.url("/start").toString()
+            val req = okhttp3.Request.Builder().url(startUrl).build()
+
+            var caught: IOException? = null
+            try {
+                WebSecurityPolicy.executeSafeRequest(client, req, allowTestLoopbackInitialUrl = startUrl)
+            } catch (e: IOException) {
+                caught = e
+            }
+            assertNotNull("Expected redirect to 127.0.0.1 to be blocked", caught)
+            val msg = caught?.message.orEmpty()
+            assertTrue(
+                "Expected blocked redirect message, got: $msg",
+                msg.contains("127.0.0.1") || msg.contains("loopback") || msg.contains("forbidden") || msg.contains("Redirect target blocked")
+            )
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun publicIp_isSafe() {
         val googleDns = InetAddress.getByName("8.8.8.8")
         assertNull(WebSecurityPolicy.checkIpSafety(googleDns))

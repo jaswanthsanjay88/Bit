@@ -188,6 +188,10 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".automation.AutomationPauseReceiver"
+            android:exported="false" />
+
 
 
         <provider

@@ -243,6 +243,7 @@ sealed class Screen(val route: String) {
     object ConflictReview : Screen("conflict_review")
     object BackupSettings : Screen("backup_settings")
     object Workspace : Screen("workspace")
+    object Automations : Screen("automations")
     object SubagentSession : Screen("subagent_session?id={id}") {
         fun createRoute(id: String) = "subagent_session?id=$id"
     }
@@ -376,6 +377,9 @@ fun AppNavigation(
                     },
                     onWorkspaceClick = {
                         navController.navigate(Screen.Workspace.route)
+                    },
+                    onAutomationsClick = {
+                        navController.navigate(Screen.Automations.route)
                     },
                     onImageGenSetupNeeded = {
                         navController.navigate(Screen.ImageGenSetup.route)
@@ -569,6 +573,19 @@ fun AppNavigation(
         composable(Screen.Workspace.route) {
             com.bit.ui.screen.workspace.WorkspaceHostScreen(
                 onBack = { navController.popBackStack() }
+            )
+        }
+
+        // ============ AUTOMATIONS ============
+        composable(Screen.Automations.route) {
+            com.bit.ui.screen.automation.AutomationsScreen(
+                onBackClick = { navController.popBackStack() },
+                onOpenChat = { chatId ->
+                    chatViewModel.loadChat(chatId)
+                    navController.navigate(Screen.Chat.route) {
+                        launchSingleTop = true
+                    }
+                }
             )
         }
 

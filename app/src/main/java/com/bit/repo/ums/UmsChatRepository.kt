@@ -37,17 +37,27 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
 
     private val migrationMutex = Mutex()
+    val migrationLock get() = migrationMutex
     private val _isReady = MutableStateFlow(false)
     val isReady: StateFlow<Boolean> = _isReady
 
     fun init() {
         ums.ensureCollection(chats)
         ums.ensureCollection(messages)
+        ums.ensureCollection(UmsCollections.AUTOMATIONS)
+        ums.ensureCollection(UmsCollections.AUTOMATION_HISTORY)
+
         ums.addIndex(chats, Tags.Chat.CHAT_ID, UnifiedMemorySystem.WIRE_BYTES)
         ums.addIndex(chats, Tags.Chat.LAST_MESSAGE_AT, UnifiedMemorySystem.WIRE_FIXED64)
         ums.addIndex(messages, Tags.Message.MSG_ID, UnifiedMemorySystem.WIRE_BYTES)
         ums.addIndex(messages, Tags.Message.CHAT_ID, UnifiedMemorySystem.WIRE_BYTES)
         ums.addIndex(messages, Tags.Message.TIMESTAMP, UnifiedMemorySystem.WIRE_FIXED64)
+
+        ums.addIndex(UmsCollections.AUTOMATIONS, Tags.Automation.ID, UnifiedMemorySystem.WIRE_BYTES)
+        ums.addIndex(UmsCollections.AUTOMATIONS, Tags.Automation.ENABLED, UnifiedMemorySystem.WIRE_FIXED64)
+        ums.addIndex(UmsCollections.AUTOMATION_HISTORY, Tags.AutomationHistory.ID, UnifiedMemorySystem.WIRE_BYTES)
+        ums.addIndex(UmsCollections.AUTOMATION_HISTORY, Tags.AutomationHistory.TASK_ID, UnifiedMemorySystem.WIRE_BYTES)
+        ums.addIndex(UmsCollections.AUTOMATION_HISTORY, Tags.AutomationHistory.STARTED_AT, UnifiedMemorySystem.WIRE_FIXED64)
     }
 
     suspend fun runMigrationUnderLock(context: android.content.Context, settings: com.bit.data.AppSettingsDataStore): Boolean = migrationMutex.withLock {
@@ -63,7 +73,8 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
     suspend fun createChat(
         chatId: String = UUID.randomUUID().toString(),
         kind: String = "CHAT",
-        workspaceId: String? = null
+        workspaceId: String? = null,
+        origin: String = "user"
     ): String = migrationMutex.withLock {
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
@@ -74,6 +85,7 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
                 .putTimestamp(Tags.Chat.LAST_MESSAGE_AT, now)
                 .putInt(Tags.Chat.MESSAGE_COUNT, 0)
                 .putString(Tags.Chat.KIND, kind)
+                .putString(Tags.Chat.ORIGIN, origin)
             if (workspaceId != null) {
                 builder.putString(Tags.Chat.WORKSPACE_ID, workspaceId)
             }
@@ -93,13 +105,20 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
         }
     }
 
-    suspend fun updateChatKind(chatId: String, kind: String) = migrationMutex.withLock {
+    suspend fun updateChatKind(chatId: String, kind: String): Boolean = migrationMutex.withLock {
         withContext(Dispatchers.IO) {
-            val chatRec = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId).firstOrNull() ?: return@withContext
+            val chatRec = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId).firstOrNull() ?: return@withContext false
+            val rawBytes = chatRec.toByteArray()
+            val parsed = UmsRecord.parseFrom(rawBytes)
+            if (parsed == null || !parsed.toByteArray().contentEquals(rawBytes)) {
+                android.util.Log.e("UmsChatRepository", "Refusing to update kind for chat $chatId: record fails wire round-trip check.")
+                return@withContext false
+            }
             val updated = chatRec.toBuilder()
                 .replaceStringTag(Tags.Chat.KIND, kind)
                 .build()
             ums.put(chats, updated)
+            true
         }
     }
 
@@ -113,6 +132,26 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
                 builder.replaceStringTag(Tags.Chat.WORKSPACE_ID, "")
             }
             ums.put(chats, builder.build())
+        }
+    }
+
+    suspend fun getChatTodos(chatId: String): List<com.bit.models.todo.TodoItem> = withContext(Dispatchers.IO) {
+        val chatRec = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId).firstOrNull() ?: return@withContext emptyList()
+        val jsonStr = chatRec.getString(Tags.Chat.TODOS) ?: return@withContext emptyList()
+        runCatching {
+            json.decodeFromString<List<com.bit.models.todo.TodoItem>>(jsonStr)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun updateChatTodos(chatId: String, todos: List<com.bit.models.todo.TodoItem>): Boolean = migrationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val chatRec = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId).firstOrNull() ?: return@withContext false
+            val jsonStr = json.encodeToString(todos)
+            val updated = chatRec.toBuilder()
+                .replaceStringTag(Tags.Chat.TODOS, jsonStr)
+                .build()
+            ums.put(chats, updated)
+            true
         }
     }
 
@@ -133,7 +172,8 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
                 lastMessageTime = rec.getTimestamp(Tags.Chat.LAST_MESSAGE_AT),
                 title = rec.getString(Tags.Chat.TITLE),
                 kind = effectiveKind,
-                workspaceId = rec.getString(Tags.Chat.WORKSPACE_ID)
+                workspaceId = rec.getString(Tags.Chat.WORKSPACE_ID),
+                origin = rec.getString(Tags.Chat.ORIGIN) ?: "user"
             )
         }.sortedByDescending { it.lastMessageTime ?: it.createdAt }
     }

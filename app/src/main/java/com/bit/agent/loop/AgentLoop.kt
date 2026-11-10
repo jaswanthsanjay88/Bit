@@ -99,7 +99,8 @@ class AgentLoop(
     private val baseConfig: ProviderConfig? = null,
     private val contextBudgetTokens: Int = 131_072,
     private val approvalMode: com.bit.agent.approval.ApprovalMode = com.bit.agent.approval.ApprovalMode.DEFAULT,
-    private val sessionId: String = "default"
+    private val sessionId: String = "default",
+    val currentTodosProvider: (() -> List<com.bit.models.todo.TodoItem>)? = null
 ) {
     val alwaysAllowedPrefixes: MutableSet<String> = initialAllowedPrefixes.toMutableSet()
 
@@ -211,6 +212,7 @@ class AgentLoop(
         var exitReason = AgentLoopExitReason.FINAL_ANSWER
         var stoppedNotice: String? = null
         var autoContinuedLength = false
+        var hasNudgedUnfinishedTodos = false
 
         while (round < effectiveStepCap) {
             round++
@@ -361,6 +363,23 @@ class AgentLoop(
             }
 
             if (toolCallRequests.isEmpty()) {
+                val unfinished = currentTodosProvider?.invoke()?.filter { !it.isCompleted }.orEmpty()
+                if (unfinished.isNotEmpty() && !hasNudgedUnfinishedTodos && round < effectiveStepCap) {
+                    hasNudgedUnfinishedTodos = true
+                    val pendingSummary = unfinished.joinToString("\n") { "- (${it.status}) ${it.content}" }
+                    val partialText = textBuilder.toString().trim()
+                    if (partialText.isNotEmpty()) {
+                        messages.add(ChatMessage(id = "asst_nudge_${UUID.randomUUID()}", text = partialText, participant = Participant.MODEL))
+                    }
+                    messages.add(
+                        ChatMessage(
+                            id = "user_nudge_${UUID.randomUUID()}",
+                            text = "You have unfinished tasks:\n$pendingSummary\nPlease finish the remaining tasks or explain why they are incomplete before concluding.",
+                            participant = Participant.USER
+                        )
+                    )
+                    continue
+                }
                 finalText = textBuilder.toString().trim()
                 break
             }
@@ -585,7 +604,8 @@ class AgentLoop(
 
     companion object {
         val COMPACT_SLM_AGENT_PROMPT = """You are BIT Agent, a helpful software assistant.
-Inspect files before editing. Verify changes by executing tests or builds. Fix errors if any occur.""".trimIndent()
+Inspect files before editing. Verify changes by executing tests or builds. Fix errors if any occur.
+TASK PLANNING (todo_write): Use todo_write when a task has 3 or more distinct steps or the user lists several things. Create the list first, mark exactly one item in_progress, mark it completed right after finishing it, and never end a turn with items pending or in_progress without saying why. Do not use it for one-step requests.""".trimIndent()
 
         val DEFAULT_AGENT_SYSTEM_PROMPT = """You are BIT Agent, an autonomous software engineering assistant operating in an on-device Linux PRoot environment (/workspace).
 
@@ -594,7 +614,8 @@ CORE INVARIANTS:
 2. PROJECT MEMORY: You have access to /workspace/CLAUDE.md. Check and follow project instructions, commands, and conventions specified in CLAUDE.md. When you set up a new project or discover important commands/architecture, document them in /workspace/CLAUDE.md so future turns remember them.
 3. READ BEFORE EDIT: Always inspect a file using read_slice, workspace_read_file, or grep before editing it. Edits must be precise and match current file contents.
 4. STRUCTURED EXECUTION: workspace_shell returns exit_code, stdout, and stderr. An exit_code of 0 indicates success. Any non-zero exit_code indicates failure that you must inspect and address.
-5. FACTUALITY: Do not claim files exist, tests pass, or commands succeeded unless confirmed by tool observations.""".trimIndent()
+5. FACTUALITY: Do not claim files exist, tests pass, or commands succeeded unless confirmed by tool observations.
+6. TASK PLANNING (todo_write): Use todo_write when a task has 3 or more distinct steps or the user lists several things. Create the list first, mark exactly one item in_progress, mark it completed right after finishing it, and never end a turn with items pending or in_progress without saying why. Do not use it for one-step requests.""".trimIndent()
 
         val DEFAULT_GENERAL_SYSTEM_PROMPT = """You are BIT, a fast, knowledgeable, and helpful AI assistant.
 When answering questions that require current information, live facts, or web search:

@@ -325,6 +325,7 @@ fun BodyContent(
     val ttsModelLoaded by chatViewModel.ttsModelLoaded.collectAsStateWithLifecycle()
     val liveCodeDraft by chatViewModel.liveCodeDraft.collectAsStateWithLifecycle()
     val queuedMsgs by chatViewModel.queuedMessages.collectAsStateWithLifecycle()
+    val currentTodos by chatViewModel.currentTodos.collectAsStateWithLifecycle()
     val isAgentBrowsing by com.bit.browser.BitBrowserEngine.isAgentBrowsing.collectAsStateWithLifecycle()
     val activeBrowserUrl by com.bit.browser.BitBrowserEngine.activeUrl.collectAsStateWithLifecycle()
     val activeBrowserTitle by com.bit.browser.BitBrowserEngine.activeTitle.collectAsStateWithLifecycle()
@@ -726,6 +727,19 @@ fun BodyContent(
                                 )
                             }
                         }
+
+                        if (chatState.isGenerating && currentTodos.isNotEmpty()) {
+                            item(key = "active-todo-pinned-bar") {
+                                com.bit.ui.components.ActiveTodoPinnedBar(
+                                    todos = currentTodos,
+                                    isGenerating = true,
+                                    onToggle = { chatViewModel.toggleTodo(it) },
+                                    onAdd = { chatViewModel.addTodo(it) },
+                                    onEdit = { id, text -> chatViewModel.editTodoText(id, text) },
+                                    onDelete = { chatViewModel.deleteTodo(it) }
+                                )
+                            }
+                        }
                     }
 
                     if (chatState.error != null) {
@@ -919,6 +933,40 @@ private fun AssistantMessageRow(
             com.bit.ui.components.StepTimeline(
                 steps = traceSteps,
                 isStreamingAnswer = false
+            )
+        }
+
+        val hasTodoWrite = remember(msg.toolChainSteps) {
+            msg.toolChainSteps.orEmpty().any { it.toolName == "todo_write" }
+        }
+        val currentTodos by chatViewModel.currentTodos.collectAsStateWithLifecycle()
+        if (hasTodoWrite || (isLast && currentTodos.isNotEmpty())) {
+            com.bit.ui.components.ClaudeTodoCard(
+                todos = currentTodos,
+                onToggle = { chatViewModel.toggleTodo(it) },
+                onAdd = { chatViewModel.addTodo(it) },
+                onEdit = { id, text -> chatViewModel.editTodoText(id, text) },
+                onDelete = { chatViewModel.deleteTodo(it) },
+                modifier = Modifier.padding(horizontal = Standards.SpacingMd)
+            )
+        }
+
+        val turnFileChanges = remember(msg.msgId, msg.toolChainSteps) {
+            com.bit.agent.harness.coding.SessionChangesTracker.extractTurnFileChanges(msg.toolChainSteps.orEmpty())
+        }
+        if (turnFileChanges.isNotEmpty()) {
+            val context = LocalContext.current
+            val openEditor = com.bit.ui.screen.workspace.LocalOpenEditor.current
+            val wsRoot = remember(chatViewModel.currentWorkspaceId.value) {
+                com.bit.workspace.WorkspacePaths.rollbackRootOrNull(context, chatViewModel.currentWorkspaceId.value)
+            }
+            com.bit.ui.components.TurnEditedFilesCard(
+                changes = turnFileChanges,
+                workspaceRoot = wsRoot,
+                onOpenFile = { path -> openEditor.invoke(path) },
+                onUndoFile = { change -> chatViewModel.undoFile(change.relPath) },
+                onUndoAll = { chatViewModel.undoLastAgentTurn() },
+                modifier = Modifier.padding(horizontal = Standards.SpacingMd)
             )
         }
 

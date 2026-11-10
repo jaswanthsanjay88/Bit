@@ -200,9 +200,24 @@ class WorkspaceDetailViewModel @Inject constructor(
         return entry
     }
 
+    suspend fun createFolder(path: String): WorkspaceFileEntry {
+        val id = _workspaceId.value ?: error("No workspace loaded")
+        val entry = repository.createFolder(id, path, _currentArea.value)
+        loadFiles()
+        return entry
+    }
+
     fun deleteFile(entry: WorkspaceFileEntry) {
         val id = _workspaceId.value ?: return
         viewModelScope.launch {
+            val rootDir = repository.workspaceDir(id)
+            if (rootDir.exists()) {
+                com.bit.agent.harness.coding.ShadowGitManager.createSnapshot(
+                    rootDir,
+                    "delete_${entry.name}",
+                    "Before deleting ${entry.path}"
+                )
+            }
             repository.deleteFile(
                 id = id,
                 path = entry.path,
@@ -211,6 +226,15 @@ class WorkspaceDetailViewModel @Inject constructor(
             )
             loadFiles()
         }
+    }
+
+    fun countItemsInDirectory(path: String): Int {
+        val id = _workspaceId.value ?: return 0
+        val rootDir = repository.workspaceDir(id)
+        val target = java.io.File(rootDir, "files/$path")
+        return if (target.exists() && target.isDirectory) {
+            target.listFiles()?.size ?: 0
+        } else 0
     }
 
     fun importFile(fileName: String, inputStream: InputStream) {

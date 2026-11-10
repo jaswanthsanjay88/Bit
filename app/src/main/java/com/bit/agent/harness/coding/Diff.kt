@@ -169,54 +169,58 @@ object Diff {
      */
     suspend fun unified(oldText: String, newText: String, path: String): String =
         withContext(Dispatchers.Default) {
-            val oldLines = splitLines(oldText).take(MAX_LINES)
-            val newLines = splitLines(newText).take(MAX_LINES)
-            val ops = myers(oldLines, newLines)
+            unifiedSync(oldText, newText, path)
+        }
 
-            val sb = StringBuilder()
-            sb.append("--- ").append(if (oldText.isEmpty()) "/dev/null" else "a/$path").append('\n')
-            sb.append("+++ ").append(if (newText.isEmpty()) "/dev/null" else "b/$path").append('\n')
+    fun unifiedSync(oldText: String, newText: String, path: String): String {
+        val oldLines = splitLines(oldText).take(MAX_LINES)
+        val newLines = splitLines(newText).take(MAX_LINES)
+        val ops = myers(oldLines, newLines)
 
-            var equalRun = 0
-            var inChange = false
-            var skipped = false
-            for ((idx, op) in ops.withIndex()) {
-                val (mark, line) = op
-                if (mark == ' ') {
-                    if (inChange) {
-                        sb.append(mark).append(line).append('\n')
-                        equalRun++
-                        if (equalRun > CONTEXT) {
-                            val moreChanges = ops.drop(idx + 1).any { it.first != ' ' }
-                            if (moreChanges) {
-                                sb.append("  @@ … @@\n")
-                                skipped = true
-                            }
-                            inChange = false
-                            equalRun = 0
-                        }
-                    } else if (!skipped) {
-                        equalRun++
-                        if (equalRun > CONTEXT) {
+        val sb = StringBuilder()
+        sb.append("--- ").append(if (oldText.isEmpty()) "/dev/null" else "a/$path").append('\n')
+        sb.append("+++ ").append(if (newText.isEmpty()) "/dev/null" else "b/$path").append('\n')
+
+        var equalRun = 0
+        var inChange = false
+        var skipped = false
+        for ((idx, op) in ops.withIndex()) {
+            val (mark, line) = op
+            if (mark == ' ') {
+                if (inChange) {
+                    sb.append(mark).append(line).append('\n')
+                    equalRun++
+                    if (equalRun > CONTEXT) {
+                        val moreChanges = ops.drop(idx + 1).any { it.first != ' ' }
+                        if (moreChanges) {
                             sb.append("  @@ … @@\n")
                             skipped = true
-                        } else {
-                            sb.append(mark).append(line).append('\n')
                         }
+                        inChange = false
+                        equalRun = 0
                     }
-                    if (skipped) equalRun = 0
-                } else {
-                    inChange = true
-                    skipped = false
-                    equalRun = 0
-                    sb.append(mark).append(line).append('\n')
+                } else if (!skipped) {
+                    equalRun++
+                    if (equalRun > CONTEXT) {
+                        sb.append("  @@ … @@\n")
+                        skipped = true
+                    } else {
+                        sb.append(mark).append(line).append('\n')
+                    }
                 }
+                if (skipped) equalRun = 0
+            } else {
+                inChange = true
+                skipped = false
+                equalRun = 0
+                sb.append(mark).append(line).append('\n')
             }
-            if (oldLines.size >= MAX_LINES || newLines.size >= MAX_LINES) {
-                sb.append("  [diff truncated for preview]\n")
-            }
-            sb.toString()
         }
+        if (oldLines.size >= MAX_LINES || newLines.size >= MAX_LINES) {
+            sb.append("  [diff truncated for preview]\n")
+        }
+        return sb.toString()
+    }
 
     /** Counts of added/removed lines between [oldText] and [newText] (for "+N −M" chips). */
     fun lineCounts(oldText: String, newText: String): Pair<Int, Int> {

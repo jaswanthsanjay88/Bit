@@ -48,6 +48,11 @@ class SharedToolExecutor(
             return false
         }
 
+        // delete_folder: approval is required in every mode except TURBO; no "Always" grant
+        if (toolName == "delete_folder") {
+            return true
+        }
+
         val cmd = if (toolName == "workspace_shell") {
             AgentLoop.extractCommandString(argumentsJson)
         } else argumentsJson
@@ -87,7 +92,10 @@ class SharedToolExecutor(
             ApprovalMode.DEFAULT -> {
                 when {
                     ShellSafetyPolicy.isReadOnlyTool(toolName, cmd, workspaceRoot()) -> false
-                    toolName == "workspace_shell" -> !AgentLoop.isShellCommandAutoAllowed(cmd, alwaysAllowedPrefixes())
+                    toolName == "workspace_shell" -> {
+                        val isAutoAllowed = alwaysAllowedPrefixes().any { it.isNotBlank() && cmd.startsWith(it) }
+                        !isAutoAllowed
+                    }
                     toolName in setOf("browser_navigate", "browser_click", "browser_type", "browser_eval") -> true
                     else -> isToolSensitive(toolName, argumentsJson)
                 }
@@ -124,6 +132,21 @@ class SharedToolExecutor(
                 return ToolExecutionOutcome(
                     success = false,
                     result = blockedReason,
+                    isDenied = true,
+                    durationMs = 0L
+                )
+            }
+        }
+
+        // 2b. Auto mode containment check: in AUTO mode, any argument that resolves outside
+        // the workspace root (including ~, .., absolute paths, existing symlinks) must be hard-blocked.
+        if (mode == ApprovalMode.AUTO && toolName == "workspace_shell") {
+            val cmd = AgentLoop.extractCommandString(argumentsJson)
+            val outsideReason = ShellSafetyPolicy.checkOutsideWorkspace(cmd, workspaceRoot())
+            if (outsideReason != null) {
+                return ToolExecutionOutcome(
+                    success = false,
+                    result = outsideReason,
                     isDenied = true,
                     durationMs = 0L
                 )

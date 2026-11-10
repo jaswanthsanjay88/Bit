@@ -97,15 +97,21 @@ fun WorkspaceDetailPage(
     }
 
     var showCreateFileDialog by remember { mutableStateOf(false) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showCustomUrlDialog by remember { mutableStateOf(false) }
     var pendingConsentDistro by remember { mutableStateOf<com.bit.repo.LinuxDistro?>(null) }
     var pendingConsentCustomUrl by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var showProcessesSheet by remember { mutableStateOf(false) }
+    var showChangesSheet by remember { mutableStateOf(false) }
     var pendingDeleteFile by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
 
     val allProcesses by com.bit.workspace.WorkspaceProcessManager.processes.collectAsStateWithLifecycle()
     val activeProcessesCount = remember(allProcesses, workspaceId) {
         allProcesses.count { it.workspaceId == workspaceId && it.status == com.bit.workspace.WorkspaceProcessStatus.RUNNING }
+    }
+    val allSessionChanges by com.bit.agent.harness.coding.SessionChangesTracker.changes.collectAsStateWithLifecycle()
+    val activeChanges = remember(allSessionChanges, workspaceId) {
+        com.bit.agent.harness.coding.SessionChangesTracker.getChanges(workspaceId).filter { !it.isDeleted }
     }
 
     // SAF Import Launcher
@@ -359,6 +365,15 @@ fun WorkspaceDetailPage(
                             bitHaptics.pop()
                             showCreateFileDialog = true
                         },
+                        onNewFolder = {
+                            bitHaptics.pop()
+                            showCreateFolderDialog = true
+                        },
+                        activeChanges = activeChanges,
+                        onOpenChanges = {
+                            bitHaptics.selection()
+                            showChangesSheet = true
+                        },
                         onImport = {
                             bitHaptics.pop()
                             importLauncher.launch(arrayOf("*/*"))
@@ -409,11 +424,18 @@ fun WorkspaceDetailPage(
                 Text(if (target.isDirectory) "Delete Folder?" else "Delete File?")
             },
             text = {
+                val itemCount = remember(target.path) {
+                    if (target.isDirectory) viewModel.countItemsInDirectory(target.path) else 0
+                }
                 Text(
-                    if (target.isDirectory)
-                        "Are you sure you want to permanently delete folder \"${target.name}\" and all containing files? This cannot be undone."
-                    else
-                        "Are you sure you want to permanently delete \"${target.name}\"? This cannot be undone."
+                    if (target.isDirectory) {
+                        if (itemCount > 0)
+                            "Are you sure you want to permanently delete \"${target.name}\" and its $itemCount items? A ShadowGit backup snapshot will be created before deletion."
+                        else
+                            "Are you sure you want to permanently delete empty folder \"${target.name}\"?"
+                    } else {
+                        "Are you sure you want to permanently delete \"${target.name}\"? A ShadowGit backup snapshot will be created before deletion."
+                    }
                 )
             },
             confirmButton = {
@@ -585,8 +607,14 @@ fun WorkspaceDetailPage(
                         if (newFileName.isNotBlank()) {
                             val relPath = if (currentPath.isBlank()) newFileName.trim() else "$currentPath/${newFileName.trim()}"
                             scope.launch {
-                                viewModel.writeText(relPath, initialContent)
-                                showCreateFileDialog = false
+                                runCatching {
+                                    viewModel.writeText(relPath, initialContent)
+                                }.onSuccess { entry ->
+                                    showCreateFileDialog = false
+                                    editingFile = entry
+                                }.onFailure { e ->
+                                    Toast.makeText(context, "Failed to create file: ${e.message}", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
                     },
@@ -603,6 +631,51 @@ fun WorkspaceDetailPage(
         )
     }
 
+    // Create Folder Dialog
+    if (showCreateFolderDialog) {
+        var newFolderName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false },
+            title = { Text("New Folder") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    label = { Text("Folder name (e.g. src, components)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (newFolderName.isNotBlank()) {
+                            val relPath = if (currentPath.isBlank()) newFolderName.trim() else "$currentPath/${newFolderName.trim()}"
+                            scope.launch {
+                                runCatching {
+                                    viewModel.createFolder(relPath)
+                                }.onSuccess {
+                                    showCreateFolderDialog = false
+                                }.onFailure { e ->
+                                    Toast.makeText(context, "Failed to create folder: ${e.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Create")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolderDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (showProcessesSheet) {
         WorkspaceProcessesSheet(
             workspace = ws,
@@ -610,6 +683,20 @@ fun WorkspaceDetailPage(
             onOpenTerminal = { targetProcId ->
                 showProcessesSheet = false
                 onOpenTerminal(ws, targetProcId)
+            }
+        )
+    }
+
+    if (showChangesSheet) {
+        WorkspaceChangesSheet(
+            workspaceId = workspaceId,
+            workspace = ws,
+            onDismiss = { showChangesSheet = false },
+            onOpenFile = { entry ->
+                editingFile = entry
+            },
+            onChangesReverted = {
+                viewModel.loadWorkspace(workspaceId)
             }
         )
     }
@@ -1300,11 +1387,15 @@ private fun FilesTabContent(
     onGoUp: () -> Unit,
     onRefresh: () -> Unit,
     onNewFile: () -> Unit,
+    onNewFolder: () -> Unit,
+    activeChanges: List<com.bit.agent.harness.coding.SessionFileChange> = emptyList(),
+    onOpenChanges: () -> Unit = {},
     onImport: () -> Unit,
     onOpenFile: (WorkspaceFileEntry) -> Unit,
     onExportFile: (WorkspaceFileEntry) -> Unit,
     onDeleteFile: (WorkspaceFileEntry) -> Unit,
 ) {
+    val statusSuccess = WorkspaceStatusColors.success()
     Column(modifier = Modifier.fillMaxSize()) {
         // Storage Area Toggle Chips
         Row(
@@ -1366,12 +1457,73 @@ private fun FilesTabContent(
                     IconButton(onClick = onNewFile) {
                         Icon(Icons.Rounded.Add, contentDescription = "New File")
                     }
+                    IconButton(onClick = onNewFolder) {
+                        Icon(TnIcons.FolderPlus, contentDescription = "New Folder")
+                    }
                     IconButton(onClick = onImport) {
                         Icon(Icons.Rounded.FileUpload, contentDescription = "Import")
                     }
                 }
                 IconButton(onClick = onRefresh) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
+                }
+            }
+        }
+
+        if (currentArea == WorkspaceStorageArea.FILES && activeChanges.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenChanges)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = TnIcons.Difference,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = statusSuccess
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "${activeChanges.size} ${if (activeChanges.size == 1) "file" else "files"} changed",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    val totalAdded = activeChanges.sumOf { it.added }
+                    val totalRemoved = activeChanges.sumOf { it.removed }
+                    if (totalAdded > 0) {
+                        Text(
+                            text = "+$totalAdded",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = statusSuccess
+                        )
+                    }
+                    if (totalRemoved > 0) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "-$totalRemoved",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        imageVector = TnIcons.ChevronRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                    )
                 }
             }
         }
@@ -1458,6 +1610,13 @@ private fun FilesTabContent(
                         else -> ItemPosition.MIDDLE
                     }
 
+                    val change = remember(activeChanges, entry.path) {
+                        activeChanges.firstOrNull {
+                            it.relPath == entry.path ||
+                            it.relPath.endsWith("/${entry.path}") ||
+                            entry.path.endsWith("/${it.relPath}")
+                        }
+                    }
                     PhysicsSwipeToDelete(
                         onDelete = {
                             onDeleteFile(entry)
@@ -1467,6 +1626,7 @@ private fun FilesTabContent(
                     ) { cardShape ->
                         FileEntryRow(
                             entry = entry,
+                            change = change,
                             shape = cardShape,
                             onClick = {
                                 if (entry.isDirectory) {
@@ -1488,6 +1648,7 @@ private fun FilesTabContent(
 @Composable
 private fun FileEntryRow(
     entry: WorkspaceFileEntry,
+    change: com.bit.agent.harness.coding.SessionFileChange? = null,
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(14.dp),
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -1495,6 +1656,9 @@ private fun FileEntryRow(
     onDelete: () -> Unit,
 ) {
     var showMenu by remember { mutableStateOf(false) }
+    val hasChange = change != null && !entry.isDirectory
+    val greenColor = WorkspaceStatusColors.success()
+    val itemIcon = fileIconFor(entry.name, entry.isDirectory)
 
     Surface(
         modifier = modifier
@@ -1513,14 +1677,18 @@ private fun FileEntryRow(
         ) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = if (entry.isDirectory) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = if (entry.isDirectory) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                        else if (hasChange) greenColor.copy(alpha = 0.15f)
+                        else MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier.size(38.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = if (entry.isDirectory) TnIcons.Folder else TnIcons.Code,
+                        imageVector = itemIcon,
                         contentDescription = null,
-                        tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary
+                               else if (hasChange) greenColor
+                               else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -1533,7 +1701,7 @@ private fun FileEntryRow(
                     text = entry.name,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = if (entry.isDirectory) FontWeight.SemiBold else FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (hasChange) greenColor else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1542,6 +1710,27 @@ private fun FileEntryRow(
                         text = formatFileSize(entry.sizeBytes),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (hasChange) {
+                if (change!!.added > 0) {
+                    Text(
+                        text = "+${change.added}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = greenColor,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+                }
+                if (change.removed > 0) {
+                    Text(
+                        text = "-${change.removed}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(end = 4.dp)
                     )
                 }
             }

@@ -496,7 +496,7 @@ class WebSearchPlugin(private val context: Context) : SuperPlugin {
                 .header("Accept", "text/html,application/xhtml+xml,*/*")
                 .get()
                 .build()
-            safeClient.newCall(req).execute().use { resp ->
+            com.bit.network.WebSecurityPolicy.executeSafeRequest(safeClient, req).use { resp ->
                 if (resp.isSuccessful) resp.body?.string() else null
             }
         } catch (_: Exception) {

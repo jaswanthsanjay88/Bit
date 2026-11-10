@@ -167,14 +167,70 @@ object WebSecurityPolicy {
     }
 
     /**
-     * Build an OkHttpClient pinned with SafeDns and RedirectValidationInterceptor.
+     * Build an OkHttpClient pinned with SafeDns and with automatic redirects disabled
+     * so that all redirect hops must be manually followed and validated.
      */
     fun createSafeHttpClient(): OkHttpClient {
         return OkHttpClient.Builder()
             .dns(SafeDns())
-            .addInterceptor(RedirectValidationInterceptor())
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
+    }
+
+    /**
+     * Executes an HTTP request following redirects manually hop-by-hop.
+     * Validates each redirect target with WebSecurityPolicy.
+     * Throws IOException if any target is blocked (e.g. 127.0.0.1, private IP, bit.workspace).
+     */
+    fun executeSafeRequest(
+        client: OkHttpClient = createSafeHttpClient(),
+        initialRequest: okhttp3.Request,
+        maxHops: Int = 10,
+        allowTestLoopbackInitialUrl: String? = null
+    ): Response {
+        var currentRequest = initialRequest
+        var hops = 0
+
+        while (true) {
+            val urlStr = currentRequest.url.toString()
+            if (allowTestLoopbackInitialUrl == null || urlStr != allowTestLoopbackInitialUrl) {
+                val safetyErr = checkUrlSafety(urlStr)
+                if (safetyErr != null) {
+                    throw IOException(safetyErr)
+                }
+            }
+
+            val response = client.newCall(currentRequest).execute()
+            if (response.isRedirect || response.code in 300..399) {
+                hops++
+                if (hops > maxHops) {
+                    response.close()
+                    throw IOException("Too many redirects (max $maxHops)")
+                }
+                val location = response.header("Location")
+                if (location.isNullOrBlank()) {
+                    return response
+                }
+                val targetUrl = currentRequest.url.resolve(location)
+                    ?: run {
+                        response.close()
+                        throw IOException("Invalid redirect Location header: '$location'")
+                    }
+                val targetSafetyErr = checkUrlSafety(targetUrl.toString())
+                if (targetSafetyErr != null) {
+                    response.close()
+                    throw IOException("Redirect target blocked: $targetSafetyErr")
+                }
+
+                response.close()
+                currentRequest = currentRequest.newBuilder()
+                    .url(targetUrl)
+                    .build()
+                continue
+            }
+
+            return response
+        }
     }
 }

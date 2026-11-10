@@ -81,6 +81,7 @@ fun HomeDrawerScreen(
     onVaultManagerClick: () -> Unit,
     onStoreClick: () -> Unit,
     onWorkspaceClick: () -> Unit = {},
+    onAutomationsClick: () -> Unit = {},
     chatViewModel: com.bit.viewmodel.ChatViewModel,
     viewModel: ChatListViewModel = hiltViewModel(),
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -296,6 +297,23 @@ fun HomeDrawerScreen(
                     )
                 }
 
+                // Automations
+                NavigationDrawerItem(
+                    label = { Text("Automations", style = MaterialTheme.typography.bodyMedium) },
+                    icon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                    selected = false,
+                    onClick = {
+                        haptics.pop()
+                        onAutomationsClick()
+                    },
+                    shape = RoundedCornerShape(24.dp),
+                    colors = NavigationDrawerItemDefaults.colors(
+                        unselectedContainerColor = Color.Transparent,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                )
+
                 // Memory Vault: accessible across all modes
                 NavigationDrawerItem(
                     label = { Text("Memory Vault", style = MaterialTheme.typography.bodyMedium) },
@@ -404,19 +422,25 @@ private fun ChatList(
                       (searchQuery.isBlank() || it.title?.contains(searchQuery, ignoreCase = true) == true) }
     }
 
-    // 2. Group chats chronologically (Pinned / Today / Yesterday / Previous 7 days / Older)
+    // 2. Group chats chronologically (Pinned / Today / Yesterday / Previous 7 days / Older / Automations)
     val groupedChats = remember(nonEmptyChats, pinnedChatIds) {
         val groups = linkedMapOf<String, MutableList<ChatInfo>>()
-        
-        val pinned = nonEmptyChats.filter { pinnedChatIds.contains(it.chatId) }
+        val automationChats = nonEmptyChats.filter { it.origin == "automation" }
+        val userChats = nonEmptyChats.filter { it.origin != "automation" }
+
+        val pinned = userChats.filter { pinnedChatIds.contains(it.chatId) }
         if (pinned.isNotEmpty()) {
             groups["Pinned"] = pinned.toMutableList()
         }
 
-        val unpinned = nonEmptyChats.filterNot { pinnedChatIds.contains(it.chatId) }
+        val unpinned = userChats.filterNot { pinnedChatIds.contains(it.chatId) }
         for (chat in unpinned) {
             val groupKey = getChatDateGroup(chat.lastMessageTime ?: chat.createdAt)
             groups.getOrPut(groupKey) { mutableListOf() }.add(chat)
+        }
+
+        if (automationChats.isNotEmpty()) {
+            groups["Automations"] = automationChats.toMutableList()
         }
         groups
     }

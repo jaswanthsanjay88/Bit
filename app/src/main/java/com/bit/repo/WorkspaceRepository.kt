@@ -523,6 +523,15 @@ print("Or ask AI to execute scripts in this workspace.")
         manager.writeText(workspace.root, path, text, overwrite)
     }
 
+    suspend fun createFolder(
+        id: String,
+        path: String,
+        area: WorkspaceStorageArea = WorkspaceStorageArea.FILES,
+    ): WorkspaceFileEntry = withContext(Dispatchers.IO) {
+        val workspace = dao.getById(id) ?: error("Workspace not found")
+        manager.createFolder(workspace.root, path, area)
+    }
+
     suspend fun listFiles(
         id: String,
         path: String = "",

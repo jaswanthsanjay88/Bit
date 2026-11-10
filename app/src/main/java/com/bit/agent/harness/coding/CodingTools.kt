@@ -198,6 +198,7 @@ class EditFileSliceTool(
             shadowGit.createSnapshot(root, "turn_${System.currentTimeMillis()}", "Before edit $path ($startLine..$endLine)")
 
             // 4. Perform line slice replacement
+            val oldText = lines.joinToString("\n")
             val replacementLines = newContent.lines()
             val updated = mutableListOf<String>()
             updated.addAll(lines.subList(0, startLine - 1))
@@ -205,9 +206,19 @@ class EditFileSliceTool(
             if (endLine < totalLines) {
                 updated.addAll(lines.subList(endLine, totalLines))
             }
+            val newText = updated.joinToString("\n")
 
-            file.writeText(updated.joinToString("\n"), Charsets.UTF_8)
+            file.writeText(newText, Charsets.UTF_8)
             FileReadTracker.recordRead(file)
+
+            val (added, removed) = Diff.lineCounts(oldText, newText)
+            SessionChangesTracker.recordToolChange(
+                context = context,
+                file = file,
+                added = added,
+                removed = removed,
+                isNew = false
+            )
 
             ToolObservation.success(
                 summary = "Updated lines $startLine..$endLine in ${file.name}",

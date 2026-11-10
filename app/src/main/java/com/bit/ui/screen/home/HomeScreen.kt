@@ -59,6 +59,7 @@ fun HomeScreen(
     onSettingsClick: () -> Unit,
     onVaultManagerClick: () -> Unit,
     onWorkspaceClick: () -> Unit = {},
+    onAutomationsClick: () -> Unit = {},
     onImageGenSetupNeeded: () -> Unit,
     onModelSelectedNavigate: (Model) -> Unit = {},
     chatViewModel: ChatViewModel,
@@ -185,6 +186,10 @@ fun HomeScreen(
                     onWorkspaceClick = {
                         drawerState.close()
                         onWorkspaceClick()
+                    },
+                    onAutomationsClick = {
+                        drawerState.close()
+                        onAutomationsClick()
                     },
                     onChatSelected = {
                         chatViewModel.loadChat(it)

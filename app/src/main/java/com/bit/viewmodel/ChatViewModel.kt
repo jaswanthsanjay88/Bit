@@ -196,6 +196,73 @@ class ChatViewModel @Inject constructor(
     private val _queuedMessages = MutableStateFlow<List<com.bit.ui.components.QueuedMessageItem>>(emptyList())
     val queuedMessages: StateFlow<List<com.bit.ui.components.QueuedMessageItem>> = _queuedMessages.asStateFlow()
 
+    // ── Persistent Todo task list per chat ──
+    private val _currentTodos = MutableStateFlow<List<com.bit.models.todo.TodoItem>>(emptyList())
+    val currentTodos: StateFlow<List<com.bit.models.todo.TodoItem>> = _currentTodos.asStateFlow()
+
+    fun toggleTodo(todoId: String) {
+        val cid = _currentChatId.value ?: return
+        val list = _currentTodos.value
+        val updated = list.map { todo ->
+            if (todo.id == todoId) {
+                val nextStatus = if (todo.isCompleted) "pending" else "completed"
+                todo.copy(status = nextStatus)
+            } else todo
+        }
+        _currentTodos.value = updated
+        viewModelScope.launch {
+            VaultManager.chatRepo?.updateChatTodos(cid, updated)
+        }
+    }
+
+    fun updateTodosFromAgent(todos: List<com.bit.models.todo.TodoItem>) {
+        val cid = _currentChatId.value ?: return
+        _currentTodos.value = todos
+        viewModelScope.launch {
+            VaultManager.chatRepo?.updateChatTodos(cid, todos)
+        }
+    }
+
+    fun addTodo(content: String) {
+        val cid = _currentChatId.value ?: return
+        val trimmed = content.trim().take(com.bit.agent.harness.tools.TodoWriteTool.MAX_CONTENT_LENGTH)
+        if (trimmed.isEmpty()) return
+        val list = _currentTodos.value
+        if (list.size >= com.bit.agent.harness.tools.TodoWriteTool.MAX_TODOS) return
+        val newItem = com.bit.models.todo.TodoItem(
+            id = java.util.UUID.randomUUID().toString(),
+            content = trimmed,
+            status = "pending"
+        )
+        val updated = list + newItem
+        _currentTodos.value = updated
+        viewModelScope.launch {
+            VaultManager.chatRepo?.updateChatTodos(cid, updated)
+        }
+    }
+
+    fun editTodoText(id: String, newContent: String) {
+        val cid = _currentChatId.value ?: return
+        val trimmed = newContent.trim().take(com.bit.agent.harness.tools.TodoWriteTool.MAX_CONTENT_LENGTH)
+        if (trimmed.isEmpty()) return
+        val list = _currentTodos.value
+        val updated = list.map { if (it.id == id) it.copy(content = trimmed) else it }
+        _currentTodos.value = updated
+        viewModelScope.launch {
+            VaultManager.chatRepo?.updateChatTodos(cid, updated)
+        }
+    }
+
+    fun deleteTodo(id: String) {
+        val cid = _currentChatId.value ?: return
+        val list = _currentTodos.value
+        val updated = list.filterNot { it.id == id }
+        _currentTodos.value = updated
+        viewModelScope.launch {
+            VaultManager.chatRepo?.updateChatTodos(cid, updated)
+        }
+    }
+
     fun enqueueMessage(text: String) {
         if (text.isBlank()) return
         val item = com.bit.ui.components.QueuedMessageItem(
@@ -302,12 +369,21 @@ class ChatViewModel @Inject constructor(
         // Toggling mode must stop any running tool execution for that chat
         stop(isSwitchingChat = false)
         viewModelScope.launch {
-            appSettings.updateAgentModeEnabled(enabled)
             val activeId = _currentChatId.value
             if (!activeId.isNullOrBlank()) {
                 val newKind = if (enabled) "AGENT" else "CHAT"
-                VaultManager.chatRepo?.updateChatKind(activeId, newKind)
+                val repo = VaultManager.chatRepo
+                if (repo != null) {
+                    val success = repo.updateChatKind(activeId, newKind)
+                    if (!success) {
+                        withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(appContext, "This chat can't be switched", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        return@launch
+                    }
+                }
             }
+            appSettings.updateAgentModeEnabled(enabled)
         }
     }
 
@@ -383,9 +459,10 @@ class ChatViewModel @Inject constructor(
     }
 
     fun undoLastAgentTurn(rootName: String? = null, customRoot: java.io.File? = null): Boolean {
-        val root = customRoot ?: com.bit.workspace.WorkspacePaths.rollbackRootOrNull(appContext, rootName)
+        val effectiveRootName = rootName ?: _currentWorkspaceId.value
+        val root = customRoot ?: com.bit.workspace.WorkspacePaths.rollbackRootOrNull(appContext, effectiveRootName)
         if (root == null) {
-            android.util.Log.w("ChatViewModel", "undoLastAgentTurn aborted: chat has no known workspace root (rootName=$rootName). Never guessing a root.")
+            android.util.Log.w("ChatViewModel", "undoLastAgentTurn aborted: chat has no known workspace root (rootName=$effectiveRootName). Never guessing a root.")
             return false
         }
         val success = com.bit.agent.harness.coding.ShadowGitManager.rollback(root)
@@ -400,6 +477,26 @@ class ChatViewModel @Inject constructor(
             _turnUi.value = null
             _toolChainSteps.value = emptyList()
             _liveCodeDraft.value = null
+        }
+        return success
+    }
+
+    fun undoFile(relPath: String, rootName: String? = null, customRoot: java.io.File? = null): Boolean {
+        val effectiveRootName = rootName ?: _currentWorkspaceId.value
+        val root = customRoot ?: com.bit.workspace.WorkspacePaths.rollbackRootOrNull(appContext, effectiveRootName)
+        if (root == null) {
+            android.util.Log.w("ChatViewModel", "undoFile aborted: chat has no known workspace root (rootName=$effectiveRootName).")
+            return false
+        }
+        val success = com.bit.agent.harness.coding.ShadowGitManager.rollbackFile(root, relPath)
+        if (success) {
+            val norm = relPath.replace('\\', '/').trimStart('/')
+            effectiveRootName?.let { wsId ->
+                com.bit.agent.harness.coding.SessionChangesTracker.removeChange(wsId, norm)
+            }
+            _currentChatId.value?.let { cid ->
+                com.bit.agent.harness.coding.SessionChangesTracker.removeChange(cid, norm)
+            }
         }
         return success
     }
@@ -607,6 +704,9 @@ class ChatViewModel @Inject constructor(
 
     private val _currentChatId = MutableStateFlow<String?>(null)
     val currentChatId: StateFlow<String?> = _currentChatId
+
+    private val _currentWorkspaceId = MutableStateFlow<String?>(null)
+    val currentWorkspaceId: StateFlow<String?> = _currentWorkspaceId
 
     private val isNewConversation: Boolean get() = _currentChatId.value == null
 
@@ -1097,6 +1197,7 @@ class ChatViewModel @Inject constructor(
 
         _currentChatId.value?.let { com.bit.agent.approval.RememberedGrants.clear(it) }
         _currentChatId.value = null
+        _currentWorkspaceId.value = null
         _allMessages.clear()
         _selectedBranches.clear()
         _messages.clear()
@@ -1125,6 +1226,7 @@ class ChatViewModel @Inject constructor(
         _currentRagResults.value = emptyList()
         _promptEditState.value = null
         _turnUi.value = null
+        _currentTodos.value = emptyList()
         AppStateManager.setHasMessages(false)
         AppStateManager.setGenerationComplete()
         AppStateManager.chatRefreshed()
@@ -1167,8 +1269,16 @@ class ChatViewModel @Inject constructor(
                 // Sync agent mode to the loaded chat's kind
                 val currentChat = VaultManager.chatRepo?.getAllChats()?.firstOrNull { it.chatId == chatId }
                 if (currentChat != null) {
+                    _currentWorkspaceId.value = currentChat.workspaceId
                     val isAgent = (currentChat.kind == "AGENT")
                     appSettings.updateAgentModeEnabled(isAgent)
+                    if (isAgent) {
+                        _currentTodos.value = VaultManager.chatRepo?.getChatTodos(chatId).orEmpty()
+                    } else {
+                        _currentTodos.value = emptyList()
+                    }
+                } else {
+                    _currentTodos.value = emptyList()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load chat: ${e.message}")
@@ -2150,7 +2260,18 @@ class ChatViewModel @Inject constructor(
         contextBudgetTokens: Int = 131_072
     ): com.bit.agent.loop.AgentLoop {
         val rootDir = com.bit.workspace.WorkspacePaths.root(appContext)
-        val tools = harnessEngine.toolRegistry?.tools() ?: emptyList()
+        val baseTools = harnessEngine.toolRegistry?.tools() ?: emptyList()
+        val tools = baseTools.map { tool ->
+            if (tool is com.bit.agent.harness.tools.TodoWriteTool) {
+                com.bit.agent.harness.tools.TodoWriteTool(
+                    allowParallelInProgress = false,
+                    onSaveTodos = { items ->
+                        updateTodosFromAgent(items)
+                        true
+                    }
+                )
+            } else tool
+        }
         return com.bit.agent.loop.AgentLoop(
             provider = provider,
             tools = tools,
@@ -2160,7 +2281,8 @@ class ChatViewModel @Inject constructor(
             baseConfig = baseConfig,
             contextBudgetTokens = contextBudgetTokens,
             approvalMode = approvalMode.value,
-            sessionId = _currentChatId.value ?: "default"
+            sessionId = _currentChatId.value ?: "default",
+            currentTodosProvider = { _currentTodos.value }
         )
     }
 
@@ -2389,11 +2511,16 @@ class ChatViewModel @Inject constructor(
                 } else {
                     com.bit.agent.loop.AgentLoop.DEFAULT_AGENT_SYSTEM_PROMPT
                 }
-                if (assembledPrompt.isNotBlank()) {
+                val todosSnippet = if (_currentTodos.value.isNotEmpty()) {
+                    val formatted = _currentTodos.value.joinToString("\n") { "- [${if (it.isCompleted) "x" else " "}] (${it.status}) ${it.content} (id: ${it.id})" }
+                    "\n\nCurrent Task List (keep updated via todo_write):\n$formatted\n"
+                } else ""
+                val combined = if (assembledPrompt.isNotBlank()) {
                     "$agentBase\n\n$assembledPrompt"
                 } else {
                     agentBase
                 }
+                combined + todosSnippet
             } else {
                 assembledPrompt
             }
@@ -2499,6 +2626,26 @@ class ChatViewModel @Inject constructor(
                                 )
                             }
                         }
+                    }
+                    if (toolName == "todo_write" && success) {
+                        try {
+                            val jo = JSONObject(output)
+                            val arr = jo.optJSONArray("todos")
+                            if (arr != null) {
+                                val list = mutableListOf<com.bit.models.todo.TodoItem>()
+                                for (ti in 0 until arr.length()) {
+                                    val itemObj = arr.optJSONObject(ti) ?: continue
+                                    list.add(
+                                        com.bit.models.todo.TodoItem(
+                                            id = itemObj.optString("id", java.util.UUID.randomUUID().toString()),
+                                            content = itemObj.optString("content", ""),
+                                            status = itemObj.optString("status", "pending")
+                                        )
+                                    )
+                                }
+                                updateTodosFromAgent(list)
+                            }
+                        } catch (_: Exception) {}
                     }
                     val chips = when (uiModel) {
                         is com.bit.agent.presentation.ToolUiModel.WebSearchUi -> uiModel.results.map { s ->

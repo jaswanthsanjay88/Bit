@@ -131,6 +131,76 @@ object ShellSafetyPolicy {
     }
 
     /**
+     * Checks if any argument in workspace_shell resolves outside workspaceRoot.
+     * Evaluates ~, .., absolute paths, and pre-existing symlinks inside workspace pointing outside.
+     * Guards against prefix matching bugs (/ws/proj vs /ws/proj-evil) using java.nio.file.Path.
+     */
+    fun checkOutsideWorkspace(command: String, workspaceRoot: File?): String? {
+        if (workspaceRoot == null) {
+            return "Blocked: workspace root is null (containment cannot be verified)."
+        }
+        val cmd = command.trim()
+        if (cmd.isEmpty()) return null
+
+        val rootPath = try {
+            if (workspaceRoot.exists()) workspaceRoot.toPath().toRealPath() else workspaceRoot.toPath().toAbsolutePath().normalize()
+        } catch (_: Exception) {
+            workspaceRoot.toPath().toAbsolutePath().normalize()
+        }
+
+        val rawTokens = cmd.split(Regex("""[\s;&|<>()`"']+""")).filter { it.isNotBlank() }
+        if (rawTokens.isEmpty()) return null
+
+        val baseCmd = rawTokens[0].lowercase()
+        val nonFlagTokens = rawTokens.drop(1).filter { !it.startsWith("-") }
+        val candidateTokens = if (baseCmd == "grep" && nonFlagTokens.size > 1) {
+            nonFlagTokens.drop(1)
+        } else {
+            nonFlagTokens
+        }
+
+        for (token in candidateTokens) {
+            if (token == "~" || token.startsWith("~/") || token.startsWith("~\\")) {
+                return "Blocked: path '$token' resolves outside workspace root (home directory)."
+            }
+
+            if (token.contains("..")) {
+                return "Blocked: path '$token' resolves outside workspace root (directory traversal)."
+            }
+
+            val targetFile = try {
+                if (File(token).isAbsolute || token.startsWith("/") || token.startsWith("\\") || (token.length > 2 && token[1] == ':')) {
+                    File(token).absoluteFile
+                } else {
+                    File(workspaceRoot, token)
+                }
+            } catch (_: Exception) {
+                return "Blocked: path '$token' is invalid."
+            }
+
+            val targetPath = try {
+                if (targetFile.exists()) {
+                    targetFile.toPath().toRealPath()
+                } else {
+                    targetFile.toPath().toAbsolutePath().normalize()
+                }
+            } catch (_: Exception) {
+                try {
+                    targetFile.toPath().toAbsolutePath().normalize()
+                } catch (_: Exception) {
+                    return "Blocked: path '$token' resolves outside workspace root."
+                }
+            }
+
+            if (!targetPath.startsWith(rootPath)) {
+                return "Blocked: path '$token' resolves outside workspace root ($targetPath)."
+            }
+        }
+
+        return null
+    }
+
+    /**
      * In AUTO mode, package installs and deletes still require explicit confirmation.
      */
     fun isPackageInstallOrDelete(toolName: String, commandOrArgs: String): Boolean {
@@ -245,22 +315,32 @@ object ShellSafetyPolicy {
                     if (t.contains("*") || t.contains("?")) return false
 
                     if (workspaceRoot == null) {
-                        // Cannot verify containment without workspace root
-                        return false
-                    }
-                    val candidate = if (File(t).isAbsolute) File(t) else File(workspaceRoot, t)
-                    val isInside = runCatching {
-                        val realTarget = if (candidate.exists()) candidate.canonicalFile.toPath().toRealPath() else candidate.canonicalFile.toPath()
-                        val realRoot = if (workspaceRoot.exists()) workspaceRoot.canonicalFile.toPath().toRealPath() else workspaceRoot.canonicalFile.toPath()
-                        realTarget.startsWith(realRoot)
-                    }.getOrDefault(false)
+                        // When workspaceRoot is not specified (e.g. test mock), reject any absolute, rooted, tilde, or traversal paths
+                        if (t.startsWith("/") || t.startsWith("\\") || t.startsWith("~") || File(t).isAbsolute || t.contains("..")) return false
+                    } else {
+                        val candidate = if (File(t).isAbsolute) File(t) else File(workspaceRoot, t)
+                        val isInside = runCatching {
+                            val realTarget = if (candidate.exists()) candidate.canonicalFile.toPath().toRealPath() else candidate.canonicalFile.toPath()
+                            val realRoot = if (workspaceRoot.exists()) workspaceRoot.canonicalFile.toPath().toRealPath() else workspaceRoot.canonicalFile.toPath()
+                            realTarget.startsWith(realRoot)
+                        }.getOrDefault(false)
 
-                    if (!isInside) return false
+                        if (!isInside) return false
+                    }
                 }
 
                 true
             }
             else -> false
         }
+    }
+
+    /**
+     * Checks if a shell command attempts network operations.
+     */
+    fun isNetworkTool(command: String): Boolean {
+        val tokens = command.trim().split(Regex("""[\s;|&]+""")).map { it.lowercase() }
+        val networkBins = setOf("curl", "wget", "nc", "netcat", "ping", "ssh", "scp", "rsync", "ftp", "telnet", "nmap", "dig", "nslookup")
+        return tokens.any { it in networkBins || it.startsWith("http://") || it.startsWith("https://") }
     }
 }

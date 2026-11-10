@@ -127,6 +127,14 @@ fun WorkspaceFileEditorPage(
                     overwrite = true,
                 )
             }.onSuccess {
+                val (addedLines, removedLines) = com.bit.agent.harness.coding.Diff.lineCounts(originalContent, currentTextToSave)
+                com.bit.agent.harness.coding.SessionChangesTracker.recordChange(
+                    sessionId = workspaceId,
+                    relPath = path,
+                    added = addedLines,
+                    removed = removedLines,
+                    isNew = originalContent.isBlank() && currentTextToSave.isNotBlank()
+                )
                 originalContent = currentTextToSave
                 editorContent = currentTextToSave
                 draftStore.clear(draftKey)
@@ -274,7 +282,7 @@ fun WorkspaceFileEditorPage(
                         // Save Button
                         Button(
                             onClick = { saveContent() },
-                            enabled = !saving,
+                            enabled = !saving && isDirty,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(10.dp)
                         ) {

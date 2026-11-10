@@ -250,6 +250,7 @@ internal fun BottomBar(
     val isVlmLoaded by chatViewModel.isVlmLoaded.collectAsStateWithLifecycle()
     val huggingFaceToken by chatViewModel.huggingFaceToken.collectAsStateWithLifecycle()
     val isAgentMode by chatViewModel.isAgentMode.collectAsStateWithLifecycle()
+    val currentTodos by chatViewModel.currentTodos.collectAsStateWithLifecycle()
     val approvalMode by chatViewModel.approvalMode.collectAsStateWithLifecycle()
     var showPermissionPicker by remember { mutableStateOf(false) }
 
@@ -522,6 +523,15 @@ internal fun BottomBar(
                     .padding(horizontal = Standards.SpacingMd)
                     .padding(top = Standards.SpacingSm, bottom = Standards.SpacingMd)
             ) {
+
+                // Todo checklist card (Agent chats only)
+                if (isAgentMode && currentTodos.isNotEmpty()) {
+                    com.bit.ui.components.TodoChecklistCard(
+                        todos = currentTodos,
+                        onToggle = { chatViewModel.toggleTodo(it) },
+                        modifier = Modifier.padding(bottom = Standards.SpacingSm)
+                    )
+                }
 
                 AnimatedVisibility(visible = isSttTranscribing) {
                     Row(

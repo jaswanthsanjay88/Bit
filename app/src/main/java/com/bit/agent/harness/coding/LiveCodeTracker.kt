@@ -82,4 +82,26 @@ class LiveCodeTracker(
             stage = if (complete) CodeDraftStage.SAVED else CodeDraftStage.WRITING
         )
     }
+
+    companion object {
+        fun buildDraftFromStep(
+            step: com.bit.models.messages.ToolChainStepData,
+            workspaceName: String? = null
+        ): LiveCodeDraft? {
+            val toolNorm = step.toolName.lowercase().trim()
+            if (LiveCodePreview.supportedTools.none { toolNorm.contains(it) || it.contains(toolNorm) }) return null
+            val draft = LiveCodePreview.build(
+                id = "${step.round}_${step.toolName}_${step.executionTimeMs}_${step.args.hashCode()}",
+                tool = step.toolName,
+                arguments = step.args,
+                complete = true,
+                baseline = null,
+                argumentChars = step.args.length
+            ) ?: return null
+            return draft.copy(
+                stage = if (step.success) CodeDraftStage.SAVED else CodeDraftStage.FAILED,
+                workspaceName = workspaceName
+            )
+        }
+    }
 }

@@ -11,7 +11,8 @@ object LiveCodePreview {
     val supportedTools = setOf(
         "write_file", "workspace_write_file",
         "edit_file", "workspace_edit_file", "edit_file_slice", "str_replace_editor",
-        "apply_patch", "patch_file", "file_editor"
+        "apply_patch", "patch_file", "file_editor",
+        "create_file", "create_folder", "delete_folder"
     )
 
     private const val MAX_ARGUMENTS = 1_000_000
@@ -77,7 +78,7 @@ object LiveCodePreview {
         return out
     }
 
-    suspend fun build(
+    fun build(
         id: String,
         tool: String,
         arguments: CharSequence,
@@ -120,7 +121,7 @@ object LiveCodePreview {
             }
 
             val previewLines = if (finished && before.length + new.length <= MAX_DIFF_CHARS) {
-                Diff.unified(before, new, pathField).lineSequence().filter {
+                Diff.unifiedSync(before, new, pathField).lineSequence().filter {
                     it.isNotEmpty() && it[0] in "+- " && !it.startsWith("+++") && !it.startsWith("---")
                 }.map { LiveCodeLine(it[0], it.drop(1).take(500)) }.toList().ifEmpty {
                     splitLines(new).map { LiveCodeLine(' ', it.take(500)) }

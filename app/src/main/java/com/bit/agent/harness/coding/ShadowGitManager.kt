@@ -83,6 +83,52 @@ object ShadowGitManager {
     }
 
     /**
+     * Rolls back a single file or folder to the last snapshot.
+     * Restores deleted files and folders, rolls back edits, and deletes newly created files/folders.
+     */
+    fun rollbackFile(projectRoot: File, relPath: String): Boolean {
+        val norm = relPath.replace('\\', '/').trimStart('/')
+        val target = File(projectRoot, norm)
+
+        val gitSuccess = runGitCommand(projectRoot, "checkout", "HEAD", "--", norm)
+        if (gitSuccess) {
+            // Also check if file was newly created in this turn (untracked in HEAD snapshot)
+            val isTracked = runGitCommand(projectRoot, "ls-files", "--error-unmatch", norm)
+            if (!isTracked && target.exists()) {
+                if (target.isDirectory) target.deleteRecursively() else target.delete()
+            }
+            Log.i(TAG, "Successfully rolled back path $norm via shadow git")
+            return true
+        }
+
+        // Fallback: restore single file or directory from the latest fallback snapshot
+        return try {
+            val snapshotsDir = File(File(projectRoot, SHADOW_DIR_NAME), SNAPSHOTS_FALLBACK_DIR)
+            val latest = snapshotsDir.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.lastModified() }
+            if (latest != null) {
+                val src = File(latest, norm)
+                if (src.exists() && src.isFile) {
+                    target.parentFile?.mkdirs()
+                    src.copyTo(target, overwrite = true)
+                    true
+                } else if (src.exists() && src.isDirectory) {
+                    target.mkdirs()
+                    src.copyRecursively(target, overwrite = true)
+                    true
+                } else if (!src.exists() && target.exists()) {
+                    if (target.isDirectory) target.deleteRecursively() else target.delete()
+                    true
+                } else {
+                    false
+                }
+            } else false
+        } catch (e: Exception) {
+            Log.w(TAG, "Fallback rollbackFile failed for $norm: ${e.message}")
+            false
+        }
+    }
+
+    /**
      * Produces a unified diff between current workspace state and the last snapshot.
      */
     fun getDiff(projectRoot: File): String {

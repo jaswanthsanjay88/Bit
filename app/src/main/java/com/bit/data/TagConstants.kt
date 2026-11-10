@@ -9,6 +9,8 @@ object UmsCollections {
     const val KNOWLEDGE_RELATIONS = "knowledge_relations"
     const val CHATS = "chats"
     const val MESSAGES = "messages"
+    const val AUTOMATIONS = "automations"
+    const val AUTOMATION_HISTORY = "automation_history"
 }
 
 object Tags {
@@ -96,6 +98,54 @@ object Tags {
         const val MESSAGE_COUNT = 7   // VARINT
         const val KIND = 8            // BYTES: "CHAT" or "AGENT"
         const val WORKSPACE_ID = 9    // BYTES: nullable workspace ID
+        const val TODOS = 10          // BYTES: JSON array of TodoItem
+        const val ORIGIN = 11         // BYTES: "user" or "automation"
+    }
+
+    object Automation {
+        const val ID = 1
+        const val TITLE = 2
+        const val PROMPT = 3
+        const val WORKSPACE_ID = 4
+        const val WORKSPACE_NAME = 5
+        const val SCHEDULE = 6        // BYTES: MANUAL, ONCE, HOURLY, DAILY
+        const val SCHEDULED_AT = 7    // FIXED64
+        const val HOUR = 8            // VARINT
+        const val MINUTE = 9          // VARINT
+        const val ENABLED = 10        // VARINT: 0/1
+        const val CREATED_AT = 11     // FIXED64
+        const val LAST_RUN_AT = 12    // FIXED64
+        const val NEXT_RUN_AT = 13    // FIXED64
+        const val LAST_STATUS = 14    // BYTES: IDLE, QUEUED, RUNNING, COMPLETED, etc.
+        const val LAST_CHAT_ID = 15   // BYTES
+        const val LAST_MESSAGE = 16   // BYTES
+        const val PERMISSION_LEVEL = 17 // BYTES: READ_ONLY, WORKSPACE_WRITE, WITH_SHELL
+        const val CHECK_COMMAND = 18  // BYTES
+        const val CHECK_ALLOW_NETWORK = 19 // VARINT: 0/1
+        const val MAX_STEPS = 20      // VARINT
+        const val MAX_RUN_TIME_MINUTES = 21 // VARINT
+        const val MAX_RUNS_PER_DAY = 22 // VARINT
+        const val MAX_TOKENS = 23     // VARINT
+        const val ONLY_WHILE_CHARGING = 24 // VARINT: 0/1
+        const val REQUIRES_BATTERY_NOT_LOW = 25 // VARINT: 0/1
+        const val WEB_FETCH_WARNING_CONFIRMED = 26 // VARINT: 0/1
+        const val ACTIVE_RUN_JSON = 27 // BYTES
+        const val LAST_FINISHED_OCCURRENCE = 28 // BYTES
+        const val BLOCKED_REASON = 29 // BYTES
+    }
+
+    object AutomationHistory {
+        const val ID = 1
+        const val TASK_ID = 2
+        const val TITLE = 3
+        const val CHAT_ID = 4
+        const val STARTED_AT = 5     // FIXED64
+        const val FINISHED_AT = 6    // FIXED64
+        const val STATUS = 7         // BYTES
+        const val MESSAGE = 8        // BYTES
+        const val BLOCKED_REASON = 9 // BYTES
+        const val STEPS_COUNT = 10   // VARINT
+        const val TOKENS_USED = 11   // VARINT
     }
 
     object Message {

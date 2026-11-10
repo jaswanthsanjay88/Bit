@@ -130,6 +130,9 @@ open class AgentToolRegistry {
             val isOffline = com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE
             if (!isOffline) { workspaceRepository?.let { add(WorkspaceShellTool(context = ctx, workspaceRepository = it)) } }
             add(StrReplaceEditorTool(ctx))
+            add(CreateFolderTool(ctx))
+            add(DeleteFolderTool(ctx))
+            add(CreateFileTool(ctx))
             add(TodoWriteTool())
 
             // 3b. In-App WebView Browser Automation Tools (Sovereign Gate Protected)
