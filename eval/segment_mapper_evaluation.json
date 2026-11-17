@@ -1,0 +1,53 @@
+{
+  "phase": "3. SEGMENT MODEL + LOSSLESS MAPPER",
+  "timestamp": "2026-11-17T18:55:00Z",
+  "feature_flag": {
+    "name": "AgentFeatureFlags.isUnifiedSegmentTimelineEnabled",
+    "default_value": true,
+    "fallback_path": "AssistantMessageRow legacy rendering"
+  },
+  "storage_boundary_policy": {
+    "persisted_schema_modified": false,
+    "sqlite_tables_modified": false,
+    "protocol": "In-memory two-way reconciliation via TurnSegmentMapper"
+  },
+  "mapper_invariants": {
+    "chronological_ordering": "Thought -> Tool/FileOp -> Status -> Commentary strictly preserved",
+    "typed_segment_taxonomy": [
+      "TurnSegment.Thought",
+      "TurnSegment.Commentary",
+      "TurnSegment.Tool",
+      "TurnSegment.FileOp",
+      "TurnSegment.Status"
+    ],
+    "round_trip_fidelity": "messagesToSegments -> segmentsToMessage -> messagesToSegments yields identical segment list and order"
+  },
+  "test_results": {
+    "test_suite": "com.bit.agent.harness.event.TurnSegmentMapperTest",
+    "total_tests": 4,
+    "passed": 4,
+    "failed": 0,
+    "fixtures": [
+      {
+        "name": "testStoreLoadReRenderRoundTripFidelity",
+        "description": "Full multi-step turn with thinking, write_file file-op, bash shell tool, and final commentary",
+        "outcome": "PASS (4/4 segments match type, ID, text, and order)"
+      },
+      {
+        "name": "testSimpleDirectAnswerMapping",
+        "description": "Direct response without tools mapping to single Commentary segment",
+        "outcome": "PASS"
+      },
+      {
+        "name": "testInterruptedStatusMapping",
+        "description": "Turn with interrupted=true mapping to Status segment and round-tripping back",
+        "outcome": "PASS"
+      },
+      {
+        "name": "testFeatureFlagToggling",
+        "description": "Feature flag toggling without side-effects",
+        "outcome": "PASS"
+      }
+    ]
+  }
+}
