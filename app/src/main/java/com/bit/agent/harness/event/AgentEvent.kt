@@ -105,42 +105,7 @@ sealed class TurnSegment {
     ) : TurnSegment()
 }
 
-/**
- * Deduplication helper for repetitive introductory narration on continuation / resume.
- */
-object NarrationDeduplicator {
-    fun normalize(sentence: String): String {
-        return sentence.lowercase()
-            .replace(Regex("""[^a-z0-9]"""), "")
-            .trim()
-    }
 
-    fun extractFirstSentence(text: String): String {
-        val trimmed = text.trim()
-        val match = Regex("""^([^.!?\n]+[.!?\n])""").find(trimmed)
-        return match?.groupValues?.get(1)?.trim() ?: trimmed
-    }
-
-    fun deduplicate(
-        newText: String,
-        recentNarrations: List<String>
-    ): String {
-        if (newText.isBlank()) return newText
-        val firstSentence = extractFirstSentence(newText)
-        if (firstSentence.isBlank()) return newText
-        val norm = normalize(firstSentence)
-        val duplicate = recentNarrations.any {
-            val recentFirst = extractFirstSentence(it)
-            val recentNorm = normalize(recentFirst)
-            recentNorm == norm || (norm.length > 20 && recentNorm.contains(norm))
-        }
-        if (duplicate) {
-            val stripped = newText.removePrefix(firstSentence).trimStart()
-            return stripped
-        }
-        return newText
-    }
-}
 
 /**
  * Adapter mapping engine AgentEvent to UI StepEvent.

@@ -107,7 +107,7 @@ class TurnUiPropertyTest {
         val newContinuationText = "I'll fix the Python bugs in the backend and build out the frontend to connect with the API. Next, I will edit app.py."
         val deduped = NarrationDeduplicator.deduplicate(newContinuationText, recentNarrations)
 
-        assertEquals("Duplicate intro sentence must be collapsed", "Next, I will edit app.py.", deduped)
+        assertEquals("Duplicate intro sentence must be collapsed with whitespace preserved", " Next, I will edit app.py.", deduped)
 
         val novelText = "Running verification tests now on port 5000."
         val preserved = NarrationDeduplicator.deduplicate(novelText, recentNarrations)

@@ -2805,6 +2805,9 @@ class ChatViewModel @Inject constructor(
             }
         }
 
+        val isContinuationTurn = prompt == com.bit.agent.run.RunRecovery.CONTINUE_PROMPT ||
+                prompt.startsWith("Resume the interrupted task")
+
         var lastDeltaEmitTime = 0L
         val textDeltaBuffer = StringBuilder()
         val onTextDelta: (String) -> Unit = { delta ->
@@ -2820,7 +2823,11 @@ class ChatViewModel @Inject constructor(
                 val combined = (_streamingAssistantMessage.value ?: "") + textDeltaBuffer.toString()
                 val stripped = com.bit.ui.components.markdown.MarkdownPreprocessor.stripRawToolCallTags(combined)
                 val recentNarrations = _messages.filter { it.role == Role.Assistant }.map { it.content.content }.takeLast(4)
-                val deduped = com.bit.agent.harness.event.NarrationDeduplicator.deduplicate(stripped, recentNarrations)
+                val deduped = if (isContinuationTurn) {
+                    com.bit.agent.harness.event.NarrationDeduplicator.deduplicate(stripped, recentNarrations, turnId = _currentChatId.value ?: "turn")
+                } else {
+                    stripped
+                }
                 _streamingAssistantMessage.value = deduped
                 _turnUi.update { current ->
                     (current ?: com.bit.agent.harness.event.TurnUi()).reduce(com.bit.agent.harness.event.AgentEvent.AnswerDelta(textDeltaBuffer.toString()))
@@ -2848,10 +2855,8 @@ class ChatViewModel @Inject constructor(
                 availableToolNames = toolNames,
                 activeTodos = activeTodosList
             )
-            val isContinuationTurn = prompt == com.bit.agent.run.RunRecovery.CONTINUE_PROMPT ||
-                    prompt.startsWith("Resume the interrupted task")
             val turnPrompt = if (isContinuationTurn) {
-                "Resume the task. Prior completed steps and tool results are preserved above. Proceed to the next step or synthesize the final answer."
+                "Resume the task immediately from the next required step. Do not repeat your earlier introduction, high-level plan, or summary. Proceed directly with the next tool call or final synthesis."
             } else {
                 prompt
             }
@@ -4283,7 +4288,7 @@ class ChatViewModel @Inject constructor(
                     role = Role.User,
                     content = MessageContent(
                         contentType = ContentType.Text,
-                        content = "Resumed after connection lost. Last completed step was: ${steps.lastOrNull()?.toolName ?: "start"}. Continue from here."
+                        content = "Resumed after connection lost. Last completed step was: ${steps.lastOrNull()?.toolName ?: "start"}. Continue directly from the next step without repeating your introduction."
                     ),
                     modelId = currentModelId
                 )

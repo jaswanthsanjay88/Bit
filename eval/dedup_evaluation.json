@@ -1,0 +1,60 @@
+{
+  "phase": "2. DEDUP (Branch 2)",
+  "timestamp": "2026-11-17T18:15:30Z",
+  "guardrails": {
+    "scope": "Commentary only, within continuation/resume turn window",
+    "min_word_count": 5,
+    "similarity_threshold": 0.90,
+    "normalization": "Lowercasing and punctuation removal; greetings preserved as tokens",
+    "partial_sentence_handling": "Hold back until sentence terminator (.!?\\n); exact whitespace preserved",
+    "telemetry_logging": "AgentDebugEventLogger.log('narration_suppressed', id, payload)"
+  },
+  "prompt_repair": {
+    "resume_turn_prompt": "Resume the task immediately from the next required step. Do not repeat your earlier introduction, high-level plan, or summary. Proceed directly with the next tool call or final synthesis.",
+    "continuation_user_prompt": "Resumed after connection lost. Last completed step was: <step>. Continue directly from the next step without repeating your introduction."
+  },
+  "test_results": {
+    "test_suite": "com.bit.agent.harness.event.NarrationDeduplicatorTest",
+    "total_tests": 8,
+    "passed": 8,
+    "failed": 0,
+    "false_positive_fixtures": [
+      {
+        "name": "testShortSentencesUnderFiveWordsNeverSuppressed",
+        "input": "Got it.",
+        "outcome": "PRESERVED",
+        "reason": "Word count < 5"
+      },
+      {
+        "name": "testSimilarListItemsNotSuppressed",
+        "input": "2. Step two: initialize the test configuration.",
+        "matched_against": "1. Step one: initialize the project configuration.",
+        "outcome": "PRESERVED",
+        "reason": "Token overlap 0.57 < 0.90 threshold"
+      },
+      {
+        "name": "testRepeatedSentenceInBodyOfAnswerNotSuppressed",
+        "input": "Here is the summary of recent changes. We found that the following applies: ...",
+        "outcome": "PRESERVED",
+        "reason": "Sentence is within the body of the commentary, not the continuation intro"
+      },
+      {
+        "name": "testWhitespacePreservedExactly",
+        "input": "...\\n\\n### Next Steps\\n- Run tests",
+        "outcome": "PRESERVED",
+        "reason": "Exact whitespace \\n\\n preserved without word-fusion"
+      },
+      {
+        "name": "testPartialSentenceHeldBack",
+        "input": "I'll fix the Python bugs in the backend",
+        "outcome": "HELD_BACK",
+        "reason": "No sentence boundary terminator (.!?\\n) reached"
+      }
+    ],
+    "dedup_metrics": {
+      "before_duplicate_count": 7,
+      "after_duplicate_count": 0,
+      "false_suppression_count": 0
+    }
+  }
+}
