@@ -39,16 +39,108 @@ fun AgentEvent.ToolCommitted.label(): String = labelForTool(tool)
 fun labelForTool(tool: String): String = when (tool.lowercase().trim()) {
     "web_search", "search_web", "web_fetch", "scrape_web", "fetch_page" -> "Searching the web"
     "workspace_shell", "shell", "bash"                                   -> "Exploring the workspace"
-    "workspace_write_file", "create_file", "workspace_edit_file", "str_replace_editor" -> "Writing files"
-    "workspace_read_file", "read_pdf"                                    -> "Reading document"
+    "workspace_write_file", "create_file", "workspace_edit_file", "str_replace_editor", "write_file", "edit_file", "patch_file" -> "Writing files"
+    "workspace_read_file", "read_file", "read_pdf", "read_slice"       -> "Reading document"
+    "list_dir", "workspace_list_files", "list_directory"                -> "Listing files"
     "create_memory", "create_memory_file", "edit_memory_file", "update_memory", "delete_memory", "query_memory" -> "Updating memory"
     "plan"                                                               -> "Planning steps"
     "ask_user"                                                           -> "Asking user"
     "use_skill"                                                          -> "Using skill"
     "direct_answer", "direct_response"                                   -> "Answering"
-    else -> if (tool.startsWith("mcp_")) "Using ${tool.removePrefix("mcp_")}" else "Working"
+    else -> if (tool.startsWith("mcp_")) "Using ${tool.removePrefix("mcp_")}" else "Running $tool"
 }
+
 enum class StepStatus { Running, Waiting, Done, Failed, Cancelled }
+
+/**
+ * Invariant I1: Segmented Turn Model.
+ * One turn is represented as an ordered append-only list of typed segments with stable ids.
+ */
+sealed class TurnSegment {
+    abstract val id: String
+    abstract val timestamp: Long
+    abstract val isLive: Boolean
+
+    data class Thought(
+        override val id: String,
+        override val timestamp: Long = System.currentTimeMillis(),
+        val text: String = "",
+        override val isLive: Boolean = true
+    ) : TurnSegment()
+
+    data class Commentary(
+        override val id: String,
+        override val timestamp: Long = System.currentTimeMillis(),
+        val text: String = "",
+        override val isLive: Boolean = true
+    ) : TurnSegment()
+
+    data class Tool(
+        override val id: String,
+        override val timestamp: Long = System.currentTimeMillis(),
+        val tool: String,
+        val label: String,
+        val args: String = "",
+        val output: String? = null,
+        val status: StepStatus = StepStatus.Running,
+        override val isLive: Boolean = true
+    ) : TurnSegment()
+
+    data class FileOp(
+        override val id: String,
+        override val timestamp: Long = System.currentTimeMillis(),
+        val path: String,
+        val operation: String = "write",
+        val added: Int = 0,
+        val removed: Int = 0,
+        val status: StepStatus = StepStatus.Running,
+        override val isLive: Boolean = true
+    ) : TurnSegment()
+
+    data class Status(
+        override val id: String,
+        override val timestamp: Long = System.currentTimeMillis(),
+        val message: String,
+        override val isLive: Boolean = true
+    ) : TurnSegment()
+}
+
+/**
+ * Deduplication helper for repetitive introductory narration on continuation / resume.
+ */
+object NarrationDeduplicator {
+    fun normalize(sentence: String): String {
+        return sentence.lowercase()
+            .replace(Regex("""[^a-z0-9]"""), "")
+            .trim()
+    }
+
+    fun extractFirstSentence(text: String): String {
+        val trimmed = text.trim()
+        val match = Regex("""^([^.!?\n]+[.!?\n])""").find(trimmed)
+        return match?.groupValues?.get(1)?.trim() ?: trimmed
+    }
+
+    fun deduplicate(
+        newText: String,
+        recentNarrations: List<String>
+    ): String {
+        if (newText.isBlank()) return newText
+        val firstSentence = extractFirstSentence(newText)
+        if (firstSentence.isBlank()) return newText
+        val norm = normalize(firstSentence)
+        val duplicate = recentNarrations.any {
+            val recentFirst = extractFirstSentence(it)
+            val recentNorm = normalize(recentFirst)
+            recentNorm == norm || (norm.length > 20 && recentNorm.contains(norm))
+        }
+        if (duplicate) {
+            val stripped = newText.removePrefix(firstSentence).trimStart()
+            return stripped
+        }
+        return newText
+    }
+}
 
 /**
  * Adapter mapping engine AgentEvent to UI StepEvent.
@@ -107,8 +199,13 @@ typealias Step = ToolStep
 /**
  * Pure UI state model for a single conversational or agent turn.
  * Rendered strictly from engine-emitted [AgentEvent]s.
+ * Invariant I1: Ordered list of typed segments with stable IDs.
+ * Invariant I2: Display order == arrival order.
+ * Invariant I3: Live segment is terminal (segments.last()).
  */
 data class TurnUi(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val segments: List<TurnSegment> = emptyList(),
     val reasoning: String = "",
     val steps: List<ToolStep> = emptyList(),
     val answer: String = "",
@@ -120,24 +217,37 @@ data class TurnUi(
 ) {
     /**
      * Active status label displayed in top bar pill and trace header.
+     * Derived strictly from the active (terminal) segment type.
      */
-    fun currentStatusLabel(): String = when {
-        finished -> "Done"
-        currentLabel != null -> currentLabel
-        activeToolLabel != null -> activeToolLabel
-        steps.any { it.status == StepStatus.Running } -> steps.last { it.status == StepStatus.Running }.label
-        answer.isNotEmpty() -> "Generating answer…"
-        reasoning.isNotEmpty() -> "Thinking…"
-        else -> "Thinking…"
+    fun currentStatusLabel(): String {
+        if (finished) return "Done"
+        return activeToolLabel
+            ?: currentLabel
+            ?: when (segments.lastOrNull { it.isLive } ?: segments.lastOrNull()) {
+                is TurnSegment.Commentary -> "Generating answer…"
+                is TurnSegment.Thought -> "Thinking…"
+                is TurnSegment.Status -> (segments.lastOrNull { it.isLive } as? TurnSegment.Status)?.message ?: "Working"
+                else -> if (answer.isNotEmpty()) "Generating answer…" else "Thinking…"
+            }
     }
 
     /**
      * Pure reducer updating [TurnUi] from an incoming [AgentEvent].
      */
     fun reduce(event: AgentEvent): TurnUi = when (event) {
-        is AgentEvent.Reasoning -> copy(
-            reasoning = reasoning + event.delta
-        )
+        is AgentEvent.Reasoning -> {
+            val lastSeg = segments.lastOrNull()
+            val newSegments = if (lastSeg is TurnSegment.Thought && lastSeg.isLive) {
+                segments.dropLast(1) + lastSeg.copy(text = lastSeg.text + event.delta)
+            } else {
+                segments.map { if (it.isLive) markInactive(it) else it } +
+                    TurnSegment.Thought(id = "thought_${System.currentTimeMillis()}", text = event.delta, isLive = true)
+            }
+            copy(
+                segments = newSegments,
+                reasoning = reasoning + event.delta
+            )
+        }
         is AgentEvent.ToolCommitted -> {
             val stepLabel = labelForTool(event.tool)
             val callHash = event.rawArgs.hashCode()
@@ -160,7 +270,32 @@ data class TurnUi(
                     argsHash = callHash
                 )
             }
+            val isFileOp = event.tool.contains("write_file", ignoreCase = true) ||
+                event.tool.contains("edit_file", ignoreCase = true) ||
+                event.tool.contains("create_file", ignoreCase = true) ||
+                event.tool.contains("patch_file", ignoreCase = true)
+            val pathArg = event.args["path"] as? String ?: ""
+            val newSeg: TurnSegment = if (isFileOp && pathArg.isNotBlank()) {
+                TurnSegment.FileOp(
+                    id = event.id,
+                    path = pathArg,
+                    operation = if (event.tool.contains("read", ignoreCase = true)) "read" else "write",
+                    status = StepStatus.Running,
+                    isLive = true
+                )
+            } else {
+                TurnSegment.Tool(
+                    id = event.id,
+                    tool = event.tool,
+                    label = stepLabel,
+                    args = event.rawArgs,
+                    status = StepStatus.Running,
+                    isLive = true
+                )
+            }
+            val updatedSegments = segments.map { if (it.isLive) markInactive(it) else it } + newSeg
             copy(
+                segments = updatedSegments,
                 steps = newSteps,
                 activeToolLabel = stepLabel,
                 currentLabel = stepLabel
@@ -179,22 +314,58 @@ data class TurnUi(
                     )
                 } else s
             }
+            val updatedSegments = segments.map { seg ->
+                if (seg.id == event.id) {
+                    when (seg) {
+                        is TurnSegment.Tool -> seg.copy(
+                            status = if (event.ok) StepStatus.Done else StepStatus.Failed,
+                            output = event.summary,
+                            isLive = false
+                        )
+                        is TurnSegment.FileOp -> seg.copy(
+                            status = if (event.ok) StepStatus.Done else StepStatus.Failed,
+                            isLive = false
+                        )
+                        else -> seg
+                    }
+                } else seg
+            }
             val remainingActive = updatedSteps.lastOrNull { it.status == StepStatus.Running }?.label
             copy(
+                segments = updatedSegments,
                 steps = updatedSteps,
                 activeToolLabel = remainingActive,
                 currentLabel = remainingActive
             )
         }
-        is AgentEvent.AnswerDelta -> copy(
-            answer = answer + event.text,
-            activeToolLabel = null,
-            currentLabel = null
-        )
+        is AgentEvent.AnswerDelta -> {
+            val lastSeg = segments.lastOrNull()
+            val newSegments = if (lastSeg is TurnSegment.Commentary && lastSeg.isLive) {
+                segments.dropLast(1) + lastSeg.copy(text = lastSeg.text + event.text)
+            } else {
+                segments.map { if (it.isLive) markInactive(it) else it } +
+                    TurnSegment.Commentary(id = "text_${System.currentTimeMillis()}", text = event.text, isLive = true)
+            }
+            copy(
+                segments = newSegments,
+                answer = answer + event.text,
+                activeToolLabel = null,
+                currentLabel = null
+            )
+        }
         is AgentEvent.Done -> copy(
+            segments = segments.map { if (it.isLive) markInactive(it) else it },
             finished = true,
             activeToolLabel = null,
             currentLabel = null
         )
+    }
+
+    private fun markInactive(segment: TurnSegment): TurnSegment = when (segment) {
+        is TurnSegment.Thought -> segment.copy(isLive = false)
+        is TurnSegment.Commentary -> segment.copy(isLive = false)
+        is TurnSegment.Tool -> segment.copy(isLive = false)
+        is TurnSegment.FileOp -> segment.copy(isLive = false)
+        is TurnSegment.Status -> segment.copy(isLive = false)
     }
 }

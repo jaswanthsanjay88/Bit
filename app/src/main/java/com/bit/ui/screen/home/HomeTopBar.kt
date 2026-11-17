@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -174,39 +175,22 @@ internal fun TopBar(
                             showDynamicWindow()
                         }
                     )
-                    if (approvalMode == com.bit.agent.approval.ApprovalMode.TURBO) {
-                        Spacer(Modifier.width(6.dp))
-                        Surface(
-                            color = MaterialTheme.colorScheme.error,
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(
-                                text = "TURBO",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onError,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
                 }
             },
             actions = {
-                if (isAgentMode) {
-                    IconButton(
-                        onClick = {
-                            haptics.pop()
-                            onOpenFiles()
-                        },
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Icon(
-                            imageVector = TnIcons.Folder,
-                            contentDescription = "Files",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                IconButton(
+                    onClick = {
+                        haptics.pop()
+                        onOpenFiles()
+                    },
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(
+                        imageVector = TnIcons.Folder,
+                        contentDescription = "Files",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
 
                 IconButton(
@@ -282,7 +266,6 @@ internal fun TopBar(
                                 showPermissionPicker = true
                             }
                         )
-                        if (isAgentMode) {
                             DropdownMenuItem(
                                 text = { Text("Terminal") },
                                 leadingIcon = {
@@ -313,7 +296,6 @@ internal fun TopBar(
                                     onOpenChanges()
                                 }
                             )
-                        }
                         if (appMode != com.bit.data.AppMode.OFFLINE) {
                         DropdownMenuItem(
                             text = { Text("Web Browser & Preview") },
@@ -391,10 +373,51 @@ internal fun TopBar(
                                 onNewChatClick()
                             }
                         )
+                        DropdownMenuItem(
+                            text = { Text("Replay run (Original)") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = TnIcons.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                haptics.pop()
+                                chatViewModel?.replayRun(fastMode = false)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Replay run (Fast)") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = TnIcons.Bolt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                haptics.pop()
+                                chatViewModel?.replayRun(fastMode = true)
+                            }
+                        )
                     }
                 }
             }
         )
+
+        // Thin red line indicator under the header while TURBO mode is active
+        if (approvalMode == com.bit.agent.approval.ApprovalMode.TURBO) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(MaterialTheme.colorScheme.error)
+            )
+        }
     }
 }
 
