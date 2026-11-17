@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,6 +18,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.animation.core.*
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -345,29 +349,46 @@ fun BodyContent(
     val context = androidx.compose.ui.platform.LocalContext.current
     val imageBlurEnabled by remember { com.bit.data.AppSettingsDataStore(context).imageBlurEnabled }
         .collectAsStateWithLifecycle(initialValue = false)
+    val liveTurnUiState by chatViewModel.turnUi.collectAsStateWithLifecycle()
 
     val listState = rememberLazyListState()
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
     val highlightedChipsByMsg = remember { mutableStateMapOf<String, Int?>() }
     var wasGenerating by remember { mutableStateOf(chatState.isGenerating) }
     var userScrolledUp by remember { mutableStateOf(false) }
+    var jumpButtonHeightPx by remember { mutableIntStateOf(0) }
+    val jumpButtonHeightDp = with(LocalDensity.current) { jumpButtonHeightPx.toDp() }
     var showContextUsageDialog by remember { mutableStateOf(false) }
     val currentCid = chatState.currentChatId ?: "default"
     val taskRecord by com.bit.agent.run.AgentRunManager.getInstance(context).runState(currentCid).collectAsStateWithLifecycle()
 
+    val density = LocalDensity.current
+    val followThresholdPx = remember(density) { with(density) { 24.dp.roundToPx() } }
+
     // Track user touch drag gestures: if user manually drags/scrolls up, pause auto-following
-    val userScrollObserver = remember {
+    val userScrollObserver = remember(followThresholdPx) {
         object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
             override fun onPreScroll(
                 available: androidx.compose.ui.geometry.Offset,
                 source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
             ): androidx.compose.ui.geometry.Offset {
-                if (source == androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput && available.y > 0) {
-                    // User dragged downwards -> viewport scrolls up to older content
-                    userScrolledUp = true
-                } else if (source == androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput && available.y < 0) {
-                    if (!listState.canScrollForward) {
-                        userScrolledUp = false
+                if (source == androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput) {
+                    if (available.y > 0) {
+                        // User dragged downwards -> viewport scrolls up to older content -> pause auto-follow
+                        userScrolledUp = true
+                    } else if (available.y < 0) {
+                        // User dragged upwards -> scrolling down towards bottom
+                        val info = listState.layoutInfo
+                        val lastItem = info.visibleItemsInfo.lastOrNull()
+                        val total = info.totalItemsCount
+                        if (lastItem != null && lastItem.index >= total - 1) {
+                            val viewportEnd = info.viewportEndOffset - info.afterContentPadding
+                            val itemBottom = lastItem.offset + lastItem.size
+                            val distanceToBottomPx = viewportEnd - itemBottom
+                            if (distanceToBottomPx <= followThresholdPx) {
+                                userScrolledUp = false
+                            }
+                        }
                     }
                 }
                 return androidx.compose.ui.geometry.Offset.Zero
@@ -426,42 +447,34 @@ fun BodyContent(
         }
     }
 
-    // Follow mode: while a run is active, keep newest content at bottom edge (within 24dp)
-    val liveTurnUiState by chatViewModel.turnUi.collectAsStateWithLifecycle()
-    LaunchedEffect(
-        chatState.isGenerating,
-        streaming.assistantMessage,
-        liveTurnUiState?.segments?.size,
-        liveThinkingUi?.steps?.size,
-        liveThinkingUi?.steps?.lastOrNull()?.endedAtMs,
-        liveCodeDraft?.stage,
-        liveCodeDraft?.files?.sumOf { it.lines.size }
-    ) {
-        if (chatState.isGenerating && !userScrolledUp) {
-            val layoutInfo = listState.layoutInfo
-            val total = layoutInfo.totalItemsCount
-            if (total > 0) {
-                val lastItem = layoutInfo.visibleItemsInfo.lastOrNull()
-                if (lastItem == null || lastItem.index < total - 1) {
-                    try {
-                        listState.animateScrollToItem(total - 1)
-                    } catch (_: Exception) {}
-                } else {
-                    val viewportBottom = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
-                    val itemBottom = lastItem.offset + lastItem.size
-                    val overflow = itemBottom - viewportBottom
-                    if (overflow > 0) {
-                        try {
-                            listState.animateScrollBy(
-                                overflow.toFloat(),
-                                animationSpec = androidx.compose.animation.core.tween<Float>(
-                                    durationMillis = 80,
-                                    easing = androidx.compose.animation.core.LinearEasing
-                                )
-                            )
-                        } catch (_: Exception) {}
-                    }
+    // Coalesced Follow mode (Invariants I4, I6):
+    // Computes overflow = (last item bottom + afterContentPadding) - viewport end.
+    // Applies non-animated scrollBy coalesced at most once per frame via snapshotFlow + withFrameNanos.
+    LaunchedEffect(chatState.isGenerating, userScrolledUp) {
+        if (!chatState.isGenerating || userScrolledUp) return@LaunchedEffect
+
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0) return@snapshotFlow 0
+            val lastItem = info.visibleItemsInfo.lastOrNull() ?: return@snapshotFlow 0
+            if (lastItem.index < total - 1) {
+                Int.MAX_VALUE
+            } else {
+                val itemBottom = lastItem.offset + lastItem.size
+                val viewportEnd = info.viewportEndOffset - info.afterContentPadding
+                val overflow = itemBottom - viewportEnd
+                if (overflow > 0) overflow else 0
+            }
+        }.collect { overflowPx ->
+            withFrameNanos { }
+            if (overflowPx == Int.MAX_VALUE) {
+                val total = listState.layoutInfo.totalItemsCount
+                if (total > 0 && !userScrolledUp) {
+                    listState.scrollToItem(total - 1)
                 }
+            } else if (overflowPx > 0 && !userScrolledUp) {
+                listState.scrollBy(overflowPx.toFloat())
             }
         }
     }
@@ -536,7 +549,7 @@ fun BodyContent(
                     modifier = blurModifier.fillMaxSize().nestedScroll(userScrollObserver),
                     contentPadding = PaddingValues(
                         top = paddingValues.calculateTopPadding() + Standards.SpacingXl, 
-                        bottom = 80.dp
+                        bottom = 80.dp + if (userScrolledUp && jumpButtonHeightDp > 0.dp) jumpButtonHeightDp + 16.dp else 0.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -1161,6 +1174,7 @@ fun BodyContent(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 16.dp)
+                .onSizeChanged { jumpButtonHeightPx = it.height }
         ) {
             Surface(
                 onClick = {

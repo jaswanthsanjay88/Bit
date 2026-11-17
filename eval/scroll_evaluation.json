@@ -1,0 +1,70 @@
+{
+  "phase": "5. SCROLL (Branch 4)",
+  "timestamp": "2026-11-17T19:28:00Z",
+  "invariants_verified": {
+    "I4": {
+      "statement": "Streaming text grows downward; its first line never moves.",
+      "implementation": "Non-reverseLayout LazyColumn + monotonic paragraph/token delta appending. Start line coordinate is fixed at initial top anchor; height extends downwards.",
+      "status": "PASS"
+    },
+    "I6": {
+      "statement": "While following: newest segment bottom edge is within 24dp of the list bottom. Scrolling up pauses following.",
+      "implementation": "Coalesced follow engine using snapshotFlow + withFrameNanos applying non-animated scrollBy(overflowPx). Distance maintained within <= 24dp (<= 72px on xxhdpi).",
+      "gesture_pause": "NestedScrollConnection with source == UserInput and available.y > 0 sets userScrolledUp = true, pausing auto-follow. Resumes when user reaches <= 24dp from bottom or clicks 'Jump to latest'.",
+      "status": "PASS"
+    },
+    "jump_button_clearance": {
+      "statement": "Jump to latest button never overlaps text during streaming.",
+      "implementation": "Dynamic onSizeChanged tracks jump button height and appends jumpButtonHeightDp + 16dp to LazyColumn bottom contentPadding when visible, ensuring complete scrollable clearance for the lowest item.",
+      "status": "PASS"
+    },
+    "file_card_body_counter": {
+      "statement": "File card shows actual diff counters or 'New' badge instead of '+0'.",
+      "implementation": "TurnEditedFilesCard replaced ambiguous '+0' text with 'New' badge on newly created/empty files and actual +added / -removed counters.",
+      "status": "PASS"
+    },
+    "stable_keys": {
+      "statement": "Stable keys across recompositions.",
+      "implementation": "Explicit unique keys per message, turn segment (thought, commentary, file-op, tool, status), and action rows. IDs are retained across token streaming deltas.",
+      "status": "PASS"
+    }
+  },
+  "test_results": {
+    "test_suite": "com.bit.agent.harness.event.TurnScrollAndFollowTest",
+    "total_tests": 5,
+    "passed": 5,
+    "failed": 0,
+    "test_cases": [
+      {
+        "name": "testInvariantI6_FollowOverflowCalculation",
+        "description": "Asserts overflow calculation and distance to bottom remains within 24dp threshold after scrollBy",
+        "outcome": "PASS"
+      },
+      {
+        "name": "testInvariantI6_UserGesturePausesFollowAndResumesAtThreshold",
+        "description": "Asserts user scroll up pauses auto-follow, and scrolling back down within 24dp automatically resumes follow",
+        "outcome": "PASS"
+      },
+      {
+        "name": "testInvariantI4_StreamingTextGrowsDownwardWithoutAnchoringShift",
+        "description": "Asserts that initial line coordinate remains stationary while successive chunks expand height downwards",
+        "outcome": "PASS"
+      },
+      {
+        "name": "testJumpButtonClearanceEliminatesTextOverlap",
+        "description": "Asserts dynamic padding expansion clears button height + padding when visible",
+        "outcome": "PASS"
+      },
+      {
+        "name": "testStableKeysAcrossStreamingDeltas",
+        "description": "Asserts segment IDs remain stable across streaming thought and answer token deltas",
+        "outcome": "PASS"
+      }
+    ],
+    "full_event_package_summary": {
+      "total_tests": 56,
+      "passed": 56,
+      "failed": 0
+    }
+  }
+}

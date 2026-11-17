@@ -74,6 +74,13 @@ fun TurnEditedFilesCard(
 
     val totalAdded = changes.filter { !it.isDirectory }.sumOf { it.added }
     val totalRemoved = changes.filter { !it.isDirectory }.sumOf { it.removed }
+    val fileChanges = changes.filter { !it.isDirectory }
+    val folderChanges = changes.filter { it.isDirectory }
+    val headerTitle = when {
+        fileChanges.isNotEmpty() -> "${fileChanges.size} file${if (fileChanges.size != 1) "s" else ""} changed"
+        folderChanges.size == 1 -> "1 folder created"
+        else -> "${folderChanges.size} folders created"
+    }
 
     // ── UNDO ALL CONFIRMATION DIALOG ──
     if (showUndoAllConfirm) {
@@ -175,7 +182,7 @@ fun TurnEditedFilesCard(
                     tint = scheme.onSurfaceVariant
                 )
                 Text(
-                    text = if (changes.size == 1) changes.first().fileName else "${changes.size} edited files",
+                    text = headerTitle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -183,7 +190,7 @@ fun TurnEditedFilesCard(
                 )
 
                 // Overall +added -removed counters
-                if (totalAdded > 0 || totalRemoved > 0) {
+                if (totalAdded > 0 || totalRemoved > 0 || (fileChanges.isNotEmpty() && fileChanges.all { it.isNew && it.added == 0 && it.removed == 0 })) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -195,6 +202,13 @@ fun TurnEditedFilesCard(
                                 fontWeight = FontWeight.Bold,
                                 color = successColor
                             )
+                        } else if (fileChanges.isNotEmpty() && fileChanges.all { it.isNew && it.added == 0 && it.removed == 0 }) {
+                            Text(
+                                text = "New",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = successColor
+                            )
                         }
                         if (totalRemoved > 0) {
                             Text(
@@ -202,6 +216,36 @@ fun TurnEditedFilesCard(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = scheme.error
+                            )
+                        }
+                    }
+                }
+
+                if (fileChanges.isNotEmpty()) {
+                    Surface(
+                        onClick = {
+                            haptics.selection()
+                            diffSheetTarget = fileChanges.first()
+                        },
+                        shape = RoundedCornerShape(6.dp),
+                        color = scheme.primaryContainer.copy(alpha = 0.5f),
+                        modifier = Modifier.padding(horizontal = 2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = TnIcons.Eye,
+                                contentDescription = "Review",
+                                tint = scheme.primary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = "Review",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                color = scheme.primary
                             )
                         }
                     }
@@ -435,6 +479,14 @@ private fun FileEditRow(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = scheme.error
+                    )
+                }
+                if (item.isNew && item.added == 0 && item.removed == 0) {
+                    Text(
+                        text = "New",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = successColor
                     )
                 }
             }
