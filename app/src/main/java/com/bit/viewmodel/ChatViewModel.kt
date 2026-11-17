@@ -1601,6 +1601,7 @@ class ChatViewModel @Inject constructor(
 
         val runManager = com.bit.agent.run.AgentRunManager.getInstance(appContext)
         runManager.taskControls.update(cid) { it.copy(status = "running", reason = null, isModelProblem = false) }
+        _turnUi.update { (it ?: com.bit.agent.harness.event.TurnUi()).onResume() }
 
         // Switch model on resume
         if (!targetModelId.isNullOrBlank()) {
@@ -2675,12 +2676,20 @@ class ChatViewModel @Inject constructor(
         _agentSummary.value = null
         _toolChainSteps.value = emptyList()
         _agentPhase.value = AgentPhase.Executing
-        _turnUi.value = com.bit.agent.harness.event.TurnUi(
-            reasoning = "",
-            steps = emptyList(),
-            finished = false,
-            expanded = false
-        )
+        val isContinuationTurn = prompt == com.bit.agent.run.RunRecovery.CONTINUE_PROMPT ||
+            prompt.startsWith("The previous turn was interrupted") ||
+            prompt.startsWith("Resume the interrupted task") ||
+            prompt.startsWith("Continue building")
+        if (isContinuationTurn && _turnUi.value != null) {
+            _turnUi.update { it?.onResume() ?: com.bit.agent.harness.event.TurnUi() }
+        } else {
+            _turnUi.value = com.bit.agent.harness.event.TurnUi(
+                reasoning = "",
+                steps = emptyList(),
+                finished = false,
+                expanded = false
+            )
+        }
 
         val isSlm = ActiveModelSession.isSlmTier.value
         val hasToolIntent = hasLiveOrToolIntent(prompt)
@@ -2805,8 +2814,6 @@ class ChatViewModel @Inject constructor(
             }
         }
 
-        val isContinuationTurn = prompt == com.bit.agent.run.RunRecovery.CONTINUE_PROMPT ||
-                prompt.startsWith("Resume the interrupted task")
 
         var lastDeltaEmitTime = 0L
         val textDeltaBuffer = StringBuilder()
@@ -3148,11 +3155,23 @@ class ChatViewModel @Inject constructor(
             emitStepEvent(com.bit.agent.harness.event.StepEvent.Completed(System.currentTimeMillis()))
 
             _turnUi.update { current ->
-                current?.copy(
-                    finished = true,
-                    expanded = false,
-                    activeToolLabel = null
-                )
+                val reason = when {
+                    loopResult.stoppedNotice?.contains("repeated steps") == true -> "Stopped: repeated steps"
+                    loopResult.exitReason == com.bit.agent.loop.AgentLoopExitReason.FINAL_ANSWER -> null
+                    loopResult.systemError != null -> loopResult.systemError
+                    loopResult.stoppedNotice != null -> loopResult.stoppedNotice
+                    else -> null
+                }
+                if (reason != null) {
+                    (current ?: com.bit.agent.harness.event.TurnUi()).onStop(reason)
+                } else {
+                    current?.copy(
+                        finished = true,
+                        expanded = false,
+                        activeToolLabel = null,
+                        stopReason = null
+                    )
+                }
             }
 
             val convertedSteps = loopResult.steps.map { s ->
@@ -6157,7 +6176,7 @@ class ChatViewModel @Inject constructor(
         harnessEngine.reset()
         com.bit.agent.harness.engine.SubagentSessionBus.clear()
         _agentPhase.value = AgentPhase.Complete
-        _turnUi.update { it?.copy(finished = true, expanded = false, activeToolLabel = null) }
+        _turnUi.update { (it ?: com.bit.agent.harness.event.TurnUi()).onStop("Stopped by you") }
 
         // 1. Snapshot mutable state BEFORE cancellation
         val snapshotChatId = _currentChatId.value

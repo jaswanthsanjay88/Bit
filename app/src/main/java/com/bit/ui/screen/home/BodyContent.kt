@@ -17,6 +17,10 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.animation.core.*
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import com.bit.ui.components.MarkdownText
 import androidx.compose.material3.*
@@ -1418,14 +1422,24 @@ private fun AssistantMessageRow(
                 )
             }
         }
+        val showTailChrome = isLast && !isGenerating
         val isStoppedNotice = msg.content.content.contains("Stopped: ") || msg.interrupted || msg.content.content.contains("_Stopped_")
-        val isStaleStopped = !isLast || isGenerating
-        if (isStoppedNotice && !isStaleStopped) {
+        if (isStoppedNotice && showTailChrome) {
+            val stopReasonLabel = when {
+                msg.interrupted -> "Stopped by you"
+                msg.content.content.contains("Stopped: ") -> msg.content.content.substringAfter("Stopped: ").substringBefore("\n").trim().ifBlank { "Stopped" }
+                else -> "Stopped"
+            }
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
                 border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
-                modifier = Modifier.padding(horizontal = Standards.SpacingMd, vertical = 2.dp)
+                modifier = Modifier
+                    .padding(horizontal = Standards.SpacingMd, vertical = 2.dp)
+                    .semantics {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = "Status: $stopReasonLabel"
+                    }
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -1439,7 +1453,7 @@ private fun AssistantMessageRow(
                             .background(MaterialTheme.colorScheme.error.copy(alpha = 0.75f))
                     )
                     Text(
-                        text = "Stopped",
+                        text = stopReasonLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                     )
@@ -1450,7 +1464,7 @@ private fun AssistantMessageRow(
         val versionInfo = remember(msg.msgId, chatViewModel.allMessages.size, chatViewModel.selectedBranches[msg.parentId ?: ""], visibleEpoch) {
             chatViewModel.getVersionInfo(msg)
         }
-        if (!isGenerating || !isLast) {
+        if (showTailChrome) {
             com.bit.ui.screen.home.AssistantMessageFooter(
                 message = msg,
                 ttsPlayingMsgId = ttsPlayingMsgId,
@@ -1486,7 +1500,11 @@ fun SystemNoticeRow(
     ) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-            shape = RoundedCornerShape(12.dp)
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.semantics {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription = "Status: $text"
+            }
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),

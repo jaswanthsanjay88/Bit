@@ -1,0 +1,61 @@
+{
+  "phase": "4. LIFECYCLE (Branch 3)",
+  "timestamp": "2026-11-17T19:18:00Z",
+  "invariants_addressed": {
+    "I5": "After a turn ends, no 'Stopped'/live chrome remains above newer content; narration duplicates collapse.",
+    "status_derivation": "Status text derives dynamically from active/terminal segment type (Thinking, Writing <file>, Editing <file>, Waiting for approval, Answering, or distinct stop reason).",
+    "tail_only_chrome": "showTailChrome = isLast && !isGenerating ensures action row and stopped chip render only on the active terminal turn."
+  },
+  "lifecycle_rules": {
+    "tail_chrome_gate": "AssistantMessageRow footer and Stopped chip display only when isLast && !isGenerating",
+    "single_status_on_resume": "onResume appends exactly one TurnSegment.Status with message 'Resumed from saved progress' and marks prior segments non-live",
+    "stop_transitions": {
+      "user_stop": "onStop('Stopped by you')",
+      "repeated_steps": "onStop('Stopped: repeated steps')",
+      "loop_breaker": "onStop('Stopped: loop breaker triggered')",
+      "model_error": "onStop(reason)"
+    },
+    "accessibility_semantics": {
+      "stopped_badge": "liveRegion = LiveRegionMode.Polite, contentDescription = 'Status: <reason>'",
+      "system_notice_row": "liveRegion = LiveRegionMode.Polite, contentDescription = 'Status: <text>'"
+    }
+  },
+  "test_results": {
+    "test_suite": "com.bit.agent.harness.event.TurnLifecycleStateMachineTest",
+    "total_tests": 5,
+    "passed": 5,
+    "failed": 0,
+    "test_cases": [
+      {
+        "name": "testUserStopTransition",
+        "description": "Verifies active turn transitions to finished=true, records 'Stopped by you', marks all segments non-live, and updates status label",
+        "outcome": "PASS"
+      },
+      {
+        "name": "testResumeAppendsExactlyOneStatusSegment",
+        "description": "Verifies exactly one TurnSegment.Status is appended per resume, interruptionsCount increments, stopReason clears, and prior segments are deactivated",
+        "outcome": "PASS"
+      },
+      {
+        "name": "testDistinctStopReasons",
+        "description": "Verifies distinct stop labels ('Stopped by you', 'Stopped: repeated steps', 'Stopped: loop breaker triggered', model errors) without collapsing to generic string",
+        "outcome": "PASS"
+      },
+      {
+        "name": "testStatusDerivesFromActiveSegmentType",
+        "description": "Verifies dynamic derivation: Thinking -> Tool running -> FileOp edit -> FileOp write -> Answering -> Done",
+        "outcome": "PASS"
+      },
+      {
+        "name": "testZeroStaleStoppedChipsOrFooterOnNonTailMessages",
+        "description": "Verifies that among N messages in history, only the last item renders tail chrome when idle, and 0 items render tail chrome while generating",
+        "outcome": "PASS"
+      }
+    ],
+    "full_event_package_summary": {
+      "total_tests": 51,
+      "passed": 51,
+      "failed": 0
+    }
+  }
+}

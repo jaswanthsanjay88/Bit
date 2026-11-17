@@ -178,22 +178,54 @@ data class TurnUi(
     val thinkMs: Long = 0L,
     val expanded: Boolean = false,
     val activeToolLabel: String? = null,
-    val currentLabel: String? = null
+    val currentLabel: String? = null,
+    val stopReason: String? = null,
+    val interruptionsCount: Int = 0
 ) {
     /**
      * Active status label displayed in top bar pill and trace header.
      * Derived strictly from the active (terminal) segment type.
      */
     fun currentStatusLabel(): String {
-        if (finished) return "Done"
+        if (finished) {
+            return if (!stopReason.isNullOrBlank()) stopReason!! else "Done"
+        }
+        val liveSeg = segments.lastOrNull { it.isLive } ?: segments.lastOrNull()
         return activeToolLabel
             ?: currentLabel
-            ?: when (segments.lastOrNull { it.isLive } ?: segments.lastOrNull()) {
+            ?: when (liveSeg) {
                 is TurnSegment.Commentary -> "Generating answer…"
                 is TurnSegment.Thought -> "Thinking…"
-                is TurnSegment.Status -> (segments.lastOrNull { it.isLive } as? TurnSegment.Status)?.message ?: "Working"
-                else -> if (answer.isNotEmpty()) "Generating answer…" else "Thinking…"
+                is TurnSegment.FileOp -> if (liveSeg.operation == "edit") "Editing ${liveSeg.path.substringAfterLast('/')}…" else "Writing ${liveSeg.path.substringAfterLast('/')}…"
+                is TurnSegment.Tool -> if (liveSeg.status == StepStatus.Waiting) "Waiting for approval…" else "${liveSeg.label}…"
+                is TurnSegment.Status -> liveSeg.message
+                else -> if (answer.isNotEmpty()) "Answering…" else "Thinking…"
             }
+    }
+
+    fun onResume(now: Long = System.currentTimeMillis()): TurnUi {
+        val newSegments = segments.map { if (it.isLive) markInactive(it) else it } +
+            TurnSegment.Status(
+                id = "status_resumed_$now",
+                timestamp = now,
+                message = "Resumed from saved progress",
+                isLive = false
+            )
+        return copy(
+            segments = newSegments,
+            finished = false,
+            stopReason = null,
+            interruptionsCount = interruptionsCount + 1
+        )
+    }
+
+    fun onStop(reason: String): TurnUi {
+        val newSegments = segments.map { if (it.isLive) markInactive(it) else it }
+        return copy(
+            segments = newSegments,
+            finished = true,
+            stopReason = reason
+        )
     }
 
     /**
