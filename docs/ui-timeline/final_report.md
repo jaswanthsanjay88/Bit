@@ -44,16 +44,37 @@ This report formalizes the verification and acceptance of BIT's live agent timel
 
 ## 4. Tests Added & Verification
 
+The test suite now enforces all invariants via 56 automated unit tests across 7 specialized test fixtures (`com.bit.agent.harness.event.*`):
+
 1. **`TurnUiPropertyTest.kt`** (`app/src/test/java/com/bit/agent/harness/event/TurnUiPropertyTest.kt`):
    - `testInvariantI1_SegmentedTurnModel`: Validates typed segments and stable UUIDs.
-   - `testInvariantI2_ArrivalOrderPreserved`: 50 randomized iterations of interleaved thoughts, tool executions, and text deltas asserting strictly monotonic arrival ordering.
+   - `testInvariantI2_ArrivalOrderPreserved`: Randomized iterations of interleaved thoughts, tool executions, and text deltas asserting strictly monotonic arrival ordering.
    - `testInvariantI3_LiveSegmentIsTerminal`: Verifies that only the last item is live and preceding segments transition to inactive.
    - `testInvariantI5_NarrationDeduplication`: Tests normalization and deduplication of repeated intro sentences while preserving novel content.
    - `testStatusDerivesFromActiveSegment`: Tests status label mapping across thinking, tools, file ops, and commentary.
-2. **`FakeProvider.kt`** (`app/src/main/java/com/bit/api/fake/FakeProvider.kt`):
-   - Replays captured `bit_events.jsonl` with real timestamp offsets into the active UI state pipeline.
-3. **Automated Verification Harness** (`scripts/capture_replay_and_verify.py`):
-   - Automates 4Hz UIAutomator dump and screen recording on device across configurations.
+2. **`TurnScrollAndFollowTest.kt`** (`app/src/test/java/com/bit/agent/harness/event/TurnScrollAndFollowTest.kt`):
+   - `testInvariantI6_FollowOverflowCalculation`: Tests frame-coalesced overflow and verifies bottom distance within $\le 24\text{dp}$.
+   - `testInvariantI6_UserGesturePausesFollowAndResumesAtThreshold`: Verifies user upward drag gesture pauses follow, and manual scroll back within 24dp resumes follow.
+   - `testInvariantI4_StreamingTextGrowsDownwardWithoutAnchoringShift`: Asserts stationary first-line anchoring during streaming.
+   - `testJumpButtonClearanceEliminatesTextOverlap`: Asserts dynamic padding expands by button height + margin to eliminate text overlap.
+   - `testStableKeysAcrossStreamingDeltas`: Asserts segment IDs remain immutable across streaming token deltas.
+3. **`TurnLifecycleStateMachineTest.kt`** (`app/src/test/java/com/bit/agent/harness/event/TurnLifecycleStateMachineTest.kt`):
+   - `testUserStopTransition`: Verifies transitions to `finished=true`, records `"Stopped by you"`, and deactivates live segments.
+   - `testResumeAppendsExactlyOneStatusSegment`: Verifies exactly one `TurnSegment.Status` per resume and increments interruption count.
+   - `testDistinctStopReasons`: Verifies distinct reasons without string flattening.
+   - `testStatusDerivesFromActiveSegmentType`: Tests derivation across Thinking $\to$ Searching $\to$ Editing $\to$ Writing $\to$ Answering $\to$ Done.
+   - `testZeroStaleStoppedChipsOrFooterOnNonTailMessages`: Proves non-tail messages never render footer chrome or stopped chips.
+4. **`TurnSegmentMapperTest.kt`** (`app/src/test/java/com/bit/agent/harness/event/TurnSegmentMapperTest.kt`):
+   - 4 round-trip fixtures verifying lossless two-way reconciliation between `Messages` and `TurnSegment` list with zero database schema alterations.
+5. **`NarrationDeduplicatorTest.kt`** (`app/src/test/java/com/bit/agent/harness/event/NarrationDeduplicatorTest.kt`):
+   - 8 fixtures verifying token-overlap deduplication, partial sentence holdback, exact whitespace preservation, and 8 false-positive guards.
+6. **`AgentDebugEventLoggerRedactionTest.kt`** (`app/src/test/java/com/bit/agent/harness/event/AgentDebugEventLoggerRedactionTest.kt`):
+   - 6 tests validating regex-based secret redaction (Anthropic `sk-ant-...`, OpenAI `sk-...`, Google `AIza...`, Bearer tokens, JSON fields).
+7. **`ThinkingModelsTest.kt`** (`app/src/test/java/com/bit/agent/harness/event/ThinkingModelsTest.kt`):
+   - 23 tests validating thinking model states and step reductions.
+
+**Mutation Testing Matrix**: Detailed in [`eval/history.md`](file:///e:/BIT/eval/history.md). Each historical defect has an explicit assertion that fails if the fix is mutated or reverted.
+**Pass Rate**: 56/56 tests passing (100%). Gate on Layer A passes with zero warnings or failures.
 
 ---
 

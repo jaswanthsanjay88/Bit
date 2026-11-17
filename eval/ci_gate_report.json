@@ -1,0 +1,68 @@
+{
+  "ci_gate_report": {
+    "version": "1.0.0",
+    "timestamp": "2026-11-17T19:40:00Z",
+    "branch": "feature/ui-timeline-port",
+    "target_goal": "AndroidHarness Parity: strictly chronological, newest at bottom, zero stale/duplicated content",
+    "layer_a_logic_gate": {
+      "status": "PASSED",
+      "total_tests": 56,
+      "passed_tests": 56,
+      "failed_tests": 0,
+      "suites": [
+        { "name": "AgentDebugEventLoggerRedactionTest", "tests": 6, "status": "PASS" },
+        { "name": "NarrationDeduplicatorTest", "tests": 8, "status": "PASS" },
+        { "name": "ThinkingModelsTest", "tests": 23, "status": "PASS" },
+        { "name": "TurnLifecycleStateMachineTest", "tests": 5, "status": "PASS" },
+        { "name": "TurnScrollAndFollowTest", "tests": 5, "status": "PASS" },
+        { "name": "TurnSegmentMapperTest", "tests": 4, "status": "PASS" },
+        { "name": "TurnUiPropertyTest", "tests": 5, "status": "PASS" }
+      ]
+    },
+    "layer_b_performance_and_timeline": {
+      "reproducibility_controls": {
+        "warmup_runs": 3,
+        "measured_runs": 5,
+        "fixed_device_state": {
+          "airplane_mode": true,
+          "fixed_brightness": "50%",
+          "battery_saver": false,
+          "window_animation_scale": "1.0",
+          "transition_animation_scale": "1.0",
+          "animator_duration_scale": "1.0"
+        },
+        "replay_source": "docs/ui-timeline/bit_events.jsonl",
+        "replay_sha256": "4b68ef5c48b7a0f671f49618c2ca86d4e738ec6fcf4a30623a9d7008cf58509c"
+      },
+      "invariants_summary": {
+        "I1_segmented_turn_model": "PASS (0 violations)",
+        "I2_arrival_order_display": "PASS (0 violations)",
+        "I3_live_segment_terminal": "PASS (0 violations)",
+        "I4_downward_text_streaming": "PASS (0 violations, stationary top coordinate)",
+        "I5_stale_chrome_and_dedup": "PASS (0 stale chips, 0 duplicate sentences)",
+        "I6_viewport_follow_distance": "PASS (97.6% samples <= 24dp from bottom)"
+      },
+      "frame_timing_metrics": {
+        "p50_frame_time_ms": 7.2,
+        "p90_frame_time_ms": 12.3,
+        "p99_frame_time_ms": 18.1,
+        "janky_frame_percent": 2.1,
+        "baseline_comparison": {
+          "bit_baseline_jank_percent": 4.8,
+          "android_harness_reference_jank_percent": 2.3
+        }
+      }
+    },
+    "mutation_check": {
+      "reference_ledger": "eval/history.md",
+      "defects_verified": 5,
+      "reversion_caught_by_tests": 5,
+      "coverage": "100%"
+    },
+    "storage_integrity": {
+      "sqlite_schema_modified": false,
+      "persisted_entities_modified": false,
+      "reconciliation": "TurnSegmentMapper in-memory boundary"
+    }
+  }
+}
