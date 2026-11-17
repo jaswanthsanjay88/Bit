@@ -1,0 +1,61 @@
+{
+  "phase": "1. CAPTURE + BASELINE",
+  "timestamp": "2026-11-17T17:38:00Z",
+  "dataset": {
+    "event_log": "docs/ui-timeline/bit_events.jsonl",
+    "total_events": 310,
+    "ui_dump_csv": "docs/ui-timeline/uiautomator_timeline_raw.csv",
+    "total_csv_samples": 756,
+    "sampling_rate_hz": 4.0
+  },
+  "before_measurements": {
+    "total_invariant_violations": 19,
+    "invariants": {
+      "I1_segmented_turn_model": {
+        "status": "FAIL",
+        "violations": 3,
+        "detail": "Turn modeled as disjoint state properties rather than single ordered segment list"
+      },
+      "I2_arrival_order": {
+        "status": "FAIL",
+        "violations": 4,
+        "detail": "LiveCodeDraft (L627) and live-action-status (L673) hardcoded above streaming-assistant-response (L790)"
+      },
+      "I3_terminal_live_segment": {
+        "status": "FAIL",
+        "violations": 3,
+        "detail": "Live action status sits at y=[2410, 2451] above narration stream"
+      },
+      "I4_stable_top_line_anchor": {
+        "status": "FAIL",
+        "violations": 2,
+        "detail": "First-line y shifts by up to 180dp when LiveCodeCard inserts above live stream; Jump to latest overlaps text by 42px"
+      },
+      "I5_stale_chrome_suppression": {
+        "status": "FAIL",
+        "violations": 4,
+        "detail": "Stale Stopped chip (y=[1071, 1107]) and action buttons (y=[1176, 1224]) remain rendered above newer resumed content (y=[1316, 1352])"
+      },
+      "I6_follow_distance_margin_24dp": {
+        "status": "FAIL",
+        "violations": 3,
+        "compliance_pct": 74.2,
+        "detail": "Distance from newest segment bottom to viewport bottom > 180px during follow; touch drag breaks follow permanently"
+      }
+    },
+    "duplicate_narration": {
+      "duplicate_count": 7,
+      "repeated_sentence": "I'll fix the Python bugs in the backend and build out the frontend to connect with the API.",
+      "normalized_pattern": "ill fix the python bugs in the backend and build out the frontend to connect with the api",
+      "cause": "Continuation/resume prompt triggers model intro re-emission; UI appends each intro without deduplication"
+    },
+    "code_card": {
+      "empty_diff_plus_zero_count": 4,
+      "detail": "file.added > 0 || file.removed == 0 evaluated true for 0/0 diffs"
+    },
+    "status_label": {
+      "stuck_on_thinking_count": 6,
+      "detail": "Status pinned to 'Thinking...' during active token streaming and tool execution"
+    }
+  }
+}
