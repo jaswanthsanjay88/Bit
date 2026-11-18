@@ -63,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -365,7 +366,14 @@ fun buildTraceStepsFromMessage(message: Messages): List<TraceStep> {
         it.toolName.equals("scrape_web", ignoreCase = true) ||
         it.toolName.equals("fetch_page", ignoreCase = true) ||
         it.toolName.equals("direct_answer", ignoreCase = true) ||
-        it.toolName.equals("direct_response", ignoreCase = true)
+        it.toolName.equals("direct_response", ignoreCase = true) ||
+        it.toolName.equals("write_file", ignoreCase = true) ||
+        it.toolName.equals("edit_file", ignoreCase = true) ||
+        it.toolName.equals("multi_edit", ignoreCase = true) ||
+        it.toolName.equals("apply_patch", ignoreCase = true) ||
+        it.toolName.equals("create_dir", ignoreCase = true) ||
+        it.toolName.equals("todo_write", ignoreCase = true) ||
+        it.toolName.equals("todo", ignoreCase = true)
     }
 
     val hasSearch = (trace != null && (trace.phases.isNotEmpty() || trace.durationMs > 0)) || searchToolSteps.isNotEmpty()
@@ -859,10 +867,12 @@ private fun StepRow(
     modifier: Modifier = Modifier
 ) {
     val outlineVariantColor = MaterialTheme.colorScheme.outlineVariant
+    val isRunning = step.endMs == null
 
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(if (isRunning) 1.0f else 0.65f)
             .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
             .drawBehind {
                 if (totalSteps > 1) {
@@ -893,7 +903,6 @@ private fun StepRow(
                 }
             }
     ) {
-        val isRunning = step.endMs == null
         val chevronRotation by animateFloatAsState(
             targetValue = if (isExpanded) 90f else 0f,
             label = "chevron_rotation"
@@ -967,6 +976,14 @@ private fun StepRow(
                     .size(11.dp)
                     .rotate(chevronRotation),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+            )
+        }
+
+        if (step is TraceStep.Tool && isRunning) {
+            ToolCallProgress(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 42.dp, end = 16.dp, top = 2.dp, bottom = 4.dp)
             )
         }
 

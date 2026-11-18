@@ -733,10 +733,8 @@ class ChatViewModel @Inject constructor(
                 if (folder.exists() && folder.isDirectory) return folder.canonicalFile
             }
         }
-        // No project open: bind the agent to the default scratch workspace (Main Workspace) instead of disabling tools.
-        val defaultRoot = com.bit.workspace.WorkspacePaths.root(appContext, _currentWorkspaceId.value)
-        if (!defaultRoot.exists()) defaultRoot.mkdirs()
-        return defaultRoot.canonicalFile
+        // No project open: return null so that the agent loop and prompt pipeline know no workspace/project is attached.
+        return null
     }
 
     fun getActiveProjectRelativePath(): String? {
@@ -783,6 +781,34 @@ class ChatViewModel @Inject constructor(
     @Volatile private var lastActivityMonotonic: Long = 0L
     @Volatile private var currentStepStatusText: String = ""
     @Volatile private var currentTurnTokens: Int = 0
+    @Volatile private var activeTokenStreamingMs: Long = 0L
+    @Volatile private var tokenStreamWindowStartMonotonic: Long = 0L
+    @Volatile private var isActivelyStreamingTokens: Boolean = false
+    @Volatile private var streamingTokensCount: Int = 0
+
+    fun recordTokenStreamChunk() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        lastActivityMonotonic = now
+        currentTurnTokens++
+        streamingTokensCount++
+        if (!isActivelyStreamingTokens) {
+            isActivelyStreamingTokens = true
+            tokenStreamWindowStartMonotonic = now
+        } else {
+            val delta = (now - tokenStreamWindowStartMonotonic).coerceIn(1L, 2000L)
+            activeTokenStreamingMs += delta
+            tokenStreamWindowStartMonotonic = now
+        }
+    }
+
+    fun pauseTokenStreaming() {
+        if (isActivelyStreamingTokens) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val delta = (now - tokenStreamWindowStartMonotonic).coerceIn(1L, 2000L)
+            activeTokenStreamingMs += delta
+            isActivelyStreamingTokens = false
+        }
+    }
 
     fun updateActivityStatus(status: String) {
         currentStepStatusText = status
@@ -797,6 +823,10 @@ class ChatViewModel @Inject constructor(
         lastActivityMonotonic = runStartMonotonic
         currentStepStatusText = initialStatus
         currentTurnTokens = 0
+        activeTokenStreamingMs = 0L
+        tokenStreamWindowStartMonotonic = 0L
+        isActivelyStreamingTokens = false
+        streamingTokensCount = 0
         val model = ActiveModelSession.currentModelId.value.ifBlank { LlmModelWorker.currentGgufModelId.value ?: "" }
         val provider = ActiveModelSession.currentModelType.value?.name ?: ""
         _activityState.value = AgentActivityState(
@@ -815,6 +845,10 @@ class ChatViewModel @Inject constructor(
                 val elapsed = (now - runStartMonotonic) / 1000L
                 val idleSec = (now - lastActivityMonotonic) / 1000L
 
+                if (isActivelyStreamingTokens && (now - lastActivityMonotonic) > 1500L) {
+                    pauseTokenStreaming()
+                }
+
                 val approval = _pendingApproval.value
                 val (computedStatus, isHeartbeat, showSwitch) = when {
                     approval != null -> Triple("Waiting for your approval", false, false)
@@ -823,9 +857,12 @@ class ChatViewModel @Inject constructor(
                     else -> Triple(currentStepStatusText.ifBlank { "Thinking..." }, false, false)
                 }
 
-                val totalTokens = currentTurnTokens
-                val totalTimeMs = (now - runStartMonotonic).coerceAtLeast(1L)
-                val tps = if (totalTokens > 0) (totalTokens / (totalTimeMs / 1000f)) else 0f
+                val streamSec = activeTokenStreamingMs / 1000f
+                val tps = if (isActivelyStreamingTokens && streamSec > 0.05f && streamingTokensCount > 0) {
+                    streamingTokensCount / streamSec
+                } else {
+                    0f
+                }
 
                 _activityState.update { curr ->
                     curr.copy(
@@ -845,6 +882,9 @@ class ChatViewModel @Inject constructor(
     fun stopActivityTracking() {
         activityTickerJob?.cancel()
         activityTickerJob = null
+        isActivelyStreamingTokens = false
+        activeTokenStreamingMs = 0L
+        streamingTokensCount = 0
         currentStepStatusText = ""
         _activityState.value = AgentActivityState()
         com.bit.agent.runtime.AgentRuntimeCoordinator.setRunning(false, "Idle")
@@ -1578,6 +1618,96 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    fun isAmbiguousContinuationPrompt(prompt: String): Boolean {
+        val clean = prompt.trim()
+            .trimEnd('.', ',', '!', '?', ';', ':', '-', '—')
+            .trim()
+            .lowercase()
+            .replace(Regex("""\s+"""), " ")
+        val exactPhrases = setOf(
+            "continue",
+            "continue to do the work",
+            "continue the work",
+            "continue working",
+            "continue the task",
+            "continue task",
+            "continue please",
+            "fix it",
+            "fix this",
+            "fix that",
+            "resume",
+            "resume work",
+            "resume the work",
+            "resume task",
+            "resume the task",
+            "go on",
+            "proceed",
+            "carry on",
+            "keep going"
+        )
+        if (clean in exactPhrases) return true
+        if (clean.startsWith("continue to do the work") || clean.startsWith("continue the work") || clean.startsWith("continue working")) return true
+        if (Regex("""^fix\s+(it|this|that)$""").matches(clean)) return true
+        return false
+    }
+
+    fun respondWithDirectAnswer(prompt: String, answerText: String) {
+        viewModelScope.launch {
+            val isNewChat = isNewConversation
+            val chatId = if (isNewChat) {
+                var createdId: String? = null
+                chatManager.createNewChat(kind = _currentChatKind.value, workspaceId = _currentWorkspaceId.value, projectId = _currentProjectId.value).onSuccess { id ->
+                    createdId = id
+                    _currentChatId.value = id
+                    chatManager.updateChatTitle(id, prompt.take(30))
+                    AppStateManager.chatRefreshed()
+                }
+                createdId ?: return@launch
+            } else {
+                _currentChatId.value ?: run {
+                    var createdId: String? = null
+                    chatManager.createNewChat(kind = _currentChatKind.value, workspaceId = _currentWorkspaceId.value, projectId = _currentProjectId.value).onSuccess { id ->
+                        createdId = id
+                        _currentChatId.value = id
+                    }
+                    createdId ?: return@launch
+                }
+            }
+
+            chatManager.addUserMessage(chatId, prompt).onSuccess { userMsg ->
+                addMessageToState(userMsg)
+                currentUserMessage = userMsg
+                AppStateManager.setHasMessages(true)
+            }
+
+            _turnUi.value = com.bit.agent.harness.event.TurnUi(
+                reasoning = "",
+                steps = emptyList(),
+                segments = listOf(
+                    com.bit.agent.harness.event.TurnSegment.Commentary(
+                        id = "text_${System.currentTimeMillis()}",
+                        text = answerText,
+                        isLive = false
+                    )
+                ),
+                answer = answerText,
+                finished = true,
+                thinkMs = 10L
+            )
+
+            val parentId = currentUserMessage?.msgId
+            chatManager.addAssistantMessage(
+                chatId = chatId,
+                content = answerText,
+                parentId = parentId
+            ).onSuccess { assistantMsg ->
+                addMessageToState(assistantMsg)
+                AppStateManager.setGenerationComplete()
+                AppStateManager.chatRefreshed()
+            }
+        }
+    }
+
     // ==================== Unified Text Generation Entry Point ====================
 
     private val taskResumeCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -1650,6 +1780,20 @@ class ChatViewModel @Inject constructor(
         val taskRecordForCheck = com.bit.agent.run.AgentRunManager.getInstance(appContext).runState(cidForCheck).value
         if (isResumeKeyword && taskRecordForCheck.resumable && taskRecordForCheck.status == "interrupted") {
             resumeTask()
+            return
+        }
+
+        val hasPriorAssistantContext = _messages.any { it.role == Role.Assistant } || allMessages.any { it.role == Role.Assistant }
+        val isResumableTask = taskRecordForCheck.resumable && taskRecordForCheck.status == "interrupted"
+        val isProjectOpen = _currentProjectId.value != null
+
+        if (isAmbiguousContinuationPrompt(effectivePrompt) && !hasPriorAssistantContext && !isResumableTask) {
+            val replyText = if (!isProjectOpen) {
+                "There is no previous conversation or active task to continue here, and no project is currently open. Please open a project or describe what you would like me to work on."
+            } else {
+                "There is no active or interrupted task in this chat. What would you like me to work on in this project? Please describe a feature to build, a bug to fix, or an area to inspect."
+            }
+            respondWithDirectAnswer(effectivePrompt, replyText)
             return
         }
         emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.UserSend)
@@ -2877,20 +3021,19 @@ class ChatViewModel @Inject constructor(
                 history = history,
                 systemPrompt = fullSystemPrompt,
                 onThoughtDelta = { thought, acc ->
-                    lastActivityMonotonic = android.os.SystemClock.elapsedRealtime()
-                    currentTurnTokens++
+                    recordTokenStreamChunk()
                     emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Thinking)
                     com.bit.agent.harness.event.AgentDebugEventLogger.log("model_chunk", "thought", mapOf("thought" to thought))
                     onThoughtDelta(thought, acc)
                 },
                 onTextDelta = { text ->
-                    lastActivityMonotonic = android.os.SystemClock.elapsedRealtime()
-                    currentTurnTokens++
+                    recordTokenStreamChunk()
                     emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Token)
                     com.bit.agent.harness.event.AgentDebugEventLogger.log("model_chunk", "text", mapOf("delta" to text))
                     onTextDelta(text)
                 },
                 onToolCallChunk = { callId, toolName, chunk ->
+                    pauseTokenStreaming()
                     com.bit.agent.harness.event.AgentDebugEventLogger.log("model_chunk", callId, mapOf("tool" to toolName, "chunk" to chunk))
                     val toolNorm = toolName.lowercase().trim()
                     if (com.bit.agent.harness.coding.LiveCodePreview.supportedTools.any { toolNorm.contains(it) || it.contains(toolNorm) }) {
@@ -2903,6 +3046,7 @@ class ChatViewModel @Inject constructor(
                     }
                 },
                 onStepStarted = { toolName, args ->
+                    pauseTokenStreaming()
                     currentStepStartMonotonic = android.os.SystemClock.elapsedRealtime()
                     val detailText = when {
                         "search" in toolName.lowercase() || "web" in toolName.lowercase() -> {
@@ -3151,6 +3295,7 @@ class ChatViewModel @Inject constructor(
                 emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Done)
             }
 
+            pauseTokenStreaming()
             closeThink(System.currentTimeMillis())
             emitStepEvent(com.bit.agent.harness.event.StepEvent.Completed(System.currentTimeMillis()))
 

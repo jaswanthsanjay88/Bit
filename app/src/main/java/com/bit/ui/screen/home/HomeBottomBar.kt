@@ -42,12 +42,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -252,7 +254,6 @@ internal fun BottomBar(
     val isAgentMode by chatViewModel.isAgentMode.collectAsStateWithLifecycle()
     val currentTodos by chatViewModel.currentTodos.collectAsStateWithLifecycle()
     val approvalMode by chatViewModel.approvalMode.collectAsStateWithLifecycle()
-    var showPermissionPicker by remember { mutableStateOf(false) }
 
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var attachedImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
@@ -524,14 +525,26 @@ internal fun BottomBar(
                     .padding(top = Standards.SpacingSm, bottom = Standards.SpacingMd)
             ) {
 
-                // Todo checklist card (Agent chats only)
-                if (isAgentMode && currentTodos.isNotEmpty()) {
-                    com.bit.ui.components.TodoChecklistCard(
-                        todos = currentTodos,
-                        onToggle = { chatViewModel.toggleTodo(it) },
+                // Message Queue card (shows when user queues mid-task follow-ups)
+                val queuedMessages by chatViewModel.queuedMessages.collectAsStateWithLifecycle()
+                if (queuedMessages.isNotEmpty()) {
+                    com.bit.ui.components.MessageQueueCard(
+                        queue = queuedMessages,
+                        onRemove = { chatViewModel.removeQueuedMessage(it) },
+                        onSendNow = { chatViewModel.sendQueuedMessageNow(it) },
                         modifier = Modifier.padding(bottom = Standards.SpacingSm)
                     )
                 }
+
+                // Floating Task List (Agent chats only - read-only, agent-only)
+                if (isAgentMode && currentTodos.isNotEmpty()) {
+                    com.bit.ui.components.TodoChecklistCard(
+                        todos = currentTodos,
+                        modifier = Modifier.padding(bottom = Standards.SpacingSm)
+                    )
+                }
+
+
 
                 AnimatedVisibility(visible = isSttTranscribing) {
                     Row(
@@ -852,30 +865,16 @@ internal fun BottomBar(
                     }
                 }
 
-                if (showPermissionPicker) {
-                    com.bit.ui.components.ApprovalModePickerDialog(
-                        currentMode = approvalMode,
-                        onSelectMode = { newMode -> chatViewModel.setApprovalMode(newMode) },
-                        onDismiss = { showPermissionPicker = false }
-                    )
-                }
+                // ── Activity Status Line above composer (AndroidHarness Parity) ──
+                val activityState by chatViewModel.activityState.collectAsStateWithLifecycle()
+                val pendingApprovalState by chatViewModel.pendingApproval.collectAsStateWithLifecycle()
+                val isActivityVisible = chatState.isGenerating || activityState.isRunning || pendingApprovalState != null
 
-                // ── Mode Switch (Agent vs Chat) & Approval Mode Chip ──
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp, start = 2.dp, end = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start)
-                ) {
-                    AgentChatModeToggle(
-                        isAgentMode = isAgentMode,
-                        onToggle = { chatViewModel.setAgentMode(it) }
-                    )
-
-                    com.bit.ui.components.ApprovalModeChip(
-                        mode = approvalMode,
-                        onClick = { showPermissionPicker = true }
+                if (isActivityVisible && activityState.statusText.isNotBlank()) {
+                    ActivityStatusLine(
+                        activityState = activityState,
+                        onSwitchModel = { chatViewModel.showModelList() },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
 
@@ -1088,8 +1087,7 @@ internal fun BottomBar(
                                             val expandedPlaceholder = when {
                                                 chatState.isGenerating -> "Queue message or enter / for skills..."
                                                 attachedSkill != null -> "Enter instructions for ${attachedSkill!!.name}..."
-                                                isAgentMode -> "Instruct agent or enter / for skills..."
-                                                else -> "Ask me anything or enter / for skills..."
+                                                else -> "Instruct agent or enter / for skills..."
                                             }
                                             Text(
                                                 text = expandedPlaceholder,
@@ -1227,8 +1225,7 @@ internal fun BottomBar(
                                                 attachedSkill != null -> "Enter instructions for ${attachedSkill!!.name}..."
                                                 isImageModelLoaded && !isTextModelLoaded -> "Describe the image to generate..."
                                                 isImageModelLoaded && chatState.generationType == ModelType.IMAGE_GENERATION -> "Describe the image to generate..."
-                                                isAgentMode -> "Instruct agent..."
-                                                else -> "Ask me anything..."
+                                                else -> "Instruct agent..."
                                             }
                                             Text(
                                                 text = placeholder,
@@ -1805,63 +1802,139 @@ private fun AttachmentRow(
     }
 }
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-fun AgentChatModeToggle(
-    isAgentMode: Boolean,
-    onToggle: (Boolean) -> Unit,
+fun OpenInProjectSuggestionCard(
+    suggestion: com.bit.viewmodel.ChatViewModel.OpenInProjectSuggestion,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptics = com.bit.ui.theme.LocalBitHaptics.current
-    SingleChoiceSegmentedButtonRow(
+    Surface(
         modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        tonalElevation = 2.dp
     ) {
-        SegmentedButton(
-            selected = isAgentMode,
-            onClick = {
-                if (!isAgentMode) {
-                    haptics.selection()
-                    onToggle(true)
-                }
-            },
-            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-            colors = SegmentedButtonDefaults.colors(
-                activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                inactiveContainerColor = androidx.compose.ui.graphics.Color.Transparent,
-                inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-            ),
-            icon = {}
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = TnIcons.Folder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "Project tool requested: ${suggestion.toolName}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
             Text(
-                text = "Agent",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (isAgentMode) FontWeight.SemiBold else FontWeight.Normal
+                text = "Workspace tools (file editing, shell execution, subagents) require an Agent project. Would you like to open this in a project?",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Dismiss")
+                }
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(onClick = onConfirm) {
+                    Text("Open in a project")
+                }
+            }
         }
+    }
+}
 
-        SegmentedButton(
-            selected = !isAgentMode,
-            onClick = {
-                if (isAgentMode) {
-                    haptics.selection()
-                    onToggle(false)
+@Composable
+fun ActivityStatusLine(
+    activityState: com.bit.viewmodel.AgentActivityState,
+    onSwitchModel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val animatorScale = remember(context) {
+        try {
+            android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        } catch (_: Exception) { 1f }
+    }
+    val transitionSpec: ContentTransform = if (animatorScale == 0f) {
+        fadeIn(animationSpec = snap()) togetherWith fadeOut(animationSpec = snap())
+    } else {
+        fadeIn(animationSpec = tween(200)) togetherWith fadeOut(animationSpec = tween(200))
+    }
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(12.dp),
+            strokeWidth = 1.5.dp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        AnimatedContent(
+            targetState = activityState.statusText,
+            transitionSpec = { transitionSpec },
+            label = "activity_status_crossfade",
+            modifier = Modifier.weight(1f, fill = false)
+        ) { targetText ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = targetText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (activityState.elapsedSec > 0 && !activityState.isHeartbeat) {
+                    Text(
+                        text = "· ${activityState.elapsedSec}s",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    )
                 }
-            },
-            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-            colors = SegmentedButtonDefaults.colors(
-                activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                inactiveContainerColor = androidx.compose.ui.graphics.Color.Transparent,
-                inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-            ),
-            icon = {}
-        ) {
-            Text(
-                text = "Chat",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (!isAgentMode) FontWeight.SemiBold else FontWeight.Normal
-            )
+                if (activityState.tokensPerSecond > 0f) {
+                    Text(
+                        text = String.format(java.util.Locale.US, "· %.1f tok/s", activityState.tokensPerSecond),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    )
+                }
+                if (activityState.showSwitchModel) {
+                    Spacer(Modifier.width(2.dp))
+                    Text(
+                        text = "Taking a while —",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                    )
+                    Text(
+                        text = "Switch model",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { onSwitchModel() }
+                    )
+                }
+            }
         }
     }
 }

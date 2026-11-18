@@ -75,6 +75,24 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var isAppReady = false
 
+    private val pendingChatId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractAndSetChatId(intent)
+    }
+
+    private fun extractAndSetChatId(intent: Intent?) {
+        val chatId = intent?.getStringExtra("chat_id")
+            ?: intent?.getStringExtra("chatId")
+            ?: intent?.getStringExtra("EXTRA_SESSION_ID")
+            ?: intent?.data?.getQueryParameter("chatId")
+        if (!chatId.isNullOrBlank()) {
+            pendingChatId.value = chatId
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         val splashStartTime = System.currentTimeMillis()
@@ -84,6 +102,7 @@ class MainActivity : ComponentActivity() {
 
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        extractAndSetChatId(intent)
 
         // Bind LLM service after activity is created (Android 14+ requirement)
         LlmModelWorker.bindService(applicationContext)
@@ -137,13 +156,7 @@ class MainActivity : ComponentActivity() {
                         } else false
                         hasModelsInstalled = hasModel
 
-                        targetDestination = when {
-                            // Returning user: terms accepted + (setup done or has model)
-                            termsAccepted && setupDone -> Screen.Chat.route
-
-                            // First launch / unconfigured: run sovereign onboarding flow (welcome, byok, provider, key, model, ready)
-                            else -> Screen.OnboardingSetup.route
-                        }
+                        targetDestination = Screen.Chat.route
                         isAppReady = true
                         android.util.Log.d("MainActivity", "Onboarding check: termsAccepted=$termsAccepted, setupDone=$setupDone, guideSeen=$guideSeen, vaultReady=$vaultReady, hasModel=$hasModel -> targetDestination=$targetDestination")
                     }
@@ -190,7 +203,8 @@ class MainActivity : ComponentActivity() {
                         startDestination = resolvedDest,
                         targetDestination = resolvedDest,
                         hasModelsInstalled = hasModelsInstalled,
-                        needsMigration = needsMigration
+                        needsMigration = needsMigration,
+                        pendingChatIdFlow = pendingChatId
                     )
                 }
 
@@ -242,8 +256,13 @@ sealed class Screen(val route: String) {
     object TaskList : Screen("task_list")
     object ConflictReview : Screen("conflict_review")
     object BackupSettings : Screen("backup_settings")
-    object Workspace : Screen("workspace")
+    object Workspace : Screen("workspace?id={id}&tab={tab}&terminal={terminal}") {
+        fun createRoute(id: String? = null, tab: Int = 0, terminal: Boolean = false) =
+            "workspace?id=${id ?: ""}&tab=$tab&terminal=$terminal"
+    }
     object Automations : Screen("automations")
+    object Usage : Screen("usage")
+    object ConnectGitHub : Screen("connect_github")
     object SubagentSession : Screen("subagent_session?id={id}") {
         fun createRoute(id: String) = "subagent_session?id=$id"
     }
@@ -255,7 +274,8 @@ fun AppNavigation(
     startDestination: String,
     targetDestination: String?,
     hasModelsInstalled: Boolean,
-    needsMigration: Boolean
+    needsMigration: Boolean,
+    pendingChatIdFlow: kotlinx.coroutines.flow.StateFlow<String?>? = null
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -265,6 +285,19 @@ fun AppNavigation(
     val chatViewModel: ChatViewModel = hiltViewModel()
     val llmModelViewModel: LLMModelViewModel = hiltViewModel()
     val allowSpatial = com.bit.ui.motion.LocalBitMotionPolicy.current.allowSpatialTransitions
+
+    val pendingChatId by (pendingChatIdFlow ?: remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) }).collectAsState()
+    LaunchedEffect(pendingChatId) {
+        val targetId = pendingChatId
+        if (!targetId.isNullOrBlank()) {
+            chatViewModel.loadChat(targetId)
+            if (navController.currentDestination?.route != Screen.Chat.route) {
+                navController.navigate(Screen.Chat.route) {
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
 
     SharedTransitionLayout {
         androidx.compose.runtime.CompositionLocalProvider(
@@ -375,8 +408,8 @@ fun AppNavigation(
                     onVaultManagerClick = {
                         navController.navigate(Screen.MemoryVault.route)
                     },
-                    onWorkspaceClick = {
-                        navController.navigate(Screen.Workspace.route)
+                    onWorkspaceClick = { wsId ->
+                        navController.navigate(Screen.Workspace.createRoute(wsId))
                     },
                     onAutomationsClick = {
                         navController.navigate(Screen.Automations.route)
@@ -442,7 +475,14 @@ fun AppNavigation(
                 onEmbeddingSetupClick = { navController.navigate(Screen.EmbeddingSetup.route) },
                 onNavigateToModelStore = { navController.navigate(Screen.Store.route) },
                 onDiagnosticsClick = { context.startActivity(Intent(context, DiagnosticsActivity::class.java)) },
-                onCheckForUpdates = { navController.navigate(Screen.Update.route) }
+                onCheckForUpdates = { navController.navigate(Screen.Update.route) },
+                onUsageClick = { navController.navigate(Screen.Usage.route) }
+            )
+        }
+
+        composable(Screen.Usage.route) {
+            com.bit.ui.screen.settings.UsageStatsScreen(
+                onBack = { navController.popBackStack() }
             )
         }
 
@@ -570,8 +610,31 @@ fun AppNavigation(
         }
 
         // ============ LINUX PROOT WORKSPACE ============
-        composable(Screen.Workspace.route) {
+        composable(
+            route = Screen.Workspace.route,
+            arguments = listOf(
+                androidx.navigation.navArgument("id") {
+                    type = androidx.navigation.NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+                androidx.navigation.navArgument("tab") {
+                    type = androidx.navigation.NavType.IntType
+                    defaultValue = 0
+                },
+                androidx.navigation.navArgument("terminal") {
+                    type = androidx.navigation.NavType.BoolType
+                    defaultValue = false
+                }
+            )
+        ) { backStackEntry ->
+            val wsId = backStackEntry.arguments?.getString("id")?.takeIf { it.isNotBlank() }
+            val tab = backStackEntry.arguments?.getInt("tab") ?: 0
+            val terminal = backStackEntry.arguments?.getBoolean("terminal") ?: false
             com.bit.ui.screen.workspace.WorkspaceHostScreen(
+                initialWorkspaceId = wsId,
+                initialTab = tab,
+                openTerminalDirectly = terminal,
                 onBack = { navController.popBackStack() }
             )
         }
@@ -586,6 +649,14 @@ fun AppNavigation(
                         launchSingleTop = true
                     }
                 }
+            )
+        }
+
+        // ============ GITHUB INTEGRATION ============
+        composable(Screen.ConnectGitHub.route) {
+            com.bit.github.ui.ConnectGitHubScreen(
+                onNavigateBack = { navController.popBackStack() },
+                onConnected = { navController.popBackStack() }
             )
         }
 

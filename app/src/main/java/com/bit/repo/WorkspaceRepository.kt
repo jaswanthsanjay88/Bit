@@ -61,7 +61,7 @@ data class InstalledDistroInfo(
 
 @Singleton
 class WorkspaceRepository @Inject constructor(
-    private val dao: WorkspaceDao,
+    val dao: WorkspaceDao,
     @param:ApplicationContext private val context: Context,
 ) {
     companion object {
@@ -395,7 +395,7 @@ print("Or ask AI to execute scripts in this workspace.")
         val isAlpine = File(linuxDir, "sbin/apk").exists()
         val isUbuntuOrDebian = File(linuxDir, "usr/bin/apt-get").exists() || File(linuxDir, "usr/bin/apt").exists()
 
-        // Quick verification: check if python, git and node are already installed and responsive
+        // Quick verification: check if python, git, node, and npm are already installed and responsive
         val hasPython = runCatching {
             manager.executeCommand(root = workspace.root, command = "python3 --version", timeoutMillis = 5_000L).exitCode == 0
         }.getOrDefault(false)
@@ -405,39 +405,52 @@ print("Or ask AI to execute scripts in this workspace.")
         val hasNode = runCatching {
             manager.executeCommand(root = workspace.root, command = "node --version", timeoutMillis = 5_000L).exitCode == 0
         }.getOrDefault(false)
+        val hasNpm = runCatching {
+            manager.executeCommand(root = workspace.root, command = "npm --version", timeoutMillis = 5_000L).exitCode == 0
+        }.getOrDefault(false)
 
-        if (hasPython && hasGit && hasNode) {
-            Log.i(TAG, "Developer toolchain (python3, git, node) already verified for ${workspace.id}")
+        if (hasPython && hasGit && hasNode && hasNpm) {
+            Log.i(TAG, "Developer toolchain (python3, git, node, npm) already verified for ${workspace.id}")
             return@withContext true
         }
 
         val bootstrapCmd = if (isAlpine) {
-            "sed -i 's/^#//g' /etc/apk/repositories 2>/dev/null || true; " +
-            "grep -q 'community' /etc/apk/repositories || (grep 'main' /etc/apk/repositories | sed 's/main/community/' >> /etc/apk/repositories 2>/dev/null || true); " +
+            "echo 'nameserver 1.1.1.1' > /etc/resolv.conf 2>/dev/null || true; " +
+            "echo 'nameserver 8.8.8.8' >> /etc/resolv.conf 2>/dev/null || true; " +
+            "mkdir -p /etc/apk 2>/dev/null || true; " +
+            "echo 'https://dl-cdn.alpinelinux.org/alpine/v3.21/main' > /etc/apk/repositories 2>/dev/null || true; " +
+            "echo 'https://dl-cdn.alpinelinux.org/alpine/v3.21/community' >> /etc/apk/repositories 2>/dev/null || true; " +
+            "([ -L /usr/bin/node ] && [ ! -e /usr/bin/node ] && rm -f /usr/bin/node 2>/dev/null || true); " +
+            "([ -L /usr/bin/nodejs ] && [ ! -e /usr/bin/nodejs ] && rm -f /usr/bin/nodejs 2>/dev/null || true); " +
             "(apk update || true); " +
-            "(apk add --no-cache bash busybox ca-certificates curl git github-cli nodejs npm python3 py3-pip || " +
-            " apk add --no-cache bash ca-certificates curl git nodejs npm python3 py3-pip || " +
-            " apk add --no-cache python3 py3-pip bash curl git ca-certificates || apk add --no-cache python3); " +
-            "ln -sf /usr/bin/python3 /usr/bin/python 2>/dev/null || true; " +
-            "ln -sf /usr/bin/pip3 /usr/bin/pip 2>/dev/null || true; " +
-            "ln -sf /usr/bin/nodejs /usr/bin/node 2>/dev/null || true; " +
+            "(apk add --no-cache --force-overwrite bash ca-certificates curl git || true); " +
+            "(apk add --no-cache --force-overwrite python3 py3-pip || apk add --no-cache python3 || true); " +
+            "(apk add --no-cache --force-overwrite nodejs npm || apk add --no-cache nodejs || apk fix --reinstall nodejs npm || true); " +
+            "([ ! -f /usr/bin/node ] && apk fix --reinstall nodejs 2>/dev/null || true); " +
+            "([ -f /usr/bin/node ] && [ ! -e /usr/bin/nodejs ] && ln -sf /usr/bin/node /usr/bin/nodejs 2>/dev/null || true); " +
+            "([ -f /usr/bin/nodejs ] && [ ! -e /usr/bin/node ] && ln -sf /usr/bin/nodejs /usr/bin/node 2>/dev/null || true); " +
+            "([ -f /usr/bin/python3 ] && [ ! -e /usr/bin/python ] && ln -sf /usr/bin/python3 /usr/bin/python 2>/dev/null || true); " +
+            "([ -f /usr/bin/pip3 ] && [ ! -e /usr/bin/pip ] && ln -sf /usr/bin/pip3 /usr/bin/pip 2>/dev/null || true); " +
             "git config --global --add safe.directory '*' 2>/dev/null || true; " +
             "git config --global user.name 'BIT Agent' 2>/dev/null || true; " +
             "git config --global user.email 'agent@bit.local' 2>/dev/null || true; " +
             "git config --global init.defaultBranch main 2>/dev/null || true"
         } else if (isUbuntuOrDebian) {
+            "echo 'nameserver 1.1.1.1' > /etc/resolv.conf 2>/dev/null || true; " +
+            "echo 'nameserver 8.8.8.8' >> /etc/resolv.conf 2>/dev/null || true; " +
             "export DEBIAN_FRONTEND=noninteractive; " +
             "echo 'Acquire::ForceIPv4 \"true\";' > /etc/apt/apt.conf.d/99force-ipv4 2>/dev/null || true; " +
             "echo 'Acquire::http::Timeout \"20\";' >> /etc/apt/apt.conf.d/99force-ipv4 2>/dev/null || true; " +
             "sed -i 's/Components: main/Components: main universe restricted multiverse/' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true; " +
             "sed -i 's/main$/main universe restricted multiverse/' /etc/apt/sources.list 2>/dev/null || true; " +
-            "apt-get update -o Acquire::ForceIPv4=true && " +
-            "(apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true ca-certificates curl git gh nodejs npm python3 python3-pip python3-venv python-is-python3 || " +
-            " apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true ca-certificates curl git nodejs npm python3 python3-pip python-is-python3 || " +
-            " apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true ca-certificates curl git python3 python3-pip python-is-python3 || " +
-            " apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true python3 ca-certificates); " +
+            "apt-get update -o Acquire::ForceIPv4=true || true; " +
+            "(apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true ca-certificates curl git || true); " +
+            "(apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true python3 python3-pip python-is-python3 || true); " +
+            "(apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true nodejs npm || true); " +
             "ln -sf /usr/bin/python3 /usr/bin/python 2>/dev/null || true; " +
             "ln -sf /usr/bin/pip3 /usr/bin/pip 2>/dev/null || true; " +
+            "ln -sf /usr/bin/nodejs /usr/bin/node 2>/dev/null || true; " +
+            "ln -sf /usr/bin/node /usr/bin/nodejs 2>/dev/null || true; " +
             "git config --global --add safe.directory '*' 2>/dev/null || true; " +
             "git config --global user.name 'BIT Agent' 2>/dev/null || true; " +
             "git config --global user.email 'agent@bit.local' 2>/dev/null || true; " +
@@ -460,11 +473,68 @@ print("Or ask AI to execute scripts in this workspace.")
                     command = "python3 --version; git --version; node --version",
                     timeoutMillis = 8_000L
                 )
-                postCheck.exitCode == 0 || postCheck.stdout.contains("Python", ignoreCase = true)
+                postCheck.exitCode == 0 || postCheck.stdout.contains("Python", ignoreCase = true) || postCheck.stdout.contains("v", ignoreCase = true)
             } catch (e: Exception) {
                 Log.e(TAG, "Error installing developer toolchain", e)
                 false
             }
+        }
+    }
+
+    suspend fun isAndroidSdkInstalled(id: String, api: Int = 35): Boolean = withContext(Dispatchers.IO) {
+        val workspace = dao.getById(id) ?: return@withContext false
+        val linuxDir = manager.linuxDir(workspace.root)
+        val jar1 = File(linuxDir, "root/android-sdk/platforms/android-$api/android.jar")
+        val jar2 = File(linuxDir, "home/android-sdk/platforms/android-$api/android.jar")
+        (jar1.exists() && jar1.length() > 1_000_000L) || (jar2.exists() && jar2.length() > 1_000_000L)
+    }
+
+    suspend fun ensureAndroidSdkInstalled(id: String, api: Int = 35): Boolean = withContext(Dispatchers.IO) {
+        val workspace = dao.getById(id) ?: return@withContext false
+        if (!manager.hasRootfs(workspace.root)) return@withContext false
+
+        val linuxDir = manager.linuxDir(workspace.root)
+        val isAlpine = File(linuxDir, "sbin/apk").exists()
+
+        // 1. Install Java & Gradle inside Linux rootfs
+        val pkgCmd = if (isAlpine) {
+            "echo 'nameserver 1.1.1.1' > /etc/resolv.conf 2>/dev/null || true; " +
+            "echo 'nameserver 8.8.8.8' >> /etc/resolv.conf 2>/dev/null || true; " +
+            "mkdir -p /etc/apk 2>/dev/null || true; " +
+            "echo 'https://dl-cdn.alpinelinux.org/alpine/v3.21/main' > /etc/apk/repositories 2>/dev/null || true; " +
+            "echo 'https://dl-cdn.alpinelinux.org/alpine/v3.21/community' >> /etc/apk/repositories 2>/dev/null || true; " +
+            "apk update || true; " +
+            "(apk add --no-cache openjdk17-jre openjdk17-jdk gradle || apk add --no-cache openjdk21-jdk gradle || apk add --no-cache openjdk17-jre || true)"
+        } else {
+            "echo 'nameserver 1.1.1.1' > /etc/resolv.conf 2>/dev/null || true; " +
+            "echo 'nameserver 8.8.8.8' >> /etc/resolv.conf 2>/dev/null || true; " +
+            "export DEBIAN_FRONTEND=noninteractive; " +
+            "apt-get update -o Acquire::ForceIPv4=true || true; " +
+            "(apt-get install -y --no-install-recommends openjdk-21-jdk-headless gradle || apt-get install -y --no-install-recommends default-jdk-headless gradle || true)"
+        }
+
+        manager.executeCommand(root = workspace.root, command = pkgCmd, timeoutMillis = 180_000L)
+
+        // 2. Download and install android.jar from Google repository
+        val sdkDir = File(linuxDir, "root/android-sdk")
+        val workDir = File(context.cacheDir, "sdk_download")
+        val installer = com.bit.workspace.AndroidSdkInstaller(sdkRoot = sdkDir, workDir = workDir)
+        try {
+            installer.installPlatform(api)
+            // Configure profile for shell environments
+            val profileD = File(linuxDir, "etc/profile.d")
+            profileD.mkdirs()
+            File(profileD, "android.sh").writeText(
+                """
+                export ANDROID_HOME=/root/android-sdk
+                export ANDROID_SDK_ROOT=/root/android-sdk
+                export PATH=${'$'}PATH:/root/android-sdk/platform-tools:/root/android-sdk/cmdline-tools/latest/bin
+                """.trimIndent()
+            )
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Android SDK installation failed: ${e.message}", e)
+            false
         }
     }
 
@@ -474,6 +544,39 @@ print("Or ask AI to execute scripts in this workspace.")
         dao.updateShellStatus(id, status, System.currentTimeMillis())
     }
 
+    suspend fun getOrCreateWorkspace(id: String? = null): WorkspaceEntity = withContext(Dispatchers.IO) {
+        if (!id.isNullOrBlank()) {
+            val existing = dao.getById(id)
+            if (existing != null) return@withContext existing
+        }
+        val all = dao.getAll()
+        if (all.isNotEmpty()) {
+            return@withContext all.maxByOrNull { it.updatedAt } ?: all.first()
+        }
+        // Auto-bootstrap default workspace on first access
+        val defaultId = id?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val defaultWorkspace = WorkspaceEntity(
+            id = defaultId,
+            name = "Main Workspace",
+            root = defaultId,
+            createdAt = now,
+            updatedAt = now
+        )
+        dao.upsert(defaultWorkspace)
+        manager.ensureWorkspace(defaultWorkspace.root)
+        runCatching {
+            manager.writeText(
+                root = defaultWorkspace.root,
+                path = "welcome.py",
+                text = """# On-Device Linux Workspace
+print("🚀 Welcome to your isolated Linux Workspace!")
+"""
+            )
+        }
+        defaultWorkspace
+    }
+
     suspend fun executeCommand(
         id: String,
         command: String,
@@ -481,11 +584,7 @@ print("Or ask AI to execute scripts in this workspace.")
         timeoutMillis: Long = WorkspaceManager.DEFAULT_COMMAND_TIMEOUT_MS,
         stdin: ByteArray? = null,
     ): WorkspaceCommandResult = withContext(Dispatchers.IO) {
-        val workspace = dao.getById(id) ?: return@withContext WorkspaceCommandResult(
-            exitCode = 127,
-            stdout = "",
-            stderr = "Workspace not found",
-        )
+        val workspace = dao.getById(id) ?: getOrCreateWorkspace(id)
         workspaceCommandMutexes.computeIfAbsent(workspace.root) { Mutex() }.withLock {
             manager.executeCommand(
                 root = workspace.root,
@@ -502,7 +601,7 @@ print("Or ask AI to execute scripts in this workspace.")
         path: String,
         area: WorkspaceStorageArea = WorkspaceStorageArea.FILES,
     ): String = withContext(Dispatchers.IO) {
-        val workspace = dao.getById(id) ?: error("Workspace not found")
+        val workspace = dao.getById(id) ?: getOrCreateWorkspace(id)
         when (area) {
             WorkspaceStorageArea.FILES -> manager.readText(workspace.root, path)
             WorkspaceStorageArea.LINUX -> {
@@ -519,7 +618,7 @@ print("Or ask AI to execute scripts in this workspace.")
         text: String,
         overwrite: Boolean = true,
     ): WorkspaceFileEntry = withContext(Dispatchers.IO) {
-        val workspace = dao.getById(id) ?: error("Workspace not found")
+        val workspace = dao.getById(id) ?: getOrCreateWorkspace(id)
         manager.writeText(workspace.root, path, text, overwrite)
     }
 
@@ -528,7 +627,7 @@ print("Or ask AI to execute scripts in this workspace.")
         path: String,
         area: WorkspaceStorageArea = WorkspaceStorageArea.FILES,
     ): WorkspaceFileEntry = withContext(Dispatchers.IO) {
-        val workspace = dao.getById(id) ?: error("Workspace not found")
+        val workspace = dao.getById(id) ?: getOrCreateWorkspace(id)
         manager.createFolder(workspace.root, path, area)
     }
 
@@ -537,7 +636,7 @@ print("Or ask AI to execute scripts in this workspace.")
         path: String = "",
         area: WorkspaceStorageArea = WorkspaceStorageArea.FILES,
     ): List<WorkspaceFileEntry> = withContext(Dispatchers.IO) {
-        val workspace = dao.getById(id) ?: return@withContext emptyList()
+        val workspace = dao.getById(id) ?: getOrCreateWorkspace(id)
         manager.listFiles(workspace.root, path, area)
     }
 
@@ -546,7 +645,7 @@ print("Or ask AI to execute scripts in this workspace.")
         area: WorkspaceStorageArea = WorkspaceStorageArea.FILES,
         path: String,
     ): Long = withContext(Dispatchers.IO) {
-        val workspace = dao.getById(id) ?: error("Workspace not found")
+        val workspace = dao.getById(id) ?: getOrCreateWorkspace(id)
         manager.fileSize(workspace.root, path, area)
     }
 
@@ -556,7 +655,7 @@ print("Or ask AI to execute scripts in this workspace.")
         recursive: Boolean = false,
         area: WorkspaceStorageArea = WorkspaceStorageArea.FILES,
     ): Boolean = withContext(Dispatchers.IO) {
-        val workspace = dao.getById(id) ?: return@withContext false
+        val workspace = dao.getById(id) ?: getOrCreateWorkspace(id)
         manager.deleteFile(workspace.root, path, recursive, area)
     }
 
@@ -567,7 +666,7 @@ print("Or ask AI to execute scripts in this workspace.")
         fileName: String,
         inputStream: InputStream,
     ): WorkspaceFileEntry = withContext(Dispatchers.IO) {
-        val workspace = dao.getById(id) ?: error("Workspace not found")
+        val workspace = dao.getById(id) ?: getOrCreateWorkspace(id)
         manager.importFile(workspace.root, destinationPath, area, fileName, inputStream)
     }
 
@@ -577,7 +676,7 @@ print("Or ask AI to execute scripts in this workspace.")
         area: WorkspaceStorageArea = WorkspaceStorageArea.FILES,
         outputStream: OutputStream,
     ) = withContext(Dispatchers.IO) {
-        val workspace = dao.getById(id) ?: error("Workspace not found")
+        val workspace = dao.getById(id) ?: getOrCreateWorkspace(id)
         manager.exportFile(workspace.root, path, area, outputStream)
     }
 

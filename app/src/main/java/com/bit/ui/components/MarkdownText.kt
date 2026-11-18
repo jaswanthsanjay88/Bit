@@ -170,7 +170,7 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier) {
     }
     Column(
         modifier = modifier.padding(horizontal = Standards.SpacingXs),
-        verticalArrangement = Arrangement.spacedBy(Standards.SpacingXs)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         parsedContent.forEach { element -> MarkdownElementView(element, colors) }
     }
@@ -215,26 +215,26 @@ fun LazyListScope.lazyMarkdownItems(
 
 /** Spacing above — headings get more to create visual section breaks. */
 private fun MarkdownElement.topSpacing(): Dp = when (this) {
-    is MarkdownElement.Heading1 -> 14.dp
-    is MarkdownElement.Heading2 -> 12.dp
-    is MarkdownElement.Heading3 -> 10.dp
-    is MarkdownElement.Heading4, is MarkdownElement.Heading5, is MarkdownElement.Heading6 -> 8.dp
-    is MarkdownElement.CodeBlock, is MarkdownElement.Table, is MarkdownElement.MathBlock -> 6.dp
-    is MarkdownElement.Quote -> 4.dp
-    is MarkdownElement.Divider -> 8.dp
-    is MarkdownElement.BulletPoint, is MarkdownElement.NumberedPoint -> 1.dp
-    else -> 2.dp
+    is MarkdownElement.Heading1 -> 18.dp
+    is MarkdownElement.Heading2 -> 16.dp
+    is MarkdownElement.Heading3 -> 14.dp
+    is MarkdownElement.Heading4, is MarkdownElement.Heading5, is MarkdownElement.Heading6 -> 12.dp
+    is MarkdownElement.CodeBlock, is MarkdownElement.Table, is MarkdownElement.MathBlock -> 10.dp
+    is MarkdownElement.Quote -> 8.dp
+    is MarkdownElement.Divider -> 12.dp
+    is MarkdownElement.BulletPoint, is MarkdownElement.NumberedPoint -> 3.dp
+    else -> 8.dp
 }
 
 /** Spacing below — content elements get less so they group with following items. */
 private fun MarkdownElement.bottomSpacing(): Dp = when (this) {
-    is MarkdownElement.Heading1, is MarkdownElement.Heading2, is MarkdownElement.Heading3 -> 3.dp
-    is MarkdownElement.Heading4, is MarkdownElement.Heading5, is MarkdownElement.Heading6 -> 2.dp
-    is MarkdownElement.CodeBlock, is MarkdownElement.Table, is MarkdownElement.MathBlock -> 6.dp
-    is MarkdownElement.Quote -> 4.dp
-    is MarkdownElement.Divider -> 8.dp
-    is MarkdownElement.BulletPoint, is MarkdownElement.NumberedPoint -> 1.dp
-    else -> 2.dp
+    is MarkdownElement.Heading1, is MarkdownElement.Heading2, is MarkdownElement.Heading3 -> 6.dp
+    is MarkdownElement.Heading4, is MarkdownElement.Heading5, is MarkdownElement.Heading6 -> 4.dp
+    is MarkdownElement.CodeBlock, is MarkdownElement.Table, is MarkdownElement.MathBlock -> 8.dp
+    is MarkdownElement.Quote -> 6.dp
+    is MarkdownElement.Divider -> 10.dp
+    is MarkdownElement.BulletPoint, is MarkdownElement.NumberedPoint -> 3.dp
+    else -> 6.dp
 }
 
 // ── Sealed element model ──
@@ -520,10 +520,14 @@ internal fun buildInlineFormatted(
                     }; i = end + 1
                 } else { append(chars[i]); i++ }
             }
-            // Italic _..._
+            // Italic _..._ (CommonMark: only when not an intra-word underscore like tool_name or identifier_var)
             chars[i] == '_' -> {
-                val end = text.indexOf('_', i + 1)
-                if (end != -1) {
+                val prevIsWordChar = i > 0 && (chars[i - 1].isLetterOrDigit() || chars[i - 1] == '_')
+                val nextIsWhitespaceOrEnd = i + 1 >= chars.size || chars[i + 1].isWhitespace()
+                val end = if (!prevIsWordChar && !nextIsWhitespaceOrEnd) text.indexOf('_', i + 1) else -1
+                val postIsWordChar = end != -1 && end + 1 < chars.size && (chars[end + 1].isLetterOrDigit() || chars[end + 1] == '_')
+
+                if (end != -1 && end > i + 1 && !postIsWordChar) {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
                         append(buildInlineFormatted(text.substring(i + 1, end), colors, onCitationClick))
                     }; i = end + 1
@@ -711,9 +715,9 @@ private fun HeadingText(
 private fun BodyText(text: String, colors: InlineColors) {
     Text(
         text = cachedInlineFormatting(text, colors),
-        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 23.5.sp),
+        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 24.sp),
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.98f),
-        lineHeight = 23.5.sp,
+        lineHeight = 24.sp,
         letterSpacing = 0.15.sp
     )
 }
@@ -721,20 +725,20 @@ private fun BodyText(text: String, colors: InlineColors) {
 @Composable
 private fun BulletPointView(text: String, level: Int, colors: InlineColors) {
     Row(
-        modifier = Modifier.padding(start = (4 + level * 12).dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        modifier = Modifier.padding(start = (12 + level * 12).dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
             text = "\u2022",
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(top = 1.dp)
         )
         Text(
             text = cachedInlineFormatting(text, colors),
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 23.5.sp),
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 24.sp),
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.98f),
-            lineHeight = 23.5.sp,
+            lineHeight = 24.sp,
             letterSpacing = 0.15.sp,
             modifier = Modifier.weight(1f)
         )
@@ -745,20 +749,20 @@ private fun BulletPointView(text: String, level: Int, colors: InlineColors) {
 private fun NumberedPointView(text: String, number: String, colors: InlineColors) {
     Row(
         modifier = Modifier.padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
             text = "$number.",
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.90f),
             modifier = Modifier.padding(top = 1.dp)
         )
         Text(
             text = cachedInlineFormatting(text, colors),
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 23.5.sp),
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 24.sp),
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.98f),
-            lineHeight = 23.5.sp,
+            lineHeight = 24.sp,
             letterSpacing = 0.15.sp,
             modifier = Modifier.weight(1f)
         )

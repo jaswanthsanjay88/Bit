@@ -3,6 +3,7 @@ package com.bit.ui.screen.home
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -99,22 +100,9 @@ internal fun TopBar(
     val installedModels by (llmModelViewModel?.installedModels ?: MutableStateFlow(emptyList())).collectAsStateWithLifecycle(initialValue = emptyList())
     val activeSessionModelId by ActiveModelSession.currentModelId.collectAsStateWithLifecycle()
 
-    val rawModelName = remember(appState, currentModelID, activeSessionModelId, installedModels) {
-        when (val state = appState) {
-            is AppState.ModelLoaded -> state.modelName
-            is AppState.GeneratingText -> state.modelName
-            is AppState.GeneratingImage -> state.modelName
-            is AppState.GeneratingAudio -> state.modelName
-            is AppState.LoadingModel -> state.modelName
-            is AppState.Error -> state.modelName ?: run {
-                val id = currentModelID.ifBlank { activeSessionModelId }
-                installedModels.firstOrNull { it.id == id }?.modelName
-            }
-            else -> {
-                val id = currentModelID.ifBlank { activeSessionModelId }
-                installedModels.firstOrNull { it.id == id }?.modelName
-            }
-        }
+    val rawModelName = remember(currentModelID, activeSessionModelId, installedModels) {
+        val id = activeSessionModelId.ifBlank { currentModelID }
+        installedModels.firstOrNull { it.id == id }?.modelName ?: id.ifBlank { null }
     }
 
     val contextUsageState by (chatViewModel?.contextUsageState ?: MutableStateFlow(ContextUsageState())).collectAsStateWithLifecycle()
@@ -447,10 +435,6 @@ private fun GoogleStyleModelSelector(
         }
     }
 
-    val displayTitle = remember(modelLabel) {
-        if (modelLabel.isNotBlank()) "BIT $modelLabel" else "BIT"
-    }
-
     with(sharedTransitionScope) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -487,17 +471,35 @@ private fun GoogleStyleModelSelector(
                     .padding(horizontal = 6.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = displayTitle,
+                    text = "BIT",
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 20.sp,
                         letterSpacing = (-0.2).sp
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 210.dp)
+                    maxLines = 1
                 )
+
+                if (modelLabel.isNotBlank()) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    ) {
+                        Text(
+                            text = modelLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .widthIn(max = 140.dp)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
 
                 Spacer(modifier = Modifier.width(6.dp))
 

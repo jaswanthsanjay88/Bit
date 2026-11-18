@@ -42,11 +42,15 @@ data class OnboardingUiState(
     val step: OnboardingStep = OnboardingStep.ThinkingMode,
     val thinkingMode: ThinkingMode = ThinkingMode.BYOK,
     val totalRamGb: Float = 8f,
-    // Essentials progress (STT, TTS, Workspace)
+    // Essentials progress (STT, TTS, Workspace, SDK & Gradle)
     val sttProgress: Float = 0f,
     val ttsProgress: Float = 0f,
+    val workspaceProgress: Float = 0f,
+    val sdkProgress: Float = 0f,
+    val gradleProgress: Float = 0f,
     val essentialsDownloading: Boolean = false,
     val essentialsDone: Boolean = false,
+    val essentialsStageMessage: String = "",
     // Model state
     val offlineModels: List<RecommendedModelItem> = emptyList(),
     val selectedOfflineModelId: String = "qwen3.5-0.8b-q4km",

@@ -49,7 +49,7 @@ object NotificationHelper {
         if (!hasPermission(context)) return
 
         val notification = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.drawable.user)
+            .setSmallIcon(R.drawable.ic_stat_bit)
             .setContentTitle(title)
             .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)

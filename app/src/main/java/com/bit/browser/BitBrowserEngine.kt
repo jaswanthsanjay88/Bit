@@ -12,6 +12,7 @@ import android.webkit.ConsoleMessage
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -141,8 +142,12 @@ object BitBrowserEngine {
                 domStorageEnabled = true
                 databaseEnabled = true
                 mediaPlaybackRequiresUserGesture = false
-                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 cacheMode = WebSettings.LOAD_DEFAULT
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                allowContentAccess = true
+                allowFileAccess = true
                 userAgentString = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36 BIT/1.0"
             }
 
@@ -196,9 +201,17 @@ object BitBrowserEngine {
                     currentNavigationDeferred?.complete(true)
                 }
 
+                override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true) {
+                        Log.w(TAG, "WebView main frame error: ${error?.description} on ${request.url}")
+                        currentNavigationDeferred?.complete(false)
+                    }
+                }
+
                 override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
                     super.onReceivedError(view, errorCode, description, failingUrl)
-                    Log.w(TAG, "WebView error: $errorCode: $description on $failingUrl")
+                    Log.w(TAG, "WebView legacy error: $errorCode: $description on $failingUrl")
                     currentNavigationDeferred?.complete(false)
                 }
             }
@@ -267,7 +280,7 @@ object BitBrowserEngine {
         // Allow explicit localhost developer servers (e.g. localhost:3000, localhost:5173, localhost:8080)
         if (host == "localhost" || host == "127.0.0.1") {
             val port = uri.port
-            if (port in listOf(3000, 4200, 5000, 5173, 8000, 8080, 8888, 9000)) {
+            if (port in listOf(-1, 80, 443, 3000, 4200, 5000, 5173, 8000, 8080, 8888, 9000)) {
                 return true to null
             }
             return false to "Localhost access blocked on port $port. Dev servers allowed on standard ports (3000, 5173, 8000, 8080)."
@@ -278,7 +291,7 @@ object BitBrowserEngine {
             host.startsWith("10.") ||
             (host.startsWith("172.") && host.split(".").getOrNull(1)?.toIntOrNull() in 16..31) ||
             host == "169.254.169.254" ||
-            host.startsWith("127.")) {
+            (host.startsWith("127.") && host != "127.0.0.1")) {
             return false to "Sovereign Firewall: Private subnet & LAN address '$host' blocked to protect local network."
         }
 
@@ -301,22 +314,24 @@ object BitBrowserEngine {
         activeWorkspaceDir = workspaceDir
         val trimmed = url.trim()
 
-        val (isSafe, firewallMsg) = isSafeUrl(trimmed)
-        if (!isSafe) {
-            return BrowserState(
-                url = trimmed,
-                title = "Navigation Blocked",
-                error = firewallMsg
-            )
-        }
-
         val finalUrl = when {
             trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> trimmed
-            workspaceDir != null && (trimmed.endsWith(".html") || trimmed.endsWith(".htm") || !trimmed.contains(".")) -> {
+            trimmed.startsWith("localhost:", ignoreCase = true) || trimmed.startsWith("127.0.0.1:", ignoreCase = true) -> "http://$trimmed"
+            trimmed.equals("localhost", ignoreCase = true) || trimmed.equals("127.0.0.1", ignoreCase = true) -> "http://$trimmed"
+            workspaceDir != null && (trimmed.endsWith(".html") || trimmed.endsWith(".htm") || (!trimmed.contains(".") && !trimmed.contains(":"))) -> {
                 "https://$WORKSPACE_HOST/${trimmed.removePrefix("/")}"
             }
             trimmed.contains(".") -> "https://$trimmed"
             else -> "https://duckduckgo.com/?q=${java.net.URLEncoder.encode(trimmed, "UTF-8")}"
+        }
+
+        val (isSafe, firewallMsg) = isSafeUrl(finalUrl)
+        if (!isSafe) {
+            return BrowserState(
+                url = finalUrl,
+                title = "Navigation Blocked",
+                error = firewallMsg
+            )
         }
 
         _activeUrl.value = finalUrl

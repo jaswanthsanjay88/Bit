@@ -23,9 +23,9 @@ object ShellSafetyPolicy {
      * or any command with pipes, redirects, ; && || or $( ).
      */
     fun canAlwaysAllow(toolName: String, commandOrArgs: String): Boolean {
-        if (toolName != "workspace_shell") {
+        if (toolName != "workspace_shell" && toolName != "shell") {
             // Non-shell sensitive tools like pkg_install or delete should not offer Always
-            return toolName !in setOf("pkg_install", "android_sdk_install", "workspace_delete_file")
+            return toolName !in setOf("pkg_install", "android_sdk_install", "workspace_delete_file", "delete_file", "delete_folder")
         }
 
         val cmd = commandOrArgs.trim()
@@ -44,7 +44,10 @@ object ShellSafetyPolicy {
         val second = tokens.getOrNull(1)?.lowercase().orEmpty()
 
         if (first in BANNED_ALWAYS_TOKENS) return false
-        if (first == "git" && second == "push") return false
+        if (first == "git") {
+            if (second == "push") return false
+            if (second == "branch" && tokens.any { it == "-d" || it == "-D" || it == "--delete" }) return false
+        }
         if ((first == "curl" || first == "wget") && cmd.contains("|")) return false
 
         return true
@@ -55,18 +58,18 @@ object ShellSafetyPolicy {
      * Otherwise require exact match.
      */
     fun computeGrantKey(toolName: String, commandOrArgs: String): String {
-        if (toolName != "workspace_shell") {
+        if (toolName != "workspace_shell" && toolName != "shell") {
             return toolName
         }
         val cmd = commandOrArgs.trim()
         val tokens = cmd.split(Regex("\\s+")).filter { it.isNotBlank() }
-        if (tokens.isEmpty()) return "workspace_shell:$cmd"
+        if (tokens.isEmpty()) return "shell:$cmd"
 
         val sig = if (tokens.size >= 2) "${tokens[0]} ${tokens[1]}" else tokens[0]
         return if (SAFE_TWO_TOKEN_LIST.any { sig.equals(it, ignoreCase = true) || sig.startsWith("$it ", ignoreCase = true) }) {
-            "workspace_shell:sig:$sig"
+            "shell:sig:$sig"
         } else {
-            "workspace_shell:exact:$cmd"
+            "shell:exact:$cmd"
         }
     }
 
@@ -127,8 +130,67 @@ object ShellSafetyPolicy {
             return "Blocked: dangerous git configuration override ($cmd)."
         }
 
+        // 9. Git Force-Push is strictly blocked in all modes, including Turbo
+        if (isGitForcePush(cmd)) {
+            return "Blocked: git force-push is dangerous and strictly prohibited."
+        }
+
         return null
     }
+
+    /**
+     * Checks if a command attempts a git force push.
+     */
+    fun isGitForcePush(command: String): Boolean {
+        val clean = command.trim()
+        if (!clean.startsWith("git") && !clean.contains(" git")) return false
+        val tokens = clean.split(Regex("""[\s;|&]+""")).filter { it.isNotBlank() }
+        val gitIdx = tokens.indexOfFirst { it.equals("git", ignoreCase = true) }
+        if (gitIdx == -1) return false
+        val afterGit = tokens.drop(gitIdx + 1)
+        val sub = afterGit.firstOrNull()?.lowercase() ?: return false
+        if (sub == "push") {
+            return afterGit.any { t ->
+                t == "-f" || t == "--force" || t.startsWith("--force-with-lease") ||
+                t.startsWith("--force-if-includes") || (t.startsWith("+") && t.contains(":"))
+            }
+        }
+        return false
+    }
+
+    /**
+     * Checks if a command attempts to delete a git branch.
+     */
+    fun isBranchDelete(command: String): Boolean {
+        val clean = command.trim()
+        if (!clean.startsWith("git") && !clean.contains(" git")) return false
+        val tokens = clean.split(Regex("""[\s;|&]+""")).filter { it.isNotBlank() }
+        val gitIdx = tokens.indexOfFirst { it.equals("git", ignoreCase = true) }
+        if (gitIdx == -1) return false
+        val afterGit = tokens.drop(gitIdx + 1)
+        val sub = afterGit.firstOrNull()?.lowercase() ?: return false
+        if (sub == "branch") {
+            return afterGit.any { it == "-d" || it == "-D" || it == "--delete" }
+        }
+        if (sub == "push") {
+            return afterGit.any { it == "-d" || it == "--delete" || (it.startsWith(":") && it.length > 1) }
+        }
+        return false
+    }
+
+    // Allowed container system/toolchain roots inside Linux PRoot rootfs
+    private val CONTAINER_TOOLCHAIN_ROOTS = listOf(
+        "/opt/android-sdk",
+        "/opt",
+        "/usr",
+        "/bin",
+        "/lib",
+        "/etc",
+        "/tmp",
+        "/dev",
+        "/proc",
+        "/sys"
+    )
 
     /**
      * Checks if any argument in workspace_shell resolves outside workspaceRoot.
@@ -160,22 +222,45 @@ object ShellSafetyPolicy {
         }
 
         for (token in candidateTokens) {
+            // Strictly block host private app data paths
+            if (token.contains("com.bit.agent") || token.startsWith("/data/data") || token.startsWith("/data/user")) {
+                return "Blocked: host app path '$token' is prohibited. Commands execute inside container where project files reside at /workspace. Allowed paths are /workspace, relative project files, or toolchains (/opt/android-sdk, /usr)."
+            }
+
             if (token == "~" || token.startsWith("~/") || token.startsWith("~\\")) {
-                return "Blocked: path '$token' resolves outside workspace root (home directory)."
+                return "Blocked: path '$token' resolves outside workspace root (home directory). Allowed paths: /workspace, relative project files, or toolchains (/opt/android-sdk, /usr)."
             }
 
             if (token.contains("..")) {
-                return "Blocked: path '$token' resolves outside workspace root (directory traversal)."
+                return "Blocked: path '$token' resolves outside workspace root (directory traversal). Allowed paths: /workspace, relative project files, or toolchains (/opt/android-sdk, /usr)."
+            }
+
+            // Normalization of container /workspace path to workspaceRoot
+            val normalizedToken = if (token == "/workspace" || token == "/workspace/") {
+                workspaceRoot.absolutePath
+            } else if (token.startsWith("/workspace/")) {
+                val rel = token.removePrefix("/workspace/")
+                File(workspaceRoot, rel).absolutePath
+            } else {
+                token
+            }
+
+            // Check if token references allowed container rootfs toolchain dirs
+            val isContainerToolchain = CONTAINER_TOOLCHAIN_ROOTS.any { allowedPrefix ->
+                token == allowedPrefix || token.startsWith("$allowedPrefix/")
+            }
+            if (isContainerToolchain) {
+                continue
             }
 
             val targetFile = try {
-                if (File(token).isAbsolute || token.startsWith("/") || token.startsWith("\\") || (token.length > 2 && token[1] == ':')) {
-                    File(token).absoluteFile
+                if (File(normalizedToken).isAbsolute || normalizedToken.startsWith("/") || normalizedToken.startsWith("\\") || (normalizedToken.length > 2 && normalizedToken[1] == ':')) {
+                    File(normalizedToken).absoluteFile
                 } else {
-                    File(workspaceRoot, token)
+                    File(workspaceRoot, normalizedToken)
                 }
             } catch (_: Exception) {
-                return "Blocked: path '$token' is invalid."
+                return "Blocked: path '$token' is invalid. Allowed paths are: project files relative to /workspace, or container toolchains (/opt/android-sdk, /usr)."
             }
 
             val targetPath = try {
@@ -188,12 +273,12 @@ object ShellSafetyPolicy {
                 try {
                     targetFile.toPath().toAbsolutePath().normalize()
                 } catch (_: Exception) {
-                    return "Blocked: path '$token' resolves outside workspace root."
+                    return "Blocked: path '$token' resolves outside workspace root. Allowed paths are: project files relative to /workspace, or container toolchains (/opt/android-sdk, /usr)."
                 }
             }
 
             if (!targetPath.startsWith(rootPath)) {
-                return "Blocked: path '$token' resolves outside workspace root ($targetPath)."
+                return "Blocked: path '$token' resolves outside workspace root ($targetPath). Allowed paths are: project files relative to /workspace, or container toolchain directories (/opt/android-sdk, /usr). Host app paths (/data/data/...) are prohibited."
             }
         }
 
@@ -204,10 +289,10 @@ object ShellSafetyPolicy {
      * In AUTO mode, package installs and deletes still require explicit confirmation.
      */
     fun isPackageInstallOrDelete(toolName: String, commandOrArgs: String): Boolean {
-        if (toolName in setOf("pkg_install", "android_sdk_install", "workspace_delete_file")) {
+        if (toolName in setOf("pkg_install", "android_sdk_install", "workspace_delete_file", "delete_file", "delete_folder")) {
             return true
         }
-        if (toolName == "workspace_shell") {
+        if (toolName == "workspace_shell" || toolName == "shell") {
             val lower = commandOrArgs.trim().lowercase()
             val installTokens = listOf("apt install", "apt-get install", "npm install", "npm i ", "yarn add", "pnpm add", "pip install", "cargo install")
             val deleteTokens = listOf("rm ", "rmdir ", "rm -")
@@ -230,7 +315,8 @@ object ShellSafetyPolicy {
         "list_memory_files",
         "read_memory_file",
         "ask_user",
-        "get_time_info"
+        "get_time_info",
+        "env_status"
     )
 
     val SAFE_GIT_BRANCH_EXACT = setOf(
@@ -246,13 +332,17 @@ object ShellSafetyPolicy {
 
     /**
      * Checks if a tool is strictly read-only.
-     * Note: workspace_shell is never assumed read-only if it contains metacharacters,
+     * Note: shell is never assumed read-only if it contains metacharacters,
      * dangerous flags, paths outside the workspace root, or escapes.
      */
     fun isReadOnlyTool(toolName: String, commandOrArgs: String, workspaceRoot: File? = null): Boolean {
         return when (toolName) {
-            "read_slice", "workspace_read_file", "web_search", "memory_read", "ask_user", "get_time_info" -> true
-            "workspace_shell" -> {
+            "read_slice", "workspace_read_file", "read_file", "list_dir", "workspace_list_files",
+            "search_files", "glob", "grep", "search_code", "file_info", "file_history",
+            "git_status", "git_diff", "git_log", "git_show", "git_branch",
+            "env_status", "time_info", "todo_write",
+            "web_search", "memory_read", "ask_user", "get_time_info" -> true
+            "workspace_shell", "shell" -> {
                 val cmd = commandOrArgs.trim()
                 if (cmd.isEmpty()) return false
                 // Reject metacharacters immediately
@@ -342,5 +432,20 @@ object ShellSafetyPolicy {
         val tokens = command.trim().split(Regex("""[\s;|&]+""")).map { it.lowercase() }
         val networkBins = setOf("curl", "wget", "nc", "netcat", "ping", "ssh", "scp", "rsync", "ftp", "telnet", "nmap", "dig", "nslookup")
         return tokens.any { it in networkBins || it.startsWith("http://") || it.startsWith("https://") }
+    }
+
+    /**
+     * Normalizes host private application paths (/data/data/com.bit.agent/... or /data/user/0/...)
+     * to the container mount namespace (/workspace/...) so internal paths never leak to the user or model.
+     */
+    fun normalizeToContainerPath(raw: String): String {
+        if (raw.isBlank()) return raw
+        var s = raw
+        // Replace full workspace file paths
+        s = s.replace(Regex("""/data/(?:user/0|data)/com\.bit\.agent/files/workspaces/[^/]+/files/?"""), "/workspace/")
+        s = s.replace(Regex("""/data/(?:user/0|data)/com\.bit\.agent/files/workspaces/[^/]+/? """), "/workspace/")
+        s = s.replace(Regex("""/data/(?:user/0|data)/com\.bit\.agent/files/workspaces/[^/]+"""), "/workspace")
+        s = s.replace(Regex("""/data/(?:user/0|data)/com\.bit\.agent/files/"""), "/workspace/")
+        return s
     }
 }

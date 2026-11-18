@@ -134,20 +134,20 @@ class EditFileSliceTool(
             val file = resolveWorkspaceFile(context, path, workspaceRoot)
             if (!file.exists()) {
                 return ToolObservation.error(
-                    summary = "File not found: $path",
+                    summary = "NOT applied: File not found: $path",
                     recoveryHint = "Target file does not exist. Verify path using list_dir."
                 )
             }
 
             if (!FileReadTracker.hasRead(file)) {
                 return ToolObservation.error(
-                    summary = "File '${file.name}' must be read before editing.",
+                    summary = "NOT applied: File '${file.name}' must be read before editing.",
                     recoveryHint = "Call read_slice on '$path' to inspect the latest content before making edits."
                 )
             }
             if (FileReadTracker.hasChangedSinceRead(file)) {
                 return ToolObservation.error(
-                    summary = "File '${file.name}' was modified on disk since it was last read.",
+                    summary = "NOT applied: File '${file.name}' was modified on disk since it was last read.",
                     recoveryHint = "Call read_slice on '$path' to inspect the updated content before making edits."
                 )
             }
@@ -208,7 +208,7 @@ class EditFileSliceTool(
             }
             val newText = updated.joinToString("\n")
 
-            file.writeText(newText, Charsets.UTF_8)
+            com.bit.agent.harness.tools.AtomicFileWriter.writeText(file, newText, Charsets.UTF_8)
             FileReadTracker.recordRead(file)
 
             val (added, removed) = Diff.lineCounts(oldText, newText)
@@ -220,16 +220,18 @@ class EditFileSliceTool(
                 isNew = false
             )
 
+            val displayPath = if (path.startsWith("/workspace")) path else "/workspace/${path.trimStart('/')}"
+            val resMsg = "Edited $displayPath: +$added -$removed"
             ToolObservation.success(
-                summary = "Updated lines $startLine..$endLine in ${file.name}",
-                payload = "Replaced lines $startLine..$endLine with ${replacementLines.size} lines in $path.",
+                summary = resMsg,
+                payload = resMsg,
                 artifacts = listOf(file.absolutePath),
                 executionTimeMs = System.currentTimeMillis() - startTime
             )
         } catch (e: Exception) {
             Log.e(TAG, "edit_file_slice error: ${e.message}", e)
             ToolObservation.error(
-                summary = "Failed to edit file slice: ${e.message}",
+                summary = "NOT applied: Failed to edit file slice: ${e.message}",
                 recoveryHint = "Check JSON format and valid line numbers.",
                 executionTimeMs = System.currentTimeMillis() - startTime
             )
@@ -344,12 +346,17 @@ class ListDirectoryTool(private val context: Context?) : AgentTool {
             val maxDepth = args.optInt("max_depth", 2).coerceIn(1, 4)
 
             val root = getWorkspaceRoot(context)
-            val targetDir = if (relPath.isBlank()) root else File(root, relPath)
+            val targetDir = resolveWorkspaceFile(context, relPath, root)
 
             if (!targetDir.exists() || !targetDir.isDirectory) {
+                val rootItems = root.listFiles()?.filter { f ->
+                    val n = f.name
+                    !n.startsWith(".git") && !n.startsWith(".bit") && n != "node_modules"
+                }?.take(15)?.map { (if (it.isDirectory) "[DIR] " else "") + it.name } ?: emptyList()
+                val topLevelListing = if (rootItems.isEmpty()) "(empty)" else rootItems.joinToString(", ")
                 return ToolObservation.error(
-                    summary = "Directory not found: $relPath",
-                    recoveryHint = "Directory does not exist. Call list_dir with path='' to see root directories."
+                    summary = "Directory not found: $relPath. Workspace root is /workspace. It contains: $topLevelListing.",
+                    recoveryHint = "Directory does not exist. Call list_dir with path='' or '.' to see root directories."
                 )
             }
 
@@ -466,28 +473,23 @@ class OutlineSymbolsTool(private val context: Context?) : AgentTool {
 
 private fun getWorkspaceRoot(context: Context?, customRoot: File? = null): File {
     if (customRoot != null) return customRoot.canonicalFile
+    val projRoot = com.bit.agent.harness.tools.WorkspaceToolContext.activeProjectRootProvider?.invoke()
+    if (projRoot != null) return projRoot.canonicalFile
+    val wsId = com.bit.agent.harness.tools.WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()
     return if (context != null) {
-        WorkspacePaths.root(context)
+        WorkspacePaths.root(context, wsId)
     } else {
         File("workspace").canonicalFile
     }
 }
 
 private fun resolveWorkspaceFile(context: Context?, path: String, customRoot: File? = null): File {
-    if (customRoot != null) {
-        val clean = path.trim().replace('\\', '/')
-        val f = File(clean)
-        val canonicalCustom = customRoot.canonicalFile
-        if (f.isAbsolute && f.canonicalPath.startsWith(canonicalCustom.canonicalPath)) {
-            return f.canonicalFile
-        }
-        val target = File(canonicalCustom, clean.removePrefix("workspace/").removePrefix("/workspace/").trimStart('/')).canonicalFile
-        if (!target.canonicalPath.startsWith(canonicalCustom.canonicalPath)) {
-            throw SecurityException("Access denied: path traverses outside workspace root ('$path')")
-        }
-        return target
+    val projRoot = customRoot ?: com.bit.agent.harness.tools.WorkspaceToolContext.activeProjectRootProvider?.invoke()
+    if (projRoot != null) {
+        return com.bit.workspace.ProjectPaths.resolveProjectFile(projRoot, path)
     }
-    return WorkspacePaths.resolveFile(context, path)
+    val rootName = com.bit.agent.harness.tools.WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()
+    return WorkspacePaths.resolveFile(context, path, rootName)
 }
 
 /**

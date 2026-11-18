@@ -597,7 +597,9 @@ class LLMModelViewModel @Inject constructor(
     }
 
     fun seedFreeModelsIfMissing() {
-        // Free cloud models are kept in FreeModelCatalog in-memory to preserve 100% offline sovereign purity.
+        viewModelScope.launch(Dispatchers.IO) {
+            com.bit.api.free.FreeModelCatalog.syncRemoteFreeModels(getApplication())
+        }
     }
 
     private fun liftToModelDir(root: java.io.File): java.io.File {

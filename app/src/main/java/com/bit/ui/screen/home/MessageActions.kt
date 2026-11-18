@@ -75,7 +75,7 @@ internal fun AssistantMessageFooter(
     onStopTTS: () -> Unit,
     onRegenerate: (() -> Unit)?,
     isRegenerateEnabled: Boolean,
-    onContinue: (() -> Unit)? = null,
+    isAgentMode: Boolean = false,
     onEdit: ((Messages) -> Unit)? = null,
     versionInfo: MessageVersionInfo? = null,
     onSelectVersion: ((String) -> Unit)? = null
@@ -129,7 +129,7 @@ internal fun AssistantMessageFooter(
                     onStopTTS = onStopTTS,
                     onRegenerate = onRegenerate,
                     isRegenerateEnabled = isRegenerateEnabled,
-                    onContinue = onContinue,
+                    isAgentMode = isAgentMode,
                     onEdit = onEdit,
                     versionInfo = versionInfo,
                     onSelectVersion = onSelectVersion
@@ -212,7 +212,7 @@ internal fun MessageActionRow(
     onStopTTS: () -> Unit,
     onRegenerate: (() -> Unit)? = null,
     isRegenerateEnabled: Boolean = true,
-    onContinue: (() -> Unit)? = null,
+    isAgentMode: Boolean = false,
     onEdit: ((Messages) -> Unit)? = null,
     versionInfo: MessageVersionInfo? = null,
     onSelectVersion: ((String) -> Unit)? = null
@@ -268,16 +268,6 @@ internal fun MessageActionRow(
                 contentDescription = "Regenerate",
                 tint = Glass.TextMuted,
                 enabled = isRegenerateEnabled
-            )
-        }
-
-        // 4. Continue Action (for stopped turns)
-        if (onContinue != null) {
-            SmallActionButton(
-                icon = TnIcons.PlayerPlay,
-                onClick = onContinue,
-                contentDescription = "Continue",
-                tint = MaterialTheme.colorScheme.primary
             )
         }
 

@@ -263,7 +263,10 @@ internal fun AssistantStreamingBubble(
     text: String,
     thinkingEnabled: Boolean = false,
     suppressThinking: Boolean = false,
-    onLongClick: ((Messages) -> Unit)? = null
+    onLongClick: ((Messages) -> Unit)? = null,
+    modelName: String = "",
+    provider: String = "",
+    tokenRate: Float = 0f
 ) {
     var revealedLen by remember { mutableIntStateOf(0) }
     val latestText by rememberUpdatedState(text)
@@ -309,7 +312,10 @@ internal fun AssistantStreamingBubble(
             GeneratingIndicator(thinkingEnabled = thinkingEnabled)
         }
     } else {
-        val parsedMessage = remember(displayed) { parseThinkingTags(displayed) }
+        val cleanDisplayed = remember(displayed) {
+            com.bit.ui.components.markdown.MarkdownPreprocessor.stripRawToolCallTags(displayed)
+        }
+        val parsedMessage = remember(cleanDisplayed) { parseThinkingTags(cleanDisplayed) }
         val streamingState = remember { com.bit.ui.components.markdown.StreamingMarkdownRenderState() }
 
         LaunchedEffect(parsedMessage.actualContent, revealedLen < text.length) {

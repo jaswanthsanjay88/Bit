@@ -203,12 +203,15 @@ fun AgentApprovalCard(
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalBitHaptics.current
+    val normalizedArgs = remember(toolArguments) {
+        com.bit.agent.approval.ShellSafetyPolicy.normalizeToContainerPath(toolArguments)
+    }
     val isBrowser = remember(toolName) { toolName.startsWith("browser_", ignoreCase = true) }
 
-    val fileDiffPreview = remember(toolName, toolArguments) {
+    val fileDiffPreview = remember(toolName, normalizedArgs) {
         if (!toolName.contains("file", ignoreCase = true) && !toolName.contains("edit", ignoreCase = true)) null
         else try {
-            val obj = org.json.JSONObject(toolArguments)
+            val obj = org.json.JSONObject(normalizedArgs)
             val p = obj.optString("path").ifBlank { obj.optString("filePath") }
             val oldStr = obj.optString("old_str").ifBlank { obj.optString("target") }
             val newStr = obj.optString("new_str").ifBlank { obj.optString("replacement") }
@@ -226,10 +229,10 @@ fun AgentApprovalCard(
         } catch (_: Exception) { null }
     }
 
-    val browserPreview = remember(toolName, toolArguments) {
+    val browserPreview = remember(toolName, normalizedArgs) {
         if (!isBrowser) null
         else try {
-            val obj = org.json.JSONObject(toolArguments)
+            val obj = org.json.JSONObject(normalizedArgs)
             when (toolName.lowercase()) {
                 "browser_navigate" -> "Open: " + obj.optString("url")
                 "browser_click" -> {
@@ -247,13 +250,13 @@ fun AgentApprovalCard(
                 else -> obj.toString()
             }
         } catch (_: Exception) {
-            toolArguments
+            normalizedArgs
         }
     }
 
-    val commandPreview = remember(toolName, toolArguments) {
+    val commandPreview = remember(toolName, normalizedArgs) {
         try {
-            val obj = org.json.JSONObject(toolArguments)
+            val obj = org.json.JSONObject(normalizedArgs)
             when {
                 toolName.contains("shell", ignoreCase = true) -> {
                     obj.optString("command").ifBlank { null }

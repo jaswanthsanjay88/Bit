@@ -70,7 +70,8 @@ class OllamaProvider : LlmProvider {
             ?: return@flow emit(StreamEvent.Error(GenerationError.Configuration("Ollama base URL not configured")))
         val modelName = config.modelId
 
-        val validatedPath = prepareMessages(messages, config.maxContextWindow)
+        val repairedMessages = com.bit.api.util.HistoryMessageRepairer.repairChatMessageHistory(messages)
+        val validatedPath = prepareMessages(repairedMessages, config.maxContextWindow)
 
         val apiMessages = mutableListOf<OllamaMessage>()
         if (!config.systemPrompt.isNullOrBlank()) {
@@ -178,7 +179,13 @@ class OllamaProvider : LlmProvider {
             var attempt = 0
             var done = false
             val thinkParser = StreamingThinkTagParser()
-            val toolParser = com.bit.api.util.StreamingToolParser()
+            val toolParser = com.bit.api.util.StreamingToolParser(
+                allowedToolNames = config.tools?.map { it.function.name }?.toSet(),
+                modelId = config.modelId,
+                onMalformedToolCall = { raw, err ->
+                    emit(StreamEvent.MalformedToolCall(raw, err))
+                }
+            )
             
             val customEmitter: suspend (StreamEvent) -> Unit = { event ->
                 if (event is StreamEvent.TextChunk) {
@@ -186,7 +193,7 @@ class OllamaProvider : LlmProvider {
                         content = event.text,
                         onText = { emit(StreamEvent.TextChunk(it)) },
                         onToolCall = { name, args ->
-                            emit(StreamEvent.ToolCallRequest(java.util.UUID.randomUUID().toString(), name, args))
+                            emit(StreamEvent.ToolCallRequest(com.bit.api.util.HistoryMessageRepairer.generateUniqueToolCallId("call_${name}"), name, args))
                         }
                     )
                 } else {
@@ -302,7 +309,13 @@ class OllamaProvider : LlmProvider {
         } catch (e: java.net.UnknownHostException) {
             emit(StreamEvent.Error(GenerationError.Network(statusCode = 0, message = e.localizedMessage ?: "Unknown host")))
         } catch (e: Exception) {
-            if (currentCoroutineContext().isActive) {
+            val msg = e.message.orEmpty()
+            if (msg.contains("Software caused connection abort", ignoreCase = true) ||
+                msg.contains("Socket closed", ignoreCase = true) ||
+                msg.contains("Connection reset", ignoreCase = true) ||
+                msg.contains("Canceled", ignoreCase = true)) {
+                // Benign stream cancellation or socket abort, do not emit error
+            } else if (currentCoroutineContext().isActive) {
                 emit(StreamEvent.Error(GenerationError.Unknown(e)))
             }
         }

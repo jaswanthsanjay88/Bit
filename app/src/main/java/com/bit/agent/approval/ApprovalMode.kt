@@ -36,5 +36,12 @@ enum class ApprovalMode(
             "TURBO" -> TURBO
             else -> DEFAULT
         }
+
+        /**
+         * Enforces the safety invariant: TURBO resets to DEFAULT on application restart.
+         * Non-TURBO modes retain their state.
+         */
+        fun resetTurboOnRestart(mode: ApprovalMode): ApprovalMode =
+            if (mode == TURBO) DEFAULT else mode
     }
 }

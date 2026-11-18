@@ -29,7 +29,8 @@ object RemoteInferenceClient {
         val content: String,
         val base64Image: String? = null,
         val toolCalls: List<ToolCall>? = null,
-        val toolCallId: String? = null
+        val toolCallId: String? = null,
+        val toolCallIds: List<String>? = null
     )
 
     fun infer(
@@ -98,8 +99,8 @@ object RemoteInferenceClient {
 
                         if (!msg.toolCalls.isNullOrEmpty()) {
                             val toolCallsJson = org.json.JSONArray()
-                            msg.toolCalls.forEach { tc ->
-                                val toolId = buildToolCallId(tc.name, tc.arguments.toString())
+                            msg.toolCalls.forEachIndexed { idx, tc ->
+                                val toolId = msg.toolCallIds?.getOrNull(idx) ?: buildToolCallId(tc.name, tc.arguments.toString())
                                 val toolCallObj = JSONObject().apply {
                                     put("id", toolId)
                                     put("type", "function")
@@ -178,13 +179,15 @@ object RemoteInferenceClient {
                 break
             }
 
+            val callIds = toolCallsList.map { com.bit.api.util.HistoryMessageRepairer.generateUniqueToolCallId("call_${it.name}") }
             history.add(Message(
                 role = "assistant",
                 content = filterToolCallSyntax(lastExtractedText),
-                toolCalls = toolCallsList
+                toolCalls = toolCallsList,
+                toolCallIds = callIds
             ))
 
-            toolCallsList.forEach { tc ->
+            toolCallsList.forEachIndexed { idx, tc ->
                 val resultText = when (tc.name) {
                     "web_search" -> {
                         val query = tc.arguments.optString("query")
@@ -204,7 +207,7 @@ object RemoteInferenceClient {
                     }
                 }
 
-                val toolId = buildToolCallId(tc.name, tc.arguments.toString())
+                val toolId = callIds.getOrElse(idx) { buildToolCallId(tc.name, tc.arguments.toString()) }
                 history.add(Message(
                     role = "tool",
                     content = resultText,
@@ -219,11 +222,7 @@ object RemoteInferenceClient {
     }
 
     private fun buildToolCallId(toolName: String, arguments: String): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        val input = "$toolName:$arguments"
-        val hash = digest.digest(input.toByteArray())
-        val shortHash = hash.take(8).joinToString("") { "%02x".format(it) }
-        return "call_${toolName}_$shortHash"
+        return com.bit.api.util.HistoryMessageRepairer.generateUniqueToolCallId("call_${toolName}")
     }
 
     private fun buildDefaultTools(): org.json.JSONArray {

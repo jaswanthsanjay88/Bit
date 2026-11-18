@@ -172,15 +172,19 @@ class WorkspacePlugin(
 
                 TOOL_WORKSPACE_WRITE_FILE -> {
                     val rawPath = args.optString("path", "").trim()
-                    require(rawPath.isNotBlank()) { "path is required" }
+                    require(rawPath.isNotBlank()) { "NOT applied: path is required" }
                     val text = args.optString("text", "").ifBlank { args.optString("content", "") }
                     val overwrite = args.optBoolean("overwrite", true)
                     val path = rawPath.removePrefix("/workspace/").removePrefix("/workspace").trimStart('/')
 
                     val entry = workspaceRepository.writeText(workspace.id, path, text, overwrite)
+                    val linesCount = if (text.isEmpty()) 0 else com.bit.agent.harness.coding.splitLines(text).size
+                    val resultMsg = "Edited /workspace/${entry.path}: +$linesCount -0"
                     JSONObject().apply {
                         put("status", "success")
                         put("path", "/workspace/${entry.path}")
+                        put("message", resultMsg)
+                        put("summary", resultMsg)
                         put("sizeBytes", entry.sizeBytes)
                         put("updatedAt", entry.updatedAt)
                     }
@@ -188,34 +192,45 @@ class WorkspacePlugin(
 
                 TOOL_WORKSPACE_EDIT_FILE -> {
                     val rawPath = args.optString("path", "").trim()
-                    require(rawPath.isNotBlank()) { "path is required" }
-                    val oldText = args.optString("old_text", "").ifEmpty { args.optString("target_chunk", "") }
-                    val newText = args.optString("new_text", "").ifEmpty { args.optString("replacement_chunk", "") }
+                    require(rawPath.isNotBlank()) { "NOT applied: path is required" }
+                    val oldText = args.optString("old_text", "").ifEmpty {
+                        args.optString("target_chunk", "").ifEmpty {
+                            args.optString("old_string", "")
+                        }
+                    }
+                    val newText = args.optString("new_text", "").ifEmpty {
+                        args.optString("replacement_chunk", "").ifEmpty {
+                            args.optString("new_string", "")
+                        }
+                    }
                     val replaceAll = args.optBoolean("replace_all", false)
-                    require(oldText.isNotEmpty()) { "old_text must not be empty" }
+                    require(oldText.isNotEmpty()) { "NOT applied: target_chunk / old_string must not be empty" }
 
                     val path = rawPath.removePrefix("/workspace/").removePrefix("/workspace").trimStart('/')
                     val current = workspaceRepository.readText(workspace.id, path, WorkspaceStorageArea.FILES)
                     when (val r = FuzzyEdit.replace(current, oldText, newText, replaceAll)) {
                         is FuzzyEdit.Result.Ok -> {
                             val entry = workspaceRepository.writeText(workspace.id, path, r.newText, overwrite = true)
+                            val (added, removed) = com.bit.agent.harness.coding.Diff.lineCounts(current, r.newText)
                             val note = if (r.level != FuzzyEdit.Level.EXACT) {
                                 " (matched with ${r.level.name.lowercase().replace('_', ' ')} tolerance)"
                             } else ""
+                            val resultMsg = "Edited /workspace/${entry.path}: +$added -$removed$note"
                             JSONObject().apply {
                                 put("status", "success")
                                 put("path", "/workspace/${entry.path}")
-                                put("message", "File edited successfully (${r.count} replacement(s)$note)")
+                                put("message", resultMsg)
+                                put("summary", resultMsg)
                             }
                         }
                         is FuzzyEdit.Result.Ambiguous -> {
                             throw IllegalArgumentException(
-                                "old_text appears ${r.count} times in $rawPath; make it more specific or set replace_all = true."
+                                "NOT applied: target text appears ${r.count} times in $rawPath; make it more specific or set replace_all = true."
                             )
                         }
                         is FuzzyEdit.Result.NotFound -> {
                             throw IllegalArgumentException(
-                                "old_text was not found in $rawPath.\n${r.detail}"
+                                "NOT applied: target text was not found in $rawPath.\n${r.detail}"
                             )
                         }
                     }

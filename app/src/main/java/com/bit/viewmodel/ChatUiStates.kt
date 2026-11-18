@@ -44,6 +44,17 @@ data class RagState(
     val results: List<RagQueryDisplayResult> = emptyList()
 )
 
+data class AgentActivityState(
+    val isRunning: Boolean = false,
+    val statusText: String = "",
+    val elapsedSec: Long = 0L,
+    val isHeartbeat: Boolean = false,
+    val showSwitchModel: Boolean = false,
+    val modelName: String = "",
+    val provider: String = "",
+    val tokensPerSecond: Float = 0f
+)
+
 // ── COLD — updates rarely / per session ──
 
 data class ChatConfigState(

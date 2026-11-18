@@ -11,6 +11,7 @@ object UmsCollections {
     const val MESSAGES = "messages"
     const val AUTOMATIONS = "automations"
     const val AUTOMATION_HISTORY = "automation_history"
+    const val PROJECTS = "projects"
 }
 
 object Tags {
@@ -100,6 +101,17 @@ object Tags {
         const val WORKSPACE_ID = 9    // BYTES: nullable workspace ID
         const val TODOS = 10          // BYTES: JSON array of TodoItem
         const val ORIGIN = 11         // BYTES: "user" or "automation"
+        const val PROJECT_ID = 12     // BYTES: nullable project ID
+        const val USER_RENAMED = 13   // VARINT: 1 if renamed by user, 0 if auto-generated
+    }
+
+    object Project {
+        const val ID = 1             // BYTES: String UUID
+        const val NAME = 2           // BYTES
+        const val RELATIVE_PATH = 3  // BYTES: relative to workspace root (never absolute)
+        const val WORKSPACE_ID = 4   // BYTES: workspace container ID
+        const val CREATED_AT = 5     // FIXED64
+        const val LAST_OPENED_AT = 6 // FIXED64
     }
 
     object Automation {
@@ -132,6 +144,12 @@ object Tags {
         const val ACTIVE_RUN_JSON = 27 // BYTES
         const val LAST_FINISHED_OCCURRENCE = 28 // BYTES
         const val BLOCKED_REASON = 29 // BYTES
+        const val IS_SCHEDULED_MESSAGE = 30 // VARINT: 0/1
+        const val CONNECTION_TYPE = 31 // BYTES: ANY or UNMETERED
+        const val MODEL_ID = 32 // BYTES
+        const val TARGET_CHAT_ID = 33 // BYTES
+        const val SYSTEM_PROMPT = 34 // BYTES
+        const val DAY_OF_WEEK = 35 // VARINT: 1=Mon..7=Sun
     }
 
     object AutomationHistory {
@@ -146,6 +164,8 @@ object Tags {
         const val BLOCKED_REASON = 9 // BYTES
         const val STEPS_COUNT = 10   // VARINT
         const val TOKENS_USED = 11   // VARINT
+        const val FILES_CHANGED_COUNT = 12 // VARINT
+        const val DURATION_MS = 13   // FIXED64
     }
 
     object Message {

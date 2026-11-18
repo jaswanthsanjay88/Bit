@@ -549,16 +549,39 @@ class WebSearchPlugin(private val context: Context) : SuperPlugin {
                 return@withContext Result.success(
                     WebFetchResponse(
                         url = url,
-                        text = "Unable to fetch content from $url (server returned no response or access restricted).",
+                        text = "Access restricted: Unable to fetch content from $url. The server returned no response or access was denied (possible login wall or bot protection). Inform the user and ask how they would like to proceed. Do not retry fetching this URL.",
                         truncated = false,
                         totalChars = 0,
-                        error = null
+                        error = "access_restricted"
                     )
                 )
             }
 
+            val lowerHtml = html.lowercase()
+            val hasLoginSignals = lowerHtml.contains("sign in to continue") ||
+                lowerHtml.contains("log in to continue") ||
+                lowerHtml.contains("login to your account") ||
+                lowerHtml.contains("please sign in") ||
+                lowerHtml.contains("please log in") ||
+                lowerHtml.contains("authentication required") ||
+                lowerHtml.contains("action=\"/login\"") ||
+                lowerHtml.contains("action=\"/signin\"") ||
+                (lowerHtml.contains("password") && (lowerHtml.contains("login") || lowerHtml.contains("signin")))
+
             val fullText = htmlToReadableText(html)
             val text = fullText.take(maxChars)
+
+            if (hasLoginSignals || text.isBlank() || (text.length < 120 && (text.contains("sign in", ignoreCase = true) || text.contains("log in", ignoreCase = true)))) {
+                return@withContext Result.success(
+                    WebFetchResponse(
+                        url = url,
+                        text = "Access restricted: This URL ($url) is behind a login wall or requires user authentication. Content cannot be fetched without credentials. Inform the user and ask how they would like to proceed. Do not retry fetching this URL.",
+                        truncated = false,
+                        totalChars = 0,
+                        error = "login_wall"
+                    )
+                )
+            }
 
             Result.success(
                 WebFetchResponse(

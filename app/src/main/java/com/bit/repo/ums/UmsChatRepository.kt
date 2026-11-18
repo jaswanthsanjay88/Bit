@@ -12,6 +12,7 @@ import com.bit.models.messages.Role
 import com.bit.models.messages.ToolChainStepData
 import com.bit.models.plugins.PluginExecutionMetrics
 import com.bit.models.plugins.PluginResultData
+import com.bit.models.project.ProjectEntity
 import com.bit.models.vault.ChatExport
 import com.bit.models.vault.ChatInfo
 import com.bit.models.vault.MessageSearchResult
@@ -46,12 +47,17 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
         ums.ensureCollection(messages)
         ums.ensureCollection(UmsCollections.AUTOMATIONS)
         ums.ensureCollection(UmsCollections.AUTOMATION_HISTORY)
+        ums.ensureCollection(UmsCollections.PROJECTS)
 
         ums.addIndex(chats, Tags.Chat.CHAT_ID, UnifiedMemorySystem.WIRE_BYTES)
         ums.addIndex(chats, Tags.Chat.LAST_MESSAGE_AT, UnifiedMemorySystem.WIRE_FIXED64)
+        ums.addIndex(chats, Tags.Chat.PROJECT_ID, UnifiedMemorySystem.WIRE_BYTES)
         ums.addIndex(messages, Tags.Message.MSG_ID, UnifiedMemorySystem.WIRE_BYTES)
         ums.addIndex(messages, Tags.Message.CHAT_ID, UnifiedMemorySystem.WIRE_BYTES)
         ums.addIndex(messages, Tags.Message.TIMESTAMP, UnifiedMemorySystem.WIRE_FIXED64)
+
+        ums.addIndex(UmsCollections.PROJECTS, Tags.Project.ID, UnifiedMemorySystem.WIRE_BYTES)
+        ums.addIndex(UmsCollections.PROJECTS, Tags.Project.WORKSPACE_ID, UnifiedMemorySystem.WIRE_BYTES)
 
         ums.addIndex(UmsCollections.AUTOMATIONS, Tags.Automation.ID, UnifiedMemorySystem.WIRE_BYTES)
         ums.addIndex(UmsCollections.AUTOMATIONS, Tags.Automation.ENABLED, UnifiedMemorySystem.WIRE_FIXED64)
@@ -72,9 +78,10 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
 
     suspend fun createChat(
         chatId: String = UUID.randomUUID().toString(),
-        kind: String = "CHAT",
+        kind: String = "AGENT",
         workspaceId: String? = null,
-        origin: String = "user"
+        origin: String = "user",
+        projectId: String? = null
     ): String = migrationMutex.withLock {
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
@@ -88,6 +95,9 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
                 .putString(Tags.Chat.ORIGIN, origin)
             if (workspaceId != null) {
                 builder.putString(Tags.Chat.WORKSPACE_ID, workspaceId)
+            }
+            if (projectId != null) {
+                builder.putString(Tags.Chat.PROJECT_ID, projectId)
             }
             ums.put(chats, builder.build())
             chatId
@@ -162,7 +172,7 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
             val storedKind = rec.getString(Tags.Chat.KIND)
             val effectiveKind = when {
                 storedKind != null -> storedKind
-                isMigratedOrReady -> "CHAT"
+                isMigratedOrReady -> "AGENT"
                 else -> "RESOLVING"
             }
             ChatInfo(
@@ -173,9 +183,27 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
                 title = rec.getString(Tags.Chat.TITLE),
                 kind = effectiveKind,
                 workspaceId = rec.getString(Tags.Chat.WORKSPACE_ID),
-                origin = rec.getString(Tags.Chat.ORIGIN) ?: "user"
+                origin = rec.getString(Tags.Chat.ORIGIN) ?: "user",
+                projectId = rec.getString(Tags.Chat.PROJECT_ID),
+                userRenamed = rec.getInt(Tags.Chat.USER_RENAMED) == 1
             )
         }.sortedByDescending { it.lastMessageTime ?: it.createdAt }
+    }
+
+    suspend fun getChatInfo(chatId: String): ChatInfo? = withContext(Dispatchers.IO) {
+        val rec = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId).firstOrNull() ?: return@withContext null
+        ChatInfo(
+            chatId = chatId,
+            createdAt = rec.getTimestamp(Tags.Chat.CREATED_AT) ?: 0L,
+            messageCount = rec.getInt(Tags.Chat.MESSAGE_COUNT) ?: 0,
+            lastMessageTime = rec.getTimestamp(Tags.Chat.LAST_MESSAGE_AT),
+            title = rec.getString(Tags.Chat.TITLE),
+            kind = rec.getString(Tags.Chat.KIND) ?: "AGENT",
+            workspaceId = rec.getString(Tags.Chat.WORKSPACE_ID),
+            origin = rec.getString(Tags.Chat.ORIGIN) ?: "user",
+            projectId = rec.getString(Tags.Chat.PROJECT_ID),
+            userRenamed = rec.getInt(Tags.Chat.USER_RENAMED) == 1
+        )
     }
 
     // ── Message Operations ──
@@ -256,14 +284,16 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
         export.chatId
     }
 
-    suspend fun updateChatTitle(chatId: String, title: String) = migrationMutex.withLock {
+    suspend fun updateChatTitle(chatId: String, title: String, userRenamed: Boolean = false) = migrationMutex.withLock {
         withContext(Dispatchers.IO) {
             val chatRecords = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId)
             val chatRec = chatRecords.firstOrNull() ?: return@withContext
-            val updated = chatRec.toBuilder()
+            val builder = chatRec.toBuilder()
                 .replaceStringTag(Tags.Chat.TITLE, title)
-                .build()
-            ums.put(chats, updated)
+            if (userRenamed) {
+                builder.replaceIntTag(Tags.Chat.USER_RENAMED, 1)
+            }
+            ums.put(chats, builder.build())
         }
     }
 
@@ -379,5 +409,103 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
                 runCatching { json.decodeFromString<com.bit.agent.harness.model.ResearchTrace>(it) }.getOrNull()
             }
         )
+    }
+
+    // ── Project Management ──
+
+    suspend fun createProject(project: ProjectEntity): String = migrationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val builder = UmsRecord.create()
+                .putString(Tags.Project.ID, project.id)
+                .putString(Tags.Project.NAME, project.name)
+                .putString(Tags.Project.RELATIVE_PATH, project.relativePath)
+                .putString(Tags.Project.WORKSPACE_ID, project.workspaceId)
+                .putTimestamp(Tags.Project.CREATED_AT, project.createdAt)
+                .putTimestamp(Tags.Project.LAST_OPENED_AT, project.lastOpenedAt)
+            ums.put(UmsCollections.PROJECTS, builder.build())
+            project.id
+        }
+    }
+
+    suspend fun getAllProjects(): List<ProjectEntity> = withContext(Dispatchers.IO) {
+        ums.getAll(UmsCollections.PROJECTS).mapNotNull { rec ->
+            val id = rec.getString(Tags.Project.ID) ?: return@mapNotNull null
+            val name = rec.getString(Tags.Project.NAME) ?: ""
+            val relPath = rec.getString(Tags.Project.RELATIVE_PATH) ?: ""
+            val wsId = rec.getString(Tags.Project.WORKSPACE_ID) ?: ""
+            val created = rec.getTimestamp(Tags.Project.CREATED_AT) ?: 0L
+            val lastOpened = rec.getTimestamp(Tags.Project.LAST_OPENED_AT) ?: created
+            ProjectEntity(
+                id = id,
+                name = name,
+                relativePath = relPath,
+                workspaceId = wsId,
+                createdAt = created,
+                lastOpenedAt = lastOpened
+            )
+        }.sortedByDescending { it.lastOpenedAt }
+    }
+
+    suspend fun getProject(projectId: String): ProjectEntity? = withContext(Dispatchers.IO) {
+        val rec = ums.queryString(UmsCollections.PROJECTS, Tags.Project.ID, projectId).firstOrNull() ?: return@withContext null
+        val id = rec.getString(Tags.Project.ID) ?: return@withContext null
+        val name = rec.getString(Tags.Project.NAME) ?: ""
+        val relPath = rec.getString(Tags.Project.RELATIVE_PATH) ?: ""
+        val wsId = rec.getString(Tags.Project.WORKSPACE_ID) ?: ""
+        val created = rec.getTimestamp(Tags.Project.CREATED_AT) ?: 0L
+        val lastOpened = rec.getTimestamp(Tags.Project.LAST_OPENED_AT) ?: created
+        ProjectEntity(
+            id = id,
+            name = name,
+            relativePath = relPath,
+            workspaceId = wsId,
+            createdAt = created,
+            lastOpenedAt = lastOpened
+        )
+    }
+
+    suspend fun updateProject(project: ProjectEntity): Boolean = migrationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val rec = ums.queryString(UmsCollections.PROJECTS, Tags.Project.ID, project.id).firstOrNull() ?: return@withContext false
+            val updated = rec.toBuilder()
+                .replaceStringTag(Tags.Project.NAME, project.name)
+                .replaceStringTag(Tags.Project.RELATIVE_PATH, project.relativePath)
+                .replaceStringTag(Tags.Project.WORKSPACE_ID, project.workspaceId)
+                .putTimestamp(Tags.Project.LAST_OPENED_AT, project.lastOpenedAt)
+                .build()
+            ums.put(UmsCollections.PROJECTS, updated)
+            true
+        }
+    }
+
+    suspend fun deleteProject(projectId: String): Boolean = migrationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            // Unlink associated chats
+            ums.queryString(chats, Tags.Chat.PROJECT_ID, projectId).forEach { chatRec ->
+                val updated = chatRec.toBuilder()
+                    .replaceStringTag(Tags.Chat.PROJECT_ID, "")
+                    .build()
+                ums.put(chats, updated)
+            }
+            // Delete project record
+            ums.queryString(UmsCollections.PROJECTS, Tags.Project.ID, projectId).forEach {
+                ums.delete(UmsCollections.PROJECTS, it.id)
+            }
+            true
+        }
+    }
+
+    suspend fun updateChatProject(chatId: String, projectId: String?): Boolean = migrationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val chatRec = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId).firstOrNull() ?: return@withContext false
+            val builder = chatRec.toBuilder()
+            if (projectId != null) {
+                builder.replaceStringTag(Tags.Chat.PROJECT_ID, projectId)
+            } else {
+                builder.replaceStringTag(Tags.Chat.PROJECT_ID, "")
+            }
+            ums.put(chats, builder.build())
+            true
+        }
     }
 }

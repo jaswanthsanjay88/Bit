@@ -66,6 +66,15 @@ class WorkspaceDetailViewModel @Inject constructor(
     private val _nodeVersion = MutableStateFlow<String?>(null)
     val nodeVersion: StateFlow<String?> = _nodeVersion.asStateFlow()
 
+    private val _npmVersion = MutableStateFlow<String?>(null)
+    val npmVersion: StateFlow<String?> = _npmVersion.asStateFlow()
+
+    private val _androidSdkVersion = MutableStateFlow<String?>(null)
+    val androidSdkVersion: StateFlow<String?> = _androidSdkVersion.asStateFlow()
+
+    private val _gradleVersion = MutableStateFlow<String?>(null)
+    val gradleVersion: StateFlow<String?> = _gradleVersion.asStateFlow()
+
     fun loadWorkspace(id: String) {
         _workspaceId.value = id
         refresh()
@@ -103,23 +112,61 @@ class WorkspaceDetailViewModel @Inject constructor(
             } else null
 
             val nodeResult = repository.executeCommand(id, "node --version", timeoutMillis = 5_000L)
-            _nodeVersion.value = if (nodeResult.exitCode == 0 && nodeResult.stdout.trim().startsWith("v")) {
-                nodeResult.stdout.trim()
+            val nodeTrim = nodeResult.stdout.trim()
+            _nodeVersion.value = if (nodeResult.exitCode == 0 && nodeTrim.isNotBlank() && (nodeTrim.startsWith("v") || nodeTrim.first().isDigit())) {
+                if (nodeTrim.startsWith("v")) nodeTrim else "v$nodeTrim"
+            } else null
+
+            val npmResult = repository.executeCommand(id, "npm --version", timeoutMillis = 5_000L)
+            val npmTrim = npmResult.stdout.trim()
+            _npmVersion.value = if (npmResult.exitCode == 0 && npmTrim.isNotBlank() && (npmTrim.startsWith("v") || npmTrim.first().isDigit())) {
+                if (npmTrim.startsWith("v")) npmTrim else "v$npmTrim"
+            } else null
+
+            val isSdkInstalled = repository.isAndroidSdkInstalled(id, api = 35)
+            _androidSdkVersion.value = if (isSdkInstalled) "API 35 (Installed)" else null
+
+            val gradleResult = repository.executeCommand(id, "gradle --version", timeoutMillis = 5_000L)
+            _gradleVersion.value = if (gradleResult.exitCode == 0 && gradleResult.stdout.contains("Gradle", ignoreCase = true)) {
+                val gradleLine = gradleResult.stdout.lines().firstOrNull { it.contains("Gradle", ignoreCase = true) && it.any { ch -> ch.isDigit() } }
+                gradleLine?.trim() ?: "Installed"
             } else null
         }
     }
 
     fun installPython() {
+        installToolchain()
+    }
+
+    fun installToolchain() {
         val id = _workspaceId.value ?: return
         if (_isProvisioningPython.value) return
         _isProvisioningPython.value = true
         viewModelScope.launch {
             try {
-                val ok = repository.ensurePythonInstalled(id)
+                val ok = repository.ensureToolchainInstalled(id)
                 if (ok) {
                     checkPython()
                 } else {
-                    _installError.value = "Python installation did not complete. You can also run 'apk add python3' or 'apt install python3' directly in the terminal."
+                    _installError.value = "Toolchain installation did not complete. You can also run 'apk add python3 nodejs npm git' directly in the terminal."
+                }
+            } finally {
+                _isProvisioningPython.value = false
+            }
+        }
+    }
+
+    fun installAndroidSdk() {
+        val id = _workspaceId.value ?: return
+        if (_isProvisioningPython.value) return
+        _isProvisioningPython.value = true
+        viewModelScope.launch {
+            try {
+                val ok = repository.ensureAndroidSdkInstalled(id, api = 35)
+                if (ok) {
+                    checkPython()
+                } else {
+                    _installError.value = "Android SDK & Gradle setup did not complete. Check internet connection and retry."
                 }
             } finally {
                 _isProvisioningPython.value = false
@@ -188,20 +235,29 @@ class WorkspaceDetailViewModel @Inject constructor(
         }
     }
 
+    private suspend fun ensureWorkspaceId(): String {
+        val current = _workspaceId.value
+        if (!current.isNullOrBlank()) return current
+        val ws = repository.getOrCreateWorkspace(null)
+        _workspaceId.value = ws.id
+        _workspace.value = ws
+        return ws.id
+    }
+
     suspend fun readText(path: String, area: WorkspaceStorageArea = _currentArea.value): String {
-        val id = _workspaceId.value ?: error("No workspace loaded")
+        val id = ensureWorkspaceId()
         return repository.readText(id, path, area)
     }
 
     suspend fun writeText(path: String, text: String, overwrite: Boolean = true): WorkspaceFileEntry {
-        val id = _workspaceId.value ?: error("No workspace loaded")
+        val id = ensureWorkspaceId()
         val entry = repository.writeText(id, path, text, overwrite)
         loadFiles()
         return entry
     }
 
     suspend fun createFolder(path: String): WorkspaceFileEntry {
-        val id = _workspaceId.value ?: error("No workspace loaded")
+        val id = ensureWorkspaceId()
         val entry = repository.createFolder(id, path, _currentArea.value)
         loadFiles()
         return entry

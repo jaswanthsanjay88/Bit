@@ -191,6 +191,7 @@ object HttpClient {
 
     class StreamHandle(private val call: okhttp3.Call, private val response: okhttp3.Response) {
         val code: Int get() = response.code
+        val headers: okhttp3.Headers get() = response.headers
         val source: BufferedSource get() = response.body.source()
         val errorBody: String? by lazy {
             try { response.body.string() } catch (_: Exception) { null }
@@ -201,7 +202,20 @@ object HttpClient {
             }
             response.close()
         }
-        fun readLine(): String? = source.readUtf8Line()
+        fun readLine(): String? = try {
+            source.readUtf8Line()
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            if (msg.contains("Software caused connection abort", ignoreCase = true) ||
+                msg.contains("Socket closed", ignoreCase = true) ||
+                msg.contains("Connection reset", ignoreCase = true) ||
+                msg.contains("Canceled", ignoreCase = true) ||
+                e is java.net.SocketException) {
+                null
+            } else {
+                throw e
+            }
+        }
         /** Cancel the underlying HTTP call immediately — unblocks [readLine]. */
         fun cancel() = call.cancel()
     }

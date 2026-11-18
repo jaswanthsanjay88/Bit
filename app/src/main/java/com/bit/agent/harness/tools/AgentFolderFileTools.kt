@@ -31,53 +31,11 @@ fun safeResolveWorkspacePath(workspaceRoot: File, path: String): File {
     require(!raw.contains('\u0000')) { "Path contains null character" }
     require(!raw.startsWith("~")) { "Tilde path is not permitted: $path" }
 
-    val rootRealPath: Path = try {
-        workspaceRoot.toPath().toRealPath()
-    } catch (_: Exception) {
-        workspaceRoot.canonicalFile.toPath()
+    return try {
+        com.bit.workspace.ProjectPaths.resolveProjectFile(workspaceRoot, path)
+    } catch (e: SecurityException) {
+        throw IllegalArgumentException(e.message, e)
     }
-
-    val normalized = raw.replace('\\', '/')
-    val isVirtualWorkspace = normalized.startsWith("/workspace/") || normalized == "/workspace"
-    val stripped = when {
-        isVirtualWorkspace -> normalized.removePrefix("/workspace/").removePrefix("/workspace")
-        normalized.startsWith("workspace/") -> normalized.removePrefix("workspace/")
-        else -> normalized
-    }.trimStart('/')
-
-    val targetFile = if (File(stripped).isAbsolute && !isVirtualWorkspace) {
-        File(stripped)
-    } else {
-        File(workspaceRoot, stripped)
-    }
-
-    // Canonical jail check against '..' escaping root
-    val canonicalRoot = workspaceRoot.canonicalFile
-    val canonicalTarget = targetFile.canonicalFile
-    val canonicalRootPath = canonicalRoot.path
-    val canonicalTargetPath = canonicalTarget.path
-
-    val isContainedCanonical = canonicalTargetPath == canonicalRootPath ||
-            canonicalTargetPath.startsWith(canonicalRootPath + File.separator)
-    require(isContainedCanonical) { "Path traverses outside workspace root: $path" }
-
-    // Walk up to nearest existing parent for realPath component containment check
-    var checkFile: File? = targetFile
-    while (checkFile != null && !checkFile.exists() && !Files.isSymbolicLink(checkFile.toPath())) {
-        checkFile = checkFile.parentFile
-    }
-    val existing = checkFile ?: workspaceRoot
-    val existingRealPath: Path = try {
-        existing.toPath().toRealPath()
-    } catch (_: Exception) {
-        existing.canonicalFile.toPath()
-    }
-
-    require(existingRealPath.startsWith(rootRealPath)) {
-        "Path escapes workspace root: $path"
-    }
-
-    return targetFile
 }
 
 /**
@@ -114,7 +72,7 @@ class CreateFolderTool(
                 return ToolObservation.error("Missing path", "Provide a relative folder path.")
             }
 
-            val wsRoot = rootOverride ?: context?.let { WorkspacePaths.root(it) }
+            val wsRoot = rootOverride ?: WorkspaceToolContext.activeProjectRootProvider?.invoke() ?: context?.let { WorkspacePaths.root(it) }
                 ?: return ToolObservation.error("Workspace unavailable", "Workspace directory could not be resolved.")
 
             val target = safeResolveWorkspacePath(wsRoot, path)
@@ -189,7 +147,7 @@ class DeleteFolderTool(
                 return ToolObservation.error("Missing path", "Provide a relative folder path to delete.")
             }
 
-            val wsRoot = rootOverride ?: context?.let { WorkspacePaths.root(it) }
+            val wsRoot = rootOverride ?: WorkspaceToolContext.activeProjectRootProvider?.invoke() ?: context?.let { WorkspacePaths.root(it) }
                 ?: return ToolObservation.error("Workspace unavailable", "Workspace directory could not be resolved.")
 
             val target = safeResolveWorkspacePath(wsRoot, path)
@@ -312,7 +270,7 @@ class CreateFileTool(
                 return ToolObservation.error("Missing path", "Provide a relative file path.")
             }
 
-            val wsRoot = rootOverride ?: context?.let { WorkspacePaths.root(it) }
+            val wsRoot = rootOverride ?: WorkspaceToolContext.activeProjectRootProvider?.invoke() ?: context?.let { WorkspacePaths.root(it) }
                 ?: return ToolObservation.error("Workspace unavailable", "Workspace directory could not be resolved.")
 
             val target = safeResolveWorkspacePath(wsRoot, path)
@@ -325,8 +283,7 @@ class CreateFileTool(
 
             ShadowGitManager.createSnapshot(wsRoot, "create_file_${target.name}", "Before creating file $path")
 
-            target.parentFile?.mkdirs()
-            target.writeText(content, Charsets.UTF_8)
+            AtomicFileWriter.writeText(target, content, Charsets.UTF_8)
 
             val linesAdded = if (content.isEmpty()) 0 else content.lines().size
             SessionChangesTracker.recordToolChange(

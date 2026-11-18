@@ -876,26 +876,7 @@ class AgentHarnessEngine @Inject constructor(
         val lower = goal.lowercase().trim()
         val steps = mutableListOf<TaskStep>()
 
-        // 0. Tool and capability introspection: direct answer in code from real state
-        if (CapabilityIntentRouter.isCapabilityQuery(lower)) {
-            val capabilityReport = CapabilityIntentRouter.buildCapabilityResponse(
-                mcpManager = toolRegistry?.mcpManager,
-                toolRegistry = toolRegistry,
-                skillManager = null
-            )
-            steps.add(
-                TaskStep(
-                    id = "step_1_capability",
-                    description = "Report active capabilities and connected tools",
-                    toolName = "direct_answer",
-                    toolArguments = JSONObject(mapOf("answer" to capabilityReport)).toString(),
-                    expectedOutcome = "Live capabilities reported"
-                )
-            )
-            return TaskPlan(goal = goal, steps = steps)
-        }
-
-        // 0b. Memory inspection / recall queries: direct answer in code from real on-device memory
+        // 0. Memory inspection / recall queries: direct answer in code from real on-device memory
         if (CapabilityIntentRouter.isMemoryQuery(lower)) {
             val memoryReport = CapabilityIntentRouter.buildMemoryResponse(context ?: com.bit.di.AppContainer.getContext())
             steps.add(

@@ -4,4 +4,5 @@
     <exclude domain="file" path="vault" />
     <exclude domain="file" path="models" />
     <exclude domain="file" path="ums" />
+    <exclude domain="sharedpref" path="bit_github_keystore.xml" />
 </full-backup-content>

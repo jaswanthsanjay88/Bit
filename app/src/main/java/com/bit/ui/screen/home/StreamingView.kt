@@ -21,6 +21,9 @@ import com.bit.ui.icons.TnIcons
 import com.bit.viewmodel.AgentPhase
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
+import androidx.compose.foundation.clickable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import com.bit.global.Standards
 import androidx.compose.ui.text.style.TextAlign
 
@@ -180,26 +183,148 @@ fun rememberGreeting(): String {
 }
 
 @Composable
-internal fun EmptyMessagesState() {
+internal fun EmptyMessagesState(
+    topPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    onSuggestion: (String) -> Unit = {},
+    chatViewModel: com.bit.viewmodel.ChatViewModel? = null
+) {
     val colorScheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val greeting = rememberGreeting()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
-    Box(
+    data class SuggestionItem(
+        val text: String,
+        val icon: androidx.compose.ui.graphics.vector.ImageVector
+    )
+
+    val currentProjId = chatViewModel?.currentProjectId?.collectAsState()?.value
+
+    val suggestions = remember(currentProjId) {
+        if (currentProjId.isNullOrBlank()) {
+            listOf(
+                SuggestionItem("Explain a concept or brainstorm ideas", TnIcons.Sparkles),
+                SuggestionItem("Draft documentation or notes", TnIcons.FileText),
+                SuggestionItem("Open a project to start coding", TnIcons.Folder),
+                SuggestionItem("Search the web for latest info", TnIcons.Search)
+            )
+        } else {
+            listOf(
+                SuggestionItem("Explore my workspace and summarize it", TnIcons.Folder),
+                SuggestionItem("Find and fix bugs in this codebase", TnIcons.AlertCircle),
+                SuggestionItem("Plan a new feature before writing code", TnIcons.Code),
+                SuggestionItem("Review recent git changes and diff", TnIcons.GitBranch)
+            )
+        }
+    }
+
+    val shouldShowNotice = if (chatViewModel != null) {
+        val show by chatViewModel.appSettingsDataStore.shouldShowDonationNotice.collectAsState(initial = false)
+        show
+    } else false
+
+    val effectiveTopPadding = if (topPadding > 0.dp) {
+        topPadding + 28.dp
+    } else {
+        120.dp
+    }
+
+    androidx.compose.foundation.lazy.LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
+        contentPadding = PaddingValues(
+            top = effectiveTopPadding,
+            bottom = 140.dp,
+            start = 20.dp,
+            end = 20.dp
+        ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text(
-            text = greeting,
-            style = typography.headlineSmall.copy(
-                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                fontSize = 21.sp,
-                lineHeight = 30.sp
-            ),
-            color = colorScheme.onSurface,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 36.dp)
-        )
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = greeting,
+                    style = typography.headlineSmall.copy(
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        fontSize = 22.sp,
+                        lineHeight = 32.sp
+                    ),
+                    color = colorScheme.onSurface,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "What would you like to build or explore today?",
+                    style = typography.bodyMedium,
+                    color = colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+
+        // Suggestions list inspired by AndroidHarness
+        item {
+            com.bit.ui.components.GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                backgroundColor = com.bit.ui.theme.Glass.Surface,
+                borderColor = com.bit.ui.theme.Glass.BorderSubtle,
+                contentPadding = PaddingValues(0.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    suggestions.forEachIndexed { index, item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSuggestion(item.text) }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = null,
+                                tint = colorScheme.primary.copy(alpha = 0.85f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = item.text,
+                                style = typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                                color = colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = TnIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        if (index < suggestions.lastIndex) {
+                            com.bit.ui.components.GlassDivider()
+                        }
+                    }
+                }
+            }
+        }
+
+        // Community & Donation Banner (inspired by AndroidHarness)
+        if (shouldShowNotice && chatViewModel != null) {
+            item {
+                com.bit.ui.components.DonationCommunityCard(
+                    dismissable = true,
+                    onDismiss = {
+                        scope.launch {
+                            chatViewModel.appSettingsDataStore.dismissDonationNotice()
+                        }
+                    }
+                )
+            }
+        }
     }
 }
 

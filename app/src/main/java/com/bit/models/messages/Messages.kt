@@ -40,7 +40,8 @@ data class ToolChainStepData(
     val args: String,
     val result: String,
     val executionTimeMs: Long,
-    val success: Boolean
+    val success: Boolean,
+    val toolCallId: String? = null
 )
 
 /**
@@ -105,5 +106,25 @@ data class MessageVersionInfo(
     val currentVersion: Int,
     val totalVersions: Int,
     val siblingIds: List<String> = emptyList()
+)
+
+val Messages.isInternal: Boolean
+    get() = msgId.startsWith("internal-continuation-") ||
+            content.content.startsWith("Resumed after connection lost") ||
+            content.content.trim() == "Resume the interrupted task from saved progress. Completed tool results are authoritative. Inspect uncertain outcomes before further actions; do not repeat completed operations." ||
+            content.content.startsWith("Resume the interrupted task")
+
+fun createInternalInstruction(
+    instructionText: String = "Resume the interrupted task from saved progress. Completed tool results are authoritative. Inspect uncertain outcomes before further actions; do not repeat completed operations.",
+    modelId: String? = null
+): Messages = Messages(
+    msgId = "internal-continuation-${UUID.randomUUID()}",
+    role = Role.User,
+    content = MessageContent(
+        contentType = ContentType.Text,
+        content = instructionText
+    ),
+    modelId = modelId,
+    timestamp = System.currentTimeMillis()
 )
 

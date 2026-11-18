@@ -136,6 +136,30 @@ fun WorkspaceChangesSheet(
 
     var showRevertAllDialog by remember { mutableStateOf(false) }
     var pendingRevertFile by remember { mutableStateOf<SessionFileChange?>(null) }
+    var inspectingDiffForChange by remember { mutableStateOf<SessionFileChange?>(null) }
+
+    // ── INSPECT DIFF BOTTOM SHEET ──
+    inspectingDiffForChange?.let { change ->
+        val rootDir = runCatching { WorkspacePaths.root(context, workspace.root) }.getOrNull()
+        com.bit.ui.components.ChatFileDiffSheet(
+            change = change,
+            workspaceRoot = rootDir,
+            onOpenFile = { relPath ->
+                val diskFile = rootDir?.let { File(it, relPath) }
+                val entry = WorkspaceFileEntry(
+                    path = relPath,
+                    name = relPath.substringAfterLast('/'),
+                    isDirectory = false,
+                    sizeBytes = diskFile?.length() ?: 0L,
+                    updatedAt = diskFile?.lastModified() ?: change.updatedAt
+                )
+                inspectingDiffForChange = null
+                onOpenFile(entry)
+                onDismiss()
+            },
+            onDismiss = { inspectingDiffForChange = null }
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -311,17 +335,7 @@ fun WorkspaceChangesSheet(
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable {
                                     bitHaptics.selection()
-                                    val rootDir = runCatching { WorkspacePaths.root(context, workspace.root) }.getOrNull()
-                                    val diskFile = rootDir?.let { File(it, change.relPath) }
-                                    val entry = WorkspaceFileEntry(
-                                        path = change.relPath,
-                                        name = fileName,
-                                        isDirectory = false,
-                                        sizeBytes = diskFile?.length() ?: 0L,
-                                        updatedAt = diskFile?.lastModified() ?: change.updatedAt
-                                    )
-                                    onOpenFile(entry)
-                                    onDismiss()
+                                    inspectingDiffForChange = change
                                 }
                         ) {
                             Row(
@@ -406,6 +420,30 @@ fun WorkspaceChangesSheet(
                                 }
 
                                 Spacer(Modifier.width(6.dp))
+
+                                // Quick Open button
+                                if (!change.isDeleted) {
+                                    TextButton(
+                                        onClick = {
+                                            bitHaptics.selection()
+                                            val rootDir = runCatching { WorkspacePaths.root(context, workspace.root) }.getOrNull()
+                                            val diskFile = rootDir?.let { File(it, change.relPath) }
+                                            val entry = WorkspaceFileEntry(
+                                                path = change.relPath,
+                                                name = fileName,
+                                                isDirectory = false,
+                                                sizeBytes = diskFile?.length() ?: 0L,
+                                                updatedAt = diskFile?.lastModified() ?: change.updatedAt
+                                            )
+                                            onOpenFile(entry)
+                                            onDismiss()
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) {
+                                        Text("Open", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                                    }
+                                }
 
                                 // Revert single file icon
                                 IconButton(

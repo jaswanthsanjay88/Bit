@@ -24,6 +24,7 @@ import kotlinx.serialization.json.Json
  * Storage backed by UMS (Unified Memory System) under the exact same migration lock as chats.
  */
 class AutomationRepository(
+    private val context: Context? = null,
     private val ums: UnifiedMemorySystem? = null,
     private val chatRepo: UmsChatRepository? = null
 ) {
@@ -34,13 +35,15 @@ class AutomationRepository(
     private val automationsCollection = UmsCollections.AUTOMATIONS
     private val historyCollection = UmsCollections.AUTOMATION_HISTORY
 
+    private val prefs = context?.getSharedPreferences("bit_automation_prefs", Context.MODE_PRIVATE)
+
     private val _tasks = MutableStateFlow<List<AutomationTask>>(emptyList())
     val tasks: StateFlow<List<AutomationTask>> = _tasks.asStateFlow()
 
     private val _history = MutableStateFlow<List<AutomationHistoryEntry>>(emptyList())
     val history: StateFlow<List<AutomationHistoryEntry>> = _history.asStateFlow()
 
-    private val _globalEnabled = MutableStateFlow(true)
+    private val _globalEnabled = MutableStateFlow(prefs?.getBoolean("global_enabled", true) ?: true)
     val globalEnabled: StateFlow<Boolean> = _globalEnabled.asStateFlow()
 
     init {
@@ -162,6 +165,7 @@ class AutomationRepository(
 
     fun setGlobalKillSwitch(enabled: Boolean) {
         _globalEnabled.value = enabled
+        prefs?.edit()?.putBoolean("global_enabled", enabled)?.apply()
     }
 
     // ── Mapping Helpers ──
@@ -192,7 +196,7 @@ class AutomationRepository(
             .putInt(Tags.Automation.CHECK_ALLOW_NETWORK, if (task.checkAllowNetwork) 1 else 0)
             .putInt(Tags.Automation.MAX_STEPS, task.maxSteps)
             .putInt(Tags.Automation.MAX_RUN_TIME_MINUTES, task.maxRunTimeMinutes)
-            .putInt(Tags.Automation.MAX_RUNS_PER_DAY, task.maxRunsPerDay)
+            .putInt(Tags.Automation.MAX_RUNS_PER_DAY, task.maxRunsPerDay ?: 0)
             .putInt(Tags.Automation.MAX_TOKENS, task.maxTokens)
             .putInt(Tags.Automation.ONLY_WHILE_CHARGING, if (task.onlyWhileCharging) 1 else 0)
             .putInt(Tags.Automation.REQUIRES_BATTERY_NOT_LOW, if (task.requiresBatteryNotLow) 1 else 0)
@@ -200,6 +204,12 @@ class AutomationRepository(
             .putString(Tags.Automation.ACTIVE_RUN_JSON, task.activeRun?.let { json.encodeToString(it) }.orEmpty())
             .putString(Tags.Automation.LAST_FINISHED_OCCURRENCE, task.lastFinishedOccurrence.orEmpty())
             .putString(Tags.Automation.BLOCKED_REASON, task.blockedReason.orEmpty())
+            .putInt(Tags.Automation.IS_SCHEDULED_MESSAGE, if (task.isScheduledMessage) 1 else 0)
+            .putString(Tags.Automation.CONNECTION_TYPE, task.connection.name)
+            .putString(Tags.Automation.MODEL_ID, task.model.orEmpty())
+            .putString(Tags.Automation.TARGET_CHAT_ID, task.targetChatId.orEmpty())
+            .putString(Tags.Automation.SYSTEM_PROMPT, task.systemPrompt.orEmpty())
+            .putInt(Tags.Automation.DAY_OF_WEEK, task.dayOfWeek)
             .build()
     }
 
@@ -216,6 +226,8 @@ class AutomationRepository(
         val status = runCatching { AutomationStatus.valueOf(statusStr.orEmpty()) }.getOrDefault(AutomationStatus.IDLE)
         val permStr = rec.getString(Tags.Automation.PERMISSION_LEVEL)
         val perm = runCatching { AutomationPermissionLevel.valueOf(permStr.orEmpty()) }.getOrDefault(AutomationPermissionLevel.READ_ONLY)
+        val connStr = rec.getString(Tags.Automation.CONNECTION_TYPE)
+        val connection = runCatching { AutomationConnection.valueOf(connStr.orEmpty()) }.getOrDefault(AutomationConnection.ANY)
 
         val runJson = rec.getString(Tags.Automation.ACTIVE_RUN_JSON).orEmpty()
         val activeRun = if (runJson.isNotBlank()) runCatching { json.decodeFromString<AutomationRun>(runJson) }.getOrNull() else null
@@ -230,10 +242,16 @@ class AutomationRepository(
             prompt = prompt,
             workspaceId = wsId,
             workspaceName = wsName,
+            model = rec.getString(Tags.Automation.MODEL_ID)?.ifBlank { null },
+            systemPrompt = rec.getString(Tags.Automation.SYSTEM_PROMPT)?.ifBlank { null },
             schedule = schedule,
             scheduledAt = schedAt,
             hour = rec.getInt(Tags.Automation.HOUR) ?: 8,
             minute = rec.getInt(Tags.Automation.MINUTE) ?: 0,
+            dayOfWeek = rec.getInt(Tags.Automation.DAY_OF_WEEK) ?: 1,
+            isScheduledMessage = (rec.getInt(Tags.Automation.IS_SCHEDULED_MESSAGE) ?: 0) == 1,
+            connection = connection,
+            targetChatId = rec.getString(Tags.Automation.TARGET_CHAT_ID)?.ifBlank { null },
             enabled = (rec.getInt(Tags.Automation.ENABLED) ?: 1) == 1,
             createdAt = rec.getTimestamp(Tags.Automation.CREATED_AT) ?: System.currentTimeMillis(),
             lastRunAt = lastRun,
@@ -244,9 +262,9 @@ class AutomationRepository(
             permissionLevel = perm,
             checkCommand = rec.getString(Tags.Automation.CHECK_COMMAND).orEmpty(),
             checkAllowNetwork = (rec.getInt(Tags.Automation.CHECK_ALLOW_NETWORK) ?: 0) == 1,
-            maxSteps = rec.getInt(Tags.Automation.MAX_STEPS) ?: 15,
-            maxRunTimeMinutes = rec.getInt(Tags.Automation.MAX_RUN_TIME_MINUTES) ?: 10,
-            maxRunsPerDay = rec.getInt(Tags.Automation.MAX_RUNS_PER_DAY) ?: 4,
+            maxSteps = rec.getInt(Tags.Automation.MAX_STEPS) ?: 25,
+            maxRunTimeMinutes = rec.getInt(Tags.Automation.MAX_RUN_TIME_MINUTES) ?: 15,
+            maxRunsPerDay = rec.getInt(Tags.Automation.MAX_RUNS_PER_DAY)?.takeIf { it > 0 },
             maxTokens = rec.getInt(Tags.Automation.MAX_TOKENS) ?: 100_000,
             onlyWhileCharging = (rec.getInt(Tags.Automation.ONLY_WHILE_CHARGING) ?: 0) == 1,
             requiresBatteryNotLow = (rec.getInt(Tags.Automation.REQUIRES_BATTERY_NOT_LOW) ?: 1) == 1,
@@ -268,10 +286,12 @@ class AutomationRepository(
             .putString(Tags.AutomationHistory.CHAT_ID, entry.chatId.orEmpty())
             .putTimestamp(Tags.AutomationHistory.STARTED_AT, entry.startedAt)
             .putTimestamp(Tags.AutomationHistory.FINISHED_AT, entry.finishedAt ?: 0L)
+            .putTimestamp(Tags.AutomationHistory.DURATION_MS, entry.durationMs)
             .putString(Tags.AutomationHistory.STATUS, entry.status.name)
             .putString(Tags.AutomationHistory.MESSAGE, entry.message.orEmpty())
             .putString(Tags.AutomationHistory.BLOCKED_REASON, entry.blockedReason.orEmpty())
             .putInt(Tags.AutomationHistory.STEPS_COUNT, entry.stepsCount)
+            .putInt(Tags.AutomationHistory.FILES_CHANGED_COUNT, entry.filesChangedCount)
             .putInt(Tags.AutomationHistory.TOKENS_USED, entry.tokensUsed)
             .build()
     }
@@ -283,6 +303,7 @@ class AutomationRepository(
         val statusStr = rec.getString(Tags.AutomationHistory.STATUS)
         val status = runCatching { AutomationStatus.valueOf(statusStr.orEmpty()) }.getOrDefault(AutomationStatus.RUNNING)
         val finishedAt = rec.getTimestamp(Tags.AutomationHistory.FINISHED_AT)?.takeIf { it > 0 }
+        val durationMs = rec.getTimestamp(Tags.AutomationHistory.DURATION_MS) ?: 0L
 
         return AutomationHistoryEntry(
             id = id,
@@ -291,10 +312,12 @@ class AutomationRepository(
             chatId = rec.getString(Tags.AutomationHistory.CHAT_ID)?.ifBlank { null },
             startedAt = rec.getTimestamp(Tags.AutomationHistory.STARTED_AT) ?: System.currentTimeMillis(),
             finishedAt = finishedAt,
+            durationMs = durationMs,
             status = status,
             message = rec.getString(Tags.AutomationHistory.MESSAGE)?.ifBlank { null },
             blockedReason = rec.getString(Tags.AutomationHistory.BLOCKED_REASON)?.ifBlank { null },
             stepsCount = rec.getInt(Tags.AutomationHistory.STEPS_COUNT) ?: 0,
+            filesChangedCount = rec.getInt(Tags.AutomationHistory.FILES_CHANGED_COUNT) ?: 0,
             tokensUsed = rec.getInt(Tags.AutomationHistory.TOKENS_USED) ?: 0
         )
     }

@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.bit.engine.EmbeddingConfig
 import com.bit.engine.EmbeddingEngine
+import com.bit.models.state.EmbeddingModelState
 import com.bit.models.table_schema.InstalledRag
 import com.bit.models.table_schema.RagStatus
 import com.bit.neuron_example.GraphSettings
@@ -89,6 +90,10 @@ class RagViewModel @Inject constructor(
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error
 
+    // Explicit State Machine (single source of truth for embedding model lifecycle)
+    private val _embeddingState = MutableStateFlow<EmbeddingModelState>(EmbeddingModelState.NotDownloaded)
+    val embeddingState: StateFlow<EmbeddingModelState> = _embeddingState
+
     private val _embeddingStatus = MutableStateFlow("Not Initialized")
     val embeddingStatus: StateFlow<String> = _embeddingStatus
 
@@ -103,6 +108,38 @@ class RagViewModel @Inject constructor(
 
     private val _embeddingDownloadProgress = MutableStateFlow(0f)
     val embeddingDownloadProgress: StateFlow<Float> = _embeddingDownloadProgress
+
+    private fun updateEmbeddingState(newState: EmbeddingModelState) {
+        _embeddingState.value = newState
+        _embeddingStatus.value = newState.statusText
+        _isEmbeddingInitialized.value = newState.isReady
+        _isEmbeddingModelDownloading.value = newState.isDownloading
+        when (newState) {
+            is EmbeddingModelState.NotDownloaded -> {
+                _isEmbeddingModelDownloaded.value = false
+                _embeddingDownloadProgress.value = 0f
+            }
+            is EmbeddingModelState.Downloading -> {
+                _isEmbeddingModelDownloaded.value = false
+                _embeddingDownloadProgress.value = newState.progress
+            }
+            is EmbeddingModelState.Downloaded -> {
+                _isEmbeddingModelDownloaded.value = true
+                _embeddingDownloadProgress.value = 1f
+            }
+            is EmbeddingModelState.Initializing -> {
+                _isEmbeddingModelDownloaded.value = true
+            }
+            is EmbeddingModelState.Ready -> {
+                _isEmbeddingModelDownloaded.value = true
+                _embeddingDownloadProgress.value = 1f
+            }
+            is EmbeddingModelState.Error -> {
+                _isEmbeddingModelDownloaded.value = false
+                _embeddingDownloadProgress.value = 0f
+            }
+        }
+    }
 
     // Graph State from Global Orchestrator
     val graphNodes: StateFlow<List<com.bit.neuron_example.NeuronNode>> = globalRagOrchestrator.graphNodes
@@ -218,21 +255,24 @@ class RagViewModel @Inject constructor(
         }
 
         refreshCounts()
-        _isEmbeddingModelDownloaded.value = EmbeddingEngine.isModelDownloaded(context)
-        _isEmbeddingInitialized.value = embeddingEngine.isInitialized()
-        if (embeddingEngine.isInitialized()) {
-            _embeddingStatus.value = "Ready (dim: ${embeddingEngine.getDimension()})"
+        val isDownloaded = EmbeddingEngine.isModelDownloaded(context)
+        val isInit = embeddingEngine.isInitialized()
+        if (isInit) {
+            updateEmbeddingState(EmbeddingModelState.Ready(embeddingEngine.getDimension()))
+        } else if (isDownloaded) {
+            updateEmbeddingState(EmbeddingModelState.Downloaded)
+        } else {
+            updateEmbeddingState(EmbeddingModelState.NotDownloaded)
         }
-
     }
 
 
     fun startEmbeddingDownload() {
         viewModelScope.launch(Dispatchers.IO) {
-            if (_isEmbeddingModelDownloading.value) return@launch
+            if (_embeddingState.value.isDownloading) return@launch
 
             if (EmbeddingEngine.isModelDownloaded(context)) {
-                _isEmbeddingModelDownloaded.value = true
+                updateEmbeddingState(EmbeddingModelState.Downloaded)
                 initializeEmbeddingFromFiles()
                 return@launch
             }
@@ -248,9 +288,7 @@ class RagViewModel @Inject constructor(
             if (tempPath.exists()) tempPath.delete()
             modelPath.parentFile?.mkdirs()
 
-            _isEmbeddingModelDownloading.value = true
-            _embeddingDownloadProgress.value = 0f
-            _embeddingStatus.value = "Starting download..."
+            updateEmbeddingState(EmbeddingModelState.Downloading(progress = 0f, statusMessage = "Starting download..."))
 
             try {
                 Log.d("RagViewModel", "Starting direct embedding model download to ${modelPath.absolutePath}")
@@ -278,10 +316,22 @@ class RagViewModel @Inject constructor(
 
                             if (fileSize > 0) {
                                 val progress = (totalBytesRead.toFloat() / fileSize.toFloat()).coerceIn(0f, 1f)
-                                _embeddingDownloadProgress.value = progress
-                                _embeddingStatus.value = "Downloading: ${(progress * 100).toInt()}%"
+                                updateEmbeddingState(
+                                    EmbeddingModelState.Downloading(
+                                        progress = progress,
+                                        downloadedBytes = totalBytesRead,
+                                        totalBytes = fileSize,
+                                        statusMessage = "Downloading: ${(progress * 100).toInt()}%"
+                                    )
+                                )
                             } else {
-                                _embeddingStatus.value = "Downloading: ${totalBytesRead / (1024 * 1024)}MB"
+                                updateEmbeddingState(
+                                    EmbeddingModelState.Downloading(
+                                        progress = 0f,
+                                        downloadedBytes = totalBytesRead,
+                                        statusMessage = "Downloading: ${totalBytesRead / (1024 * 1024)}MB"
+                                    )
+                                )
                             }
                         }
                         outputStream.flush()
@@ -299,27 +349,20 @@ class RagViewModel @Inject constructor(
                     val reason = EmbeddingEngine.getModelValidationError(modelPath)
                     Log.e("RagViewModel", "Downloaded model failed validation: $reason")
                     modelPath.delete()
-                    _embeddingDownloadProgress.value = 0f
-                    _embeddingStatus.value = "Download failed"
+                    updateEmbeddingState(EmbeddingModelState.Error("Downloaded model failed validation: $reason"))
                     _error.value = "Embedding model download failed: $reason"
-                    _isEmbeddingModelDownloading.value = false
                     return@launch
                 }
 
                 Log.d("RagViewModel", "Embedding model downloaded successfully (${modelPath.length() / 1024 / 1024}MB)")
-                _isEmbeddingModelDownloaded.value = true
-                _embeddingDownloadProgress.value = 1f
-                _embeddingStatus.value = "Download complete"
-                _isEmbeddingModelDownloading.value = false
+                updateEmbeddingState(EmbeddingModelState.Downloaded)
                 initializeEmbeddingFromFiles()
 
             } catch (e: Exception) {
                 Log.e("RagViewModel", "Embedding model download failed", e)
                 tempPath.delete()
-                _embeddingDownloadProgress.value = 0f
-                _embeddingStatus.value = "Download failed"
+                updateEmbeddingState(EmbeddingModelState.Error("Download failed: ${e.message}"))
                 _error.value = "Download failed: ${e.message}"
-                _isEmbeddingModelDownloading.value = false
             }
         }
     }
@@ -662,7 +705,7 @@ class RagViewModel @Inject constructor(
 
     fun initializeEmbeddingFromFiles() {
         viewModelScope.launch(Dispatchers.IO) {
-            _embeddingStatus.value = "Checking models..."
+            updateEmbeddingState(EmbeddingModelState.Initializing)
             _isLoading.value = true
 
             val modelFile = EmbeddingEngine.getModelPath(context)
@@ -674,16 +717,15 @@ class RagViewModel @Inject constructor(
 
                 val result = embeddingEngine.initialize(config)
                 if (result.isSuccess) {
-                    _isEmbeddingInitialized.value = true
-                    _embeddingStatus.value = "Ready (dim: ${embeddingEngine.getDimension()})"
+                    updateEmbeddingState(EmbeddingModelState.Ready(embeddingEngine.getDimension()))
                 } else {
-                    _isEmbeddingInitialized.value = false
-                    _embeddingStatus.value = "Error: ${result.exceptionOrNull()?.message}"
-                    _error.value = result.exceptionOrNull()?.message
+                    val errorMsg = result.exceptionOrNull()?.message ?: "Initialization failed"
+                    updateEmbeddingState(EmbeddingModelState.Error(errorMsg))
+                    _error.value = errorMsg
                 }
             } else {
+                updateEmbeddingState(EmbeddingModelState.NotDownloaded)
                 startEmbeddingDownload()
-                _embeddingStatus.value = "Model not ready - downloading embedding model"
                 _error.value = "Embedding model missing or invalid. Download started automatically."
             }
 

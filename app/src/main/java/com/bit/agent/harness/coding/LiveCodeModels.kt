@@ -9,7 +9,7 @@ enum class CodeDraftStage(val label: String) {
     READY("Draft ready"),
     WRITING("Writing"),
     SAVED("Saved"),
-    FAILED("Not saved")
+    FAILED("Failed")
 }
 
 @Immutable
@@ -49,5 +49,6 @@ data class LiveCodeDraft(
     val limited: Boolean = false,
     val responseOutputTokens: Int? = null,
     val comparisonAvailable: Boolean = true,
-    val workspaceName: String? = null
+    val workspaceName: String? = null,
+    val failureReason: String? = null
 )

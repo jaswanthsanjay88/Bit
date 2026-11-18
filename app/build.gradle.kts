@@ -1,4 +1,5 @@
 import java.io.FileInputStream
+import java.time.Instant
 import java.util.Properties
 
 plugins {
@@ -8,6 +9,16 @@ plugins {
     alias(libs.plugins.kotlin.ksp)
     alias(libs.plugins.google.dagger.hilt)
 }
+
+val gitCommitHashProvider = providers.exec {
+    commandLine("git", "rev-parse", "--short", "HEAD")
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { it.trim().ifBlank { "unknown" } }.orElse("unknown")
+
+val gitStatusProvider = providers.exec {
+    commandLine("git", "status", "--porcelain")
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { it.trim().isEmpty().toString() }.orElse("true")
 
 val localPropertiesFile = rootProject.file("local.properties")
 
@@ -33,11 +44,18 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
+        val gitHash = gitCommitHashProvider.get()
+        val isClean = gitStatusProvider.get()
+        val buildIso = Instant.now().toString()
+        buildConfigField("String", "GIT_COMMIT_HASH", "\"$gitHash\"")
+        buildConfigField("String", "BUILD_TIME_ISO", "\"$buildIso\"")
+        buildConfigField("boolean", "IS_HEAD_COMMIT", isClean)
         buildConfigField("String", "ALIAS", getProperty("ALIAS"))
         buildConfigField("Long", "BUILD_TIMESTAMP", "${System.currentTimeMillis()}L")
         buildConfigField("int", "BETA_EXPIRY_DAYS", "0")
         buildConfigField("boolean", "ENABLE_GITHUB_UPDATES", (!isPlayStoreTarget).toString())
         buildConfigField("boolean", "FEATURE_BITNET_ENGINE", "true")
+        buildConfigField("String", "GITHUB_CLIENT_ID", getProperty("GITHUB_CLIENT_ID", ""))
     }
     splits {
         abi {
@@ -91,9 +109,11 @@ android {
     buildTypes {
         debug {
             buildConfigField("int", "BETA_EXPIRY_DAYS", "30") // Debug builds expire after 30 days
+            buildConfigField("String", "BUILD_TYPE_NAME", "\"debug\"")
         }
         release {
             buildConfigField("int", "BETA_EXPIRY_DAYS", "0") // 0 = Never expires (production)
+            buildConfigField("String", "BUILD_TYPE_NAME", "\"release\"")
             isMinifyEnabled = true
             isShrinkResources = true
             val relConfig = signingConfigs.findByName("release")
@@ -173,6 +193,7 @@ dependencies {
 
     // Background Tasks & Networking
     implementation(libs.androidx.work.runtime.ktx)
+    implementation("androidx.browser:browser:1.8.0")
     implementation(libs.commons.compress)
     implementation(libs.xz)
     implementation(libs.okhttp)
@@ -273,14 +294,14 @@ dependencies {
     implementation(project(":bitnet-kt"))
 }
 
-fun getProperty(value: String): String {
+fun getProperty(value: String, defaultValue: String = "dev_alias"): String {
     val raw = if (localPropertiesFile.exists()) {
         val localProps = Properties().apply {
             load(FileInputStream(localPropertiesFile))
         }
-        localProps.getProperty(value) ?: "dev_alias"
+        localProps.getProperty(value) ?: defaultValue
     } else {
-        System.getenv(value) ?: "dev_alias"
+        System.getenv(value) ?: defaultValue
     }
     val clean = raw.trim().removeSurrounding("\"").removeSurrounding("'")
     return "\"$clean\""

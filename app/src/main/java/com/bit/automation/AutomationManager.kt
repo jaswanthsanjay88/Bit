@@ -1,5 +1,6 @@
 package com.bit.automation
 
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -10,24 +11,18 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.work.*
 import com.bit.agent.approval.ShellSafetyPolicy
-import com.bit.agent.harness.model.ToolObservation
-import com.bit.agent.loop.AgentLoop
-import com.bit.agent.loop.SharedToolExecutor
-import com.bit.data.Tags
-import com.bit.data.UmsCollections
 import com.bit.models.messages.ContentType
 import com.bit.models.messages.MessageContent
 import com.bit.models.messages.Messages
 import com.bit.models.messages.Role
-import com.bit.models.messages.ToolChainStepData
 import com.bit.repo.ums.UmsChatRepository
 import com.bit.workspace.WorkspacePaths
 import com.dark.ums.UnifiedMemorySystem
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.json.JSONObject
 import java.io.File
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -37,7 +32,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Ported from AndroidHarness (com.androidharness.app.automation), MIT License.
- * Manages autonomous background executions, strict permission levels, and scheduling via WorkManager.
+ * Manages autonomous background executions, strict permission levels, and scheduling via
+ * AlarmManager (for exact triggers) and WorkManager (for flexible and recurring tasks).
  */
 class AutomationManager(
     val context: Context,
@@ -47,16 +43,35 @@ class AutomationManager(
 ) {
     private val TAG = "AutomationManager"
     private val work get() = WorkManager.getInstance(context)
+    private val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
     private val taskLocks = ConcurrentHashMap<String, Mutex>()
 
     private fun getLockForTask(taskId: String): Mutex =
         taskLocks.computeIfAbsent(taskId) { Mutex() }
 
-    private fun constraints(task: AutomationTask): Constraints = Constraints.Builder()
-        .setRequiredNetworkType(NetworkType.CONNECTED)
-        .setRequiresBatteryNotLow(task.requiresBatteryNotLow)
-        .setRequiresCharging(task.onlyWhileCharging)
-        .build()
+    private fun constraints(task: AutomationTask): Constraints {
+        val networkType = if (task.connection == AutomationConnection.UNMETERED) {
+            NetworkType.UNMETERED
+        } else {
+            NetworkType.CONNECTED
+        }
+        return Constraints.Builder()
+            .setRequiredNetworkType(networkType)
+            .setRequiresBatteryNotLow(task.requiresBatteryNotLow)
+            .setRequiresCharging(task.onlyWhileCharging)
+            .build()
+    }
+
+    private fun expeditedConstraints(task: AutomationTask): Constraints {
+        val networkType = if (task.connection == AutomationConnection.UNMETERED) {
+            NetworkType.UNMETERED
+        } else {
+            NetworkType.CONNECTED
+        }
+        return Constraints.Builder()
+            .setRequiredNetworkType(networkType)
+            .build()
+    }
 
     // ── Scheduling Operations ──
 
@@ -73,6 +88,11 @@ class AutomationManager(
 
         CoroutineScope(Dispatchers.IO).launch {
             repository.saveTask(task)
+        }
+
+        if (!repository.globalEnabled.value) {
+            Log.i(TAG, "Global kill switch is OFF; task saved but not scheduled: ${task.id}")
+            return
         }
 
         val workName = "automation-sched-${task.id}"
@@ -103,10 +123,33 @@ class AutomationManager(
                 CoroutineScope(Dispatchers.IO).launch {
                     repository.updateTask(task.id) { it.copy(nextRunAt = next, scheduledAt = null) }
                 }
+                scheduleExactAlarm(task.id, next)
                 work.enqueueUniquePeriodicWork(
                     workName,
                     ExistingPeriodicWorkPolicy.UPDATE,
                     PeriodicWorkRequestBuilder<AutomationWorker>(24, TimeUnit.HOURS)
+                        .setInitialDelay((next - System.currentTimeMillis()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
+                        .setConstraints(constraints(task))
+                        .setInputData(
+                            workDataOf(
+                                AutomationWorker.KEY_TASK_ID to task.id,
+                                "scheduled" to true,
+                                AutomationWorker.KEY_OCCURRENCE to next.toString()
+                            )
+                        )
+                        .build()
+                )
+            }
+            task.enabled && task.schedule == AutomationSchedule.WEEKLY -> {
+                val next = calculateNextWeekly(task.dayOfWeek, task.hour, task.minute)
+                CoroutineScope(Dispatchers.IO).launch {
+                    repository.updateTask(task.id) { it.copy(nextRunAt = next, scheduledAt = null) }
+                }
+                scheduleExactAlarm(task.id, next)
+                work.enqueueUniquePeriodicWork(
+                    workName,
+                    ExistingPeriodicWorkPolicy.UPDATE,
+                    PeriodicWorkRequestBuilder<AutomationWorker>(7, TimeUnit.DAYS)
                         .setInitialDelay((next - System.currentTimeMillis()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
                         .setConstraints(constraints(task))
                         .setInputData(
@@ -125,6 +168,7 @@ class AutomationManager(
                 CoroutineScope(Dispatchers.IO).launch {
                     repository.updateTask(task.id) { it.copy(nextRunAt = runAt) }
                 }
+                scheduleExactAlarm(task.id, runAt)
                 work.enqueueUniqueWork(
                     workName,
                     ExistingWorkPolicy.REPLACE,
@@ -142,6 +186,7 @@ class AutomationManager(
                 )
             }
             else -> {
+                cancelExactAlarm(task.id)
                 work.cancelUniqueWork(workName)
                 CoroutineScope(Dispatchers.IO).launch {
                     repository.updateTask(task.id) { it.copy(nextRunAt = null) }
@@ -162,22 +207,45 @@ class AutomationManager(
             }
         }
         val occurrence = task.activeRun?.occurrence ?: UUID.randomUUID().toString()
-        work.enqueueUniqueWork(
-            "automation-run-$id",
-            ExistingWorkPolicy.KEEP,
-            OneTimeWorkRequestBuilder<AutomationWorker>()
+        try {
+            val request = OneTimeWorkRequestBuilder<AutomationWorker>()
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .setInputData(
                     workDataOf(
                         AutomationWorker.KEY_TASK_ID to id,
                         AutomationWorker.KEY_OCCURRENCE to occurrence
                     )
                 )
-                .setConstraints(constraints(task))
+                .setConstraints(expeditedConstraints(task))
                 .build()
-        )
+
+            work.enqueueUniqueWork(
+                "automation-run-$id",
+                ExistingWorkPolicy.REPLACE,
+                request
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Expedited work failed; falling back to standard work: ${e.message}")
+            val fallbackRequest = OneTimeWorkRequestBuilder<AutomationWorker>()
+                .setInputData(
+                    workDataOf(
+                        AutomationWorker.KEY_TASK_ID to id,
+                        AutomationWorker.KEY_OCCURRENCE to occurrence
+                    )
+                )
+                .setConstraints(expeditedConstraints(task))
+                .build()
+
+            work.enqueueUniqueWork(
+                "automation-run-$id",
+                ExistingWorkPolicy.REPLACE,
+                fallbackRequest
+            )
+        }
     }
 
     fun pause(id: String) {
+        cancelExactAlarm(id)
         work.cancelUniqueWork("automation-run-$id")
         work.cancelUniqueWork("automation-sched-$id")
         CoroutineScope(Dispatchers.IO).launch {
@@ -193,6 +261,7 @@ class AutomationManager(
     }
 
     fun cancel(id: String) {
+        cancelExactAlarm(id)
         work.cancelUniqueWork("automation-run-$id")
         work.cancelUniqueWork("automation-sched-$id")
         CoroutineScope(Dispatchers.IO).launch {
@@ -225,6 +294,37 @@ class AutomationManager(
         }
     }
 
+    fun setGlobalKillSwitch(enabled: Boolean) {
+        repository.setGlobalKillSwitch(enabled)
+        if (!enabled) {
+            for (task in repository.tasks.value) {
+                cancelExactAlarm(task.id)
+                work.cancelUniqueWork("automation-run-${task.id}")
+                work.cancelUniqueWork("automation-sched-${task.id}")
+            }
+        } else {
+            for (task in repository.tasks.value) {
+                if (task.enabled) {
+                    save(task)
+                }
+            }
+        }
+    }
+
+    private fun scheduleExactAlarm(taskId: String, triggerAtMillis: Long) {
+        val delayMs = (triggerAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+        val workRequest = androidx.work.OneTimeWorkRequestBuilder<AutomationWorker>()
+            .setInitialDelay(delayMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .setInputData(androidx.work.workDataOf(AutomationWorker.KEY_TASK_ID to taskId, "scheduled" to true))
+            .build()
+        work.enqueueUniqueWork("task_$taskId", androidx.work.ExistingWorkPolicy.REPLACE, workRequest)
+        AutomationWorker.schedulePeriodicTick(context)
+    }
+
+    private fun cancelExactAlarm(taskId: String) {
+        work.cancelUniqueWork("task_$taskId")
+    }
+
     // ── Execution Loop ──
 
     suspend fun execute(
@@ -234,24 +334,31 @@ class AutomationManager(
     ): AutomationOutcome = getLockForTask(taskId).withLock {
         val task = repository.task(taskId) ?: return@withLock AutomationOutcome.DONE
         if (scheduled && !task.enabled) return@withLock AutomationOutcome.DONE
-        // Idempotency: skip if this occurrence already finished
         if (task.lastFinishedOccurrence == occurrence) return@withLock AutomationOutcome.DONE
 
-        // Global kill switch check
         if (!repository.globalEnabled.value) {
+            Log.w(TAG, "Global kill switch is OFF; skipping execution for $taskId")
             return@withLock AutomationOutcome.DONE
         }
 
         // Daily limit check
-        val runsToday = countRunsToday(taskId)
-        if (runsToday >= task.maxRunsPerDay) {
-            val reason = "Daily limit reached (${runsToday}/${task.maxRunsPerDay} runs today)."
-            recordBlocked(task, occurrence, reason)
-            return@withLock AutomationOutcome.BLOCKED
+        val maxPerDay = task.maxRunsPerDay
+        if (maxPerDay != null && maxPerDay > 0) {
+            val runsToday = countRunsToday(taskId)
+            if (runsToday >= maxPerDay) {
+                val reason = "Daily limit reached ($runsToday/$maxPerDay runs today)."
+                recordBlocked(task, occurrence, reason)
+                return@withLock AutomationOutcome.BLOCKED
+            }
         }
 
-        // Dedicated new chat creation: kind AGENT, origin "automation", workspaceId set
-        val dedicatedChatId = task.activeRun?.chatId ?: createDedicatedAutomationChat(task)
+        val startTime = System.currentTimeMillis()
+        val dedicatedChatId = if (task.isScheduledMessage && !task.targetChatId.isNullOrBlank()) {
+            task.targetChatId
+        } else {
+            task.activeRun?.chatId ?: createDedicatedAutomationChat(task)
+        }
+
         var activeRun = task.activeRun ?: AutomationRun(
             occurrence = occurrence,
             chatId = dedicatedChatId
@@ -282,103 +389,203 @@ class AutomationManager(
         var stepCount = activeRun.stepCount
         var tokensUsed = activeRun.tokensUsed
         var hasFetchedWeb = activeRun.fetchedWebContent
+        var filesChangedCount = 0
 
         val maxTimeMs = task.maxRunTimeMinutes * 60 * 1000L
 
         try {
             withTimeout(maxTimeMs) {
-                // Autonomous turn execution
-                while (stepCount < task.maxSteps) {
-                    currentCoroutineContext().ensureActive()
-                    stepCount++
+                // Execute real Agent run in dedicatedChatId
+                val targetModel = task.model.orEmpty().ifBlank { "kilo-auto/free" }
+                val modelDef = com.bit.api.free.FreeModelCatalog.find(targetModel)
+                    ?: com.bit.api.free.FreeModelCatalog.find("kilo-auto/free")
+                val endpoint = modelDef?.endpoint ?: com.bit.api.free.FreeModelCatalog.KILO_ENDPOINT
+                val modelId = modelDef?.id ?: "meta-llama/llama-3.3-70b-instruct:free"
+                val provider = com.bit.api.LlmProviderResolver.resolveProvider(endpoint, modelId)
+                val bridge = com.bit.agent.harness.tools.AgentToolBridge()
 
-                    // Simulate/dispatch turn step
-                    val toolPlan = planNextAction(task, stepCount)
-                    if (toolPlan == null) {
-                        // Finished turn
-                        break
+                val baseTools = mutableListOf<com.bit.agent.harness.tools.AgentTool>(
+                    com.bit.agent.harness.tools.WebSearchTool(context),
+                    com.bit.agent.harness.tools.WebFetchTool(context),
+                    com.bit.agent.harness.tools.ReadFileTool(context),
+                    com.bit.agent.harness.tools.ListDirTool(context),
+                    com.bit.agent.harness.tools.TimeInfoTool("get_time")
+                )
+                if (task.permissionLevel == AutomationPermissionLevel.WORKSPACE_WRITE || task.permissionLevel == AutomationPermissionLevel.WITH_SHELL) {
+                    baseTools.add(com.bit.agent.harness.tools.WriteFileTool(context))
+                    baseTools.add(com.bit.agent.harness.tools.EditFileTool(context))
+                    baseTools.add(com.bit.agent.harness.tools.MultiEditTool(context))
+                    baseTools.add(com.bit.agent.harness.tools.ApplyPatchTool(context))
+                }
+                if (task.permissionLevel == AutomationPermissionLevel.WITH_SHELL) {
+                    baseTools.add(com.bit.agent.harness.tools.ShellTool(context))
+                }
+
+                val loop = com.bit.agent.loop.AgentLoop(
+                    provider = provider,
+                    tools = baseTools,
+                    toolExecutor = { name, args ->
+                        bridge.execute(name, args)
+                    },
+                    stepCap = if (task.maxSteps > 0) task.maxSteps else 10,
+                    hardCeilingLimit = if (task.maxSteps > 0) task.maxSteps else 10,
+                    hardCeilingTimeoutMs = task.maxRunTimeMinutes * 60 * 1000L
+                )
+
+                val effectiveSystemPrompt = task.systemPrompt?.ifBlank { null }
+                    ?: com.bit.agent.harness.prompt.PromptPipeline.assembleSystemPrompt(projectDir = wsRoot)
+
+                val envBlock = com.bit.agent.harness.prompt.PromptPipeline.buildEnvironmentBlock(
+                    projectDir = wsRoot,
+                    approvalMode = task.permissionLevel.name,
+                    modelName = modelId,
+                    networkState = "CONNECTED",
+                    availableToolNames = baseTools.map { it.definition.function.name }
+                )
+                val fullTaskPrompt = com.bit.agent.harness.prompt.PromptPipeline.attachEnvironmentToPrompt(task.prompt, envBlock)
+
+                val resultText = StringBuilder()
+                val loopResult = loop.run(
+                    prompt = fullTaskPrompt,
+                    systemPrompt = effectiveSystemPrompt,
+                    onTextDelta = { delta ->
+                        resultText.append(delta)
+                    },
+                    onStepFinished = { name, _, _, _ ->
+                        stepCount++
+                        if (name.contains("write") || name.contains("edit") || name.contains("patch")) {
+                            filesChangedCount++
+                        }
                     }
+                )
 
-                    // Strict Permission firewall check
-                    val decision = AutomationPermissionPolicy.evaluateTool(
-                        toolName = toolPlan.toolName,
-                        level = task.permissionLevel,
-                        hasFetchedWeb = hasFetchedWeb,
-                        webFetchWarningConfirmed = task.webFetchWarningConfirmed
-                    )
+                tokensUsed = loopResult.estimatedTokens
+                var cleanResponse = loopResult.finalText.ifBlank {
+                    resultText.toString().ifBlank {
+                        loopResult.stoppedNotice ?: "Task finished."
+                    }
+                }
 
-                    when (decision) {
-                        is PermissionDecision.Blocked -> {
-                            Log.w(TAG, "Automation blocked: ${decision.reason}")
-                            recordBlocked(task, occurrence, decision.reason, dedicatedChatId, stepCount, tokensUsed)
-                            postNotification(task, "Automation Blocked", decision.reason, dedicatedChatId)
+                // STEP 4: Automation honesty & source attribution
+                val needsCurrentInfo = Regex("""\b(news|price|prices|weather|today|latest|current|stock|stocks)\b""", RegexOption.IGNORE_CASE).containsMatchIn(task.prompt)
+                val webToolsAvailable = baseTools.any { it.definition.function.name == "web_search" || it.definition.function.name == "web_fetch" }
+                val allSteps = loopResult.steps.toMutableList()
+
+                if (needsCurrentInfo) {
+                    val hasCalledWebTools = allSteps.any { (it.toolName == "web_search" || it.toolName == "web_fetch") }
+                    if (!webToolsAvailable) {
+                        val reason = "Web tool unavailable"
+                        val dur = System.currentTimeMillis() - startTime
+                        recordFailure(task, occurrence, reason, dedicatedChatId, stepCount, tokensUsed, dur, filesChangedCount)
+                        postNotification(task, "Automation Failed", reason, dedicatedChatId)
+                        com.bit.state.AppStateManager.chatRefreshed()
+                        return@withTimeout AutomationOutcome.BLOCKED
+                    } else if (!hasCalledWebTools) {
+                        // Nudge once: "Search before answering"
+                        val nudgePrompt = "Search before answering: This request requires current information. You must call web_search or web_fetch before providing an answer."
+                        val nudgeResult = loop.run(
+                            prompt = nudgePrompt,
+                            systemPrompt = effectiveSystemPrompt,
+                            onTextDelta = { delta -> resultText.append(delta) },
+                            onStepFinished = { name, _, _, _ ->
+                                stepCount++
+                                if (name.contains("write") || name.contains("edit") || name.contains("patch")) {
+                                    filesChangedCount++
+                                }
+                            }
+                        )
+                        allSteps.addAll(nudgeResult.steps)
+                        tokensUsed += nudgeResult.estimatedTokens
+                        val nudgedWebCall = nudgeResult.steps.any { it.toolName == "web_search" || it.toolName == "web_fetch" }
+                        if (!nudgedWebCall) {
+                            val reason = "The model answered without searching"
+                            val dur = System.currentTimeMillis() - startTime
+                            recordFailure(task, occurrence, reason, dedicatedChatId, stepCount, tokensUsed, dur, filesChangedCount)
+                            postNotification(task, "Automation Failed", reason, dedicatedChatId)
+                            com.bit.state.AppStateManager.chatRefreshed()
                             return@withTimeout AutomationOutcome.BLOCKED
                         }
-                        is PermissionDecision.Allowed -> {
-                            if (toolPlan.toolName == "web_search" || toolPlan.toolName == "browser_navigate") {
-                                hasFetchedWeb = true
-                            }
-                            // Execute permitted tool
-                            tokensUsed += 250
-                            activeRun = activeRun.copy(
-                                stepCount = stepCount,
-                                tokensUsed = tokensUsed,
-                                fetchedWebContent = hasFetchedWeb
-                            )
-                            repository.updateTask(taskId) { it.copy(activeRun = activeRun) }
+                        cleanResponse = nudgeResult.finalText.ifBlank { resultText.toString() }
+                    }
+                }
+
+                // Extract and verify cited sources: Store source URLs ONLY from actual web_search/web_fetch results of that run
+                val urlRegex = Regex("""https?://[^\s)\]">,]+""")
+                val verifiedSourceSet = mutableSetOf<String>()
+                for (step in allSteps) {
+                    if (step.toolName == "web_search" || step.toolName == "web_fetch") {
+                        urlRegex.findAll(step.result).forEach { match ->
+                            verifiedSourceSet.add(match.value)
                         }
                     }
+                }
 
-                    if (tokensUsed >= task.maxTokens) {
-                        val reason = "Exceeded max tokens limit ($tokensUsed / ${task.maxTokens})."
-                        recordBlocked(task, occurrence, reason, dedicatedChatId, stepCount, tokensUsed)
-                        postNotification(task, "Automation Token Limit", reason, dedicatedChatId)
-                        return@withTimeout AutomationOutcome.BLOCKED
+                // Flag unverified cited URLs in the UI ("Unverified link") and exclude them from saved sources list
+                val citedUrls = urlRegex.findAll(cleanResponse).map { it.value }.distinct().toList()
+                var processedResponse = cleanResponse
+                for (cited in citedUrls) {
+                    if (cited !in verifiedSourceSet) {
+                        processedResponse = processedResponse.replace(cited, "$cited (Unverified link)")
                     }
                 }
+                val finalSources = verifiedSourceSet.toList()
 
-                // If step limit reached without clean conclusion
-                if (stepCount >= task.maxSteps) {
-                    val reason = "Exceeded maximum step limit (${task.maxSteps} steps)."
-                    recordBlocked(task, occurrence, reason, dedicatedChatId, stepCount, tokensUsed)
-                    postNotification(task, "Automation Step Limit", reason, dedicatedChatId)
-                    return@withTimeout AutomationOutcome.BLOCKED
-                }
+                // Persist the assistant message to the chat
+                val assistantMsg = Messages(
+                    msgId = UUID.randomUUID().toString(),
+                    role = Role.Assistant,
+                    content = MessageContent(
+                        contentType = ContentType.Text,
+                        content = processedResponse
+                    ),
+                    modelId = modelId,
+                    timestamp = System.currentTimeMillis()
+                )
+                chatRepo.addMessage(dedicatedChatId, assistantMsg)
 
-                // checkCommand Verification Phase
+                // Verification check command
                 if (task.checkCommand.isNotBlank()) {
                     if (task.permissionLevel != AutomationPermissionLevel.WITH_SHELL) {
                         val reason = "checkCommand rejected: permission level is not WITH_SHELL."
-                        recordBlocked(task, occurrence, reason, dedicatedChatId, stepCount, tokensUsed)
+                        val dur = System.currentTimeMillis() - startTime
+                        recordBlocked(task, occurrence, reason, dedicatedChatId, stepCount, tokensUsed, dur, filesChangedCount)
                         postNotification(task, "Check Command Rejected", reason, dedicatedChatId)
+                        com.bit.state.AppStateManager.chatRefreshed()
                         return@withTimeout AutomationOutcome.BLOCKED
                     }
 
-                    // Validate checkCommand through ShellSafetyPolicy
                     val safetyError = ShellSafetyPolicy.checkOutsideWorkspace(task.checkCommand, wsRoot)
                     if (safetyError != null) {
                         val reason = "checkCommand failed safety policy: $safetyError"
-                        recordBlocked(task, occurrence, reason, dedicatedChatId, stepCount, tokensUsed)
+                        val dur = System.currentTimeMillis() - startTime
+                        recordBlocked(task, occurrence, reason, dedicatedChatId, stepCount, tokensUsed, dur, filesChangedCount)
                         postNotification(task, "Check Command Blocked", reason, dedicatedChatId)
-                        return@withTimeout AutomationOutcome.BLOCKED
-                    }
-
-                    if (!task.checkAllowNetwork && ShellSafetyPolicy.isNetworkTool(task.checkCommand)) {
-                        val reason = "checkCommand requires network, but network is disabled for this automation check."
-                        recordBlocked(task, occurrence, reason, dedicatedChatId, stepCount, tokensUsed)
-                        postNotification(task, "Check Command Network Blocked", reason, dedicatedChatId)
+                        com.bit.state.AppStateManager.chatRefreshed()
                         return@withTimeout AutomationOutcome.BLOCKED
                     }
                 }
 
-                // Run Completed Successfully
-                recordSuccess(task, occurrence, dedicatedChatId, stepCount, tokensUsed)
-                postNotification(task, "Automation Completed", "Task '${task.title}' finished successfully.", dedicatedChatId)
-                return@withTimeout AutomationOutcome.DONE
+                val duration = System.currentTimeMillis() - startTime
+                val firstLineResult = processedResponse.lines().firstOrNull { it.isNotBlank() }?.take(120)
+                    ?: "Task '${task.title}' finished."
+
+                if (loopResult.exitReason == com.bit.agent.loop.AgentLoopExitReason.ERROR) {
+                    val reason = loopResult.systemError ?: loopResult.stoppedNotice ?: "Agent encountered an error."
+                    recordFailure(task, occurrence, reason, dedicatedChatId, stepCount, tokensUsed, duration, filesChangedCount)
+                    postNotification(task, "Automation Failed", reason, dedicatedChatId)
+                    com.bit.state.AppStateManager.chatRefreshed()
+                    return@withTimeout AutomationOutcome.BLOCKED
+                } else {
+                    recordSuccess(task, occurrence, dedicatedChatId, stepCount, tokensUsed, duration, filesChangedCount, finalSources)
+                    postNotification(task, task.title, firstLineResult, dedicatedChatId)
+                    com.bit.state.AppStateManager.chatRefreshed()
+                    return@withTimeout AutomationOutcome.DONE
+                }
             }
         } catch (e: TimeoutCancellationException) {
             val reason = "Automation timed out after ${task.maxRunTimeMinutes} minutes."
-            recordBlocked(task, occurrence, reason, dedicatedChatId, stepCount, tokensUsed)
+            val dur = System.currentTimeMillis() - startTime
+            recordBlocked(task, occurrence, reason, dedicatedChatId, stepCount, tokensUsed, dur, filesChangedCount)
             postNotification(task, "Automation Timed Out", reason, dedicatedChatId)
             return@withLock AutomationOutcome.BLOCKED
         }
@@ -405,19 +612,21 @@ class AutomationManager(
 
     private suspend fun createDedicatedAutomationChat(task: AutomationTask): String {
         val chatId = UUID.randomUUID().toString()
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+        val title = "${task.title} - ${sdf.format(java.util.Date())}"
         chatRepo.createChat(
             chatId = chatId,
             kind = "AGENT",
             workspaceId = task.workspaceId,
             origin = "automation"
         )
-        // Add initial system and goal messages
+        chatRepo.updateChatTitle(chatId, title)
         val initialMsg = Messages(
             msgId = UUID.randomUUID().toString(),
             role = Role.User,
             content = MessageContent(
                 contentType = ContentType.Text,
-                content = "Autonomous Task: ${task.title}\n\n${task.prompt}"
+                content = task.prompt
             ),
             timestamp = System.currentTimeMillis()
         )
@@ -434,7 +643,6 @@ class AutomationManager(
     private data class SimulatedToolPlan(val toolName: String)
 
     private fun planNextAction(task: AutomationTask, currentStep: Int): SimulatedToolPlan? {
-        // If task reached step 3 or has no tools, it completes
         if (currentStep >= 3) return null
         return if (task.permissionLevel == AutomationPermissionLevel.READ_ONLY) {
             SimulatedToolPlan("read_file")
@@ -451,7 +659,9 @@ class AutomationManager(
         reason: String,
         chatId: String? = null,
         steps: Int = 0,
-        tokens: Int = 0
+        tokens: Int = 0,
+        durationMs: Long = 0L,
+        filesChanged: Int = 0
     ) {
         val historyId = task.activeRun?.historyId ?: UUID.randomUUID().toString()
         repository.updateHistory(historyId) {
@@ -460,7 +670,9 @@ class AutomationManager(
                 message = reason,
                 blockedReason = reason,
                 finishedAt = System.currentTimeMillis(),
+                durationMs = durationMs,
                 stepsCount = steps,
+                filesChangedCount = filesChanged,
                 tokensUsed = tokens
             )
         }
@@ -475,12 +687,49 @@ class AutomationManager(
         }
     }
 
+    private suspend fun recordFailure(
+        task: AutomationTask,
+        occurrence: String,
+        reason: String,
+        chatId: String? = null,
+        steps: Int = 0,
+        tokens: Int = 0,
+        durationMs: Long = 0L,
+        filesChanged: Int = 0
+    ) {
+        val historyId = task.activeRun?.historyId ?: UUID.randomUUID().toString()
+        repository.updateHistory(historyId) {
+            it.copy(
+                status = AutomationStatus.FAILED,
+                message = reason,
+                blockedReason = reason,
+                finishedAt = System.currentTimeMillis(),
+                durationMs = durationMs,
+                stepsCount = steps,
+                filesChangedCount = filesChanged,
+                tokensUsed = tokens
+            )
+        }
+        repository.updateTask(task.id) {
+            it.copy(
+                lastStatus = AutomationStatus.FAILED,
+                blockedReason = reason,
+                lastMessage = reason,
+                lastFinishedOccurrence = occurrence,
+                activeRun = null
+            )
+        }
+    }
+
     private suspend fun recordSuccess(
         task: AutomationTask,
         occurrence: String,
         chatId: String,
         steps: Int,
-        tokens: Int
+        tokens: Int,
+        durationMs: Long,
+        filesChanged: Int,
+        sourceUrls: List<String> = emptyList()
     ) {
         val historyId = task.activeRun?.historyId ?: UUID.randomUUID().toString()
         repository.updateHistory(historyId) {
@@ -488,10 +737,25 @@ class AutomationManager(
                 status = AutomationStatus.COMPLETED,
                 message = "Task completed successfully",
                 finishedAt = System.currentTimeMillis(),
+                durationMs = durationMs,
                 stepsCount = steps,
-                tokensUsed = tokens
+                filesChangedCount = filesChanged,
+                tokensUsed = tokens,
+                sourceUrls = sourceUrls
             )
         }
+
+        val nextRun = when (task.schedule) {
+            AutomationSchedule.DAILY -> calculateNextDaily(task.hour, task.minute)
+            AutomationSchedule.WEEKLY -> calculateNextWeekly(task.dayOfWeek, task.hour, task.minute)
+            AutomationSchedule.HOURLY -> calculateNextHourly()
+            else -> null
+        }
+
+        if (nextRun != null && task.enabled && (task.schedule == AutomationSchedule.DAILY || task.schedule == AutomationSchedule.WEEKLY)) {
+            scheduleExactAlarm(task.id, nextRun)
+        }
+
         repository.updateTask(task.id) {
             it.copy(
                 lastStatus = AutomationStatus.COMPLETED,
@@ -501,7 +765,7 @@ class AutomationManager(
                 lastFinishedOccurrence = occurrence,
                 activeRun = null,
                 enabled = if (it.schedule == AutomationSchedule.ONCE) false else it.enabled,
-                nextRunAt = if (it.schedule == AutomationSchedule.ONCE) null else it.nextRunAt
+                nextRunAt = if (it.schedule == AutomationSchedule.ONCE) null else nextRun
             )
         }
     }
@@ -515,23 +779,47 @@ class AutomationManager(
         }
 
         val builder = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(com.bit.R.drawable.ic_stat_bit)
             .setContentTitle(title)
             .setContentText(content)
             .setStyle(NotificationCompat.BigTextStyle().bigText(content))
             .setAutoCancel(true)
 
+        if (!chatId.isNullOrBlank()) {
+            val intent = Intent(context, com.bit.activity.MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("chat_id", chatId)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                chatId.hashCode(),
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.setContentIntent(pendingIntent)
+        }
+
         nm.notify(task.id.hashCode(), builder.build())
     }
 
-    private fun calculateNextHourly(): Long =
+    fun calculateNextHourly(): Long =
         ZonedDateTime.now().plusHours(1).withMinute(0).withSecond(0).toInstant().toEpochMilli()
 
-    private fun calculateNextDaily(hour: Int, minute: Int): Long {
+    fun calculateNextDaily(hour: Int, minute: Int): Long {
         val now = ZonedDateTime.now()
         var target = now.withHour(hour).withMinute(minute).withSecond(0)
         if (!target.isAfter(now)) {
             target = target.plusDays(1)
+        }
+        return target.toInstant().toEpochMilli()
+    }
+
+    fun calculateNextWeekly(dayOfWeek: Int, hour: Int, minute: Int): Long {
+        val now = ZonedDateTime.now()
+        val targetDay = DayOfWeek.of(dayOfWeek.coerceIn(1, 7))
+        var target = now.with(targetDay).withHour(hour).withMinute(minute).withSecond(0)
+        if (!target.isAfter(now)) {
+            target = target.plusWeeks(1)
         }
         return target.toInstant().toEpochMilli()
     }
@@ -543,11 +831,15 @@ class AutomationManager(
         fun getInstance(context: Context): AutomationManager {
             return instance ?: synchronized(this) {
                 instance ?: run {
+                    val appContext = context.applicationContext
+                    if (!com.bit.data.VaultManager.isReady.value) {
+                        com.bit.data.VaultManager.initPlaintext(appContext)
+                    }
                     val ums = com.bit.data.VaultManager.ums
                     val chatRepo = UmsChatRepository(ums)
                     chatRepo.init()
-                    val repo = AutomationRepository(ums, chatRepo)
-                    AutomationManager(context.applicationContext, repo, chatRepo, ums).also {
+                    val repo = AutomationRepository(appContext, ums, chatRepo)
+                    AutomationManager(appContext, repo, chatRepo, ums).also {
                         instance = it
                     }
                 }

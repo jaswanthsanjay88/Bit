@@ -978,7 +978,7 @@ fun BodyContent(
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
                                         text = "Stopped: repeated steps",
@@ -991,10 +991,23 @@ fun BodyContent(
                                         color = MaterialTheme.colorScheme.outline
                                     )
                                     Text(
-                                        text = "Retry",
+                                        text = "Try another model",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.clickable { chatViewModel.resumeTask() }
+                                        modifier = Modifier.clickable { chatViewModel.showDynamicWindow() }
+                                    )
+                                    Text(
+                                        text = "·",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.outline
+                                    )
+                                    Text(
+                                        text = "Continue with guidance",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.clickable {
+                                            chatViewModel.sendChat("Continue with guidance: please try a different approach without repeating previous steps.", isContinuation = true)
+                                        }
                                     )
                                 }
                             }

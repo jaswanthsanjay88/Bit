@@ -23,12 +23,26 @@ import com.bit.models.table_schema.WorkspaceEntity
  */
 @Composable
 fun WorkspaceHostScreen(
+    initialWorkspaceId: String? = null,
+    initialTab: Int = 0,
+    openTerminalDirectly: Boolean = false,
     onBack: () -> Unit
 ) {
-    var detailWorkspaceId by remember { mutableStateOf<String?>(null) }
+    var detailWorkspaceId by remember { mutableStateOf<String?>(initialWorkspaceId) }
     var terminalWorkspace by remember { mutableStateOf<WorkspaceEntity?>(null) }
     var targetTerminalProcessId by remember { mutableStateOf<String?>(null) }
     var isEditingWorkspaceFile by remember { mutableStateOf(false) }
+
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(initialWorkspaceId, openTerminalDirectly) {
+        if (openTerminalDirectly && !initialWorkspaceId.isNullOrBlank()) {
+            val app = context.applicationContext as? com.bit.NVApplication
+            val ws = app?.workspaceRepository?.dao?.getById(initialWorkspaceId)
+            if (ws != null) {
+                terminalWorkspace = ws
+            }
+        }
+    }
 
     val currentSubScreen = when {
         terminalWorkspace != null -> "terminal"
@@ -78,6 +92,7 @@ fun WorkspaceHostScreen(
                 "detail" -> detailWorkspaceId?.let { id ->
                     WorkspaceDetailPage(
                         workspaceId = id,
+                        initialTab = initialTab,
                         onBack = {
                             detailWorkspaceId = null
                             isEditingWorkspaceFile = false

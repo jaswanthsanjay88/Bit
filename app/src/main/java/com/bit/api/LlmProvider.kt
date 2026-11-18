@@ -26,6 +26,7 @@ sealed class StreamEvent {
     data class ToolCallsRequest(val calls: List<ToolCallRequest>) : StreamEvent()
     data class Retrying(val attempt: Int, val maxAttempts: Int) : StreamEvent()
     data class Finish(val finishReason: String?, val httpStatusCode: Int = 200) : StreamEvent()
+    data class MalformedToolCall(val rawSnippet: String, val error: String) : StreamEvent()
 }
 
 data class ProviderConfig(
@@ -41,6 +42,7 @@ data class ProviderConfig(
     val thinkingBudgetTokens: Int = 4096,
     val baseUrl: String? = null,
     val tools: List<ToolDefinition>? = null,
+    val toolChoice: String? = null,
     val userPrepend: String? = null,
     val userPostpend: String? = null,
     val includeImages: Boolean = true,
@@ -93,6 +95,7 @@ data class OpenAiChatRequest(
     val stream: Boolean = true,
     @SerialName("stream_options") val streamOptions: OpenAiStreamOptions? = null,
     val tools: List<ToolDefinition>? = null,
+    @SerialName("tool_choice") val toolChoice: String? = null,
     @SerialName("reasoning_effort") val reasoningEffort: String? = null,
     val reasoning: OpenAiReasoning? = null,
     val plugins: List<OpenAiPlugin>? = null,

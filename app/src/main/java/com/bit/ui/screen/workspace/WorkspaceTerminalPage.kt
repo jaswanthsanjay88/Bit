@@ -104,9 +104,6 @@ fun WorkspaceTerminalPage(
         }
     }
 
-    var ctrlActive by remember { mutableStateOf(false) }
-    var altActive by remember { mutableStateOf(false) }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -522,128 +519,21 @@ fun WorkspaceTerminalPage(
             }
         }
 
-        // ── VIRTUAL KEY BAR ──
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Control Key
-                FilterChip(
-                    selected = ctrlActive,
-                    onClick = {
-                        ctrlActive = !ctrlActive
-                        currentHolder?.viewClient?.controlDown = ctrlActive
-                    },
-                    label = { Text("CTRL", fontFamily = FontFamily.Monospace, fontSize = 11.sp) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        labelColor = MaterialTheme.colorScheme.onSurface,
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                    )
-                )
-
-                // Alt Key
-                FilterChip(
-                    selected = altActive,
-                    onClick = {
-                        altActive = !altActive
-                        currentHolder?.viewClient?.altDown = altActive
-                    },
-                    label = { Text("ALT", fontFamily = FontFamily.Monospace, fontSize = 11.sp) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        labelColor = MaterialTheme.colorScheme.onSurface,
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                    )
-                )
-
-                TerminalKeyButton(label = "TAB") {
-                    sendKey(currentHolder?.session, 9)
-                }
-
-                TerminalKeyButton(label = "ESC") {
-                    sendKey(currentHolder?.session, 27)
-                }
-
-                TerminalKeyButton(label = "▲") {
-                    sendSpecialKey(currentHolder?.session, "\u001b[A")
-                }
-
-                TerminalKeyButton(label = "▼") {
-                    sendSpecialKey(currentHolder?.session, "\u001b[B")
-                }
-
-                TerminalKeyButton(label = "◀") {
-                    sendSpecialKey(currentHolder?.session, "\u001b[D")
-                }
-
-                TerminalKeyButton(label = "▶") {
-                    sendSpecialKey(currentHolder?.session, "\u001b[C")
-                }
-
-                TerminalKeyButton(label = "|") {
-                    currentHolder?.session?.write("|")
-                }
-
-                TerminalKeyButton(label = "/") {
-                    currentHolder?.session?.write("/")
-                }
-
-                TerminalKeyButton(label = "-") {
-                    currentHolder?.session?.write("-")
-                }
-
-                TerminalKeyButton(label = "~") {
-                    currentHolder?.session?.write("~")
-                }
-
-                TerminalKeyButton(label = "PASTE") {
-                    currentHolder?.let { h -> h.sessionClient.onPasteTextFromClipboard(h.session) }
-                }
+        // ── PORTED ANDROID HARNESS WORKSPACE SHELL EXTRA KEYS BAR ──
+        val terminalKeyState = remember { com.bit.ui.screen.workspace.terminal.TerminalKeyState() }
+        com.bit.ui.screen.workspace.terminal.ExtraKeysBar(
+            state = terminalKeyState,
+            onKey = { key ->
+                val bytes = com.bit.ui.screen.workspace.terminal.KeyEncoder.key(key, terminalKeyState.modifiers)
+                currentHolder?.session?.write(bytes, 0, bytes.size)
+                terminalKeyState.consume()
+            },
+            onChar = { charCode ->
+                val bytes = com.bit.ui.screen.workspace.terminal.KeyEncoder.char(charCode, terminalKeyState.modifiers)
+                currentHolder?.session?.write(bytes, 0, bytes.size)
+                terminalKeyState.consume()
             }
-        }
-    }
-}
-
-@Composable
-private fun TerminalKeyButton(
-    label: String,
-    onClick: () -> Unit,
-) {
-    FilledTonalButton(
-        onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-        shape = RoundedCornerShape(8.dp),
-        colors = ButtonDefaults.filledTonalButtonColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        )
-    ) {
-        Text(
-            text = label,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
         )
     }
 }
 
-private fun sendKey(session: TerminalSession?, code: Int) {
-    session?.write(byteArrayOf(code.toByte()), 0, 1)
-}
-
-private fun sendSpecialKey(session: TerminalSession?, sequence: String) {
-    val bytes = sequence.toByteArray()
-    session?.write(bytes, 0, bytes.size)
-}

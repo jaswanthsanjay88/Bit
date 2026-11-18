@@ -57,6 +57,7 @@ import me.rerere.workspace.WorkspaceStorageArea
 @Composable
 fun WorkspaceDetailPage(
     workspaceId: String,
+    initialTab: Int = 0,
     onBack: () -> Unit,
     onOpenTerminal: (WorkspaceEntity, String?) -> Unit,
     onEditingFileChanged: (Boolean) -> Unit = {},
@@ -82,9 +83,12 @@ fun WorkspaceDetailPage(
     val pythonVersion by viewModel.pythonVersion.collectAsStateWithLifecycle()
     val gitVersion by viewModel.gitVersion.collectAsStateWithLifecycle()
     val nodeVersion by viewModel.nodeVersion.collectAsStateWithLifecycle()
+    val npmVersion by viewModel.npmVersion.collectAsStateWithLifecycle()
+    val androidSdkVersion by viewModel.androidSdkVersion.collectAsStateWithLifecycle()
+    val gradleVersion by viewModel.gradleVersion.collectAsStateWithLifecycle()
     val isProvisioningPython by viewModel.isProvisioningPython.collectAsStateWithLifecycle()
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var editingFile by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
 
     LaunchedEffect(editingFile) {
@@ -315,6 +319,9 @@ fun WorkspaceDetailPage(
                         pythonVersion = pythonVersion,
                         gitVersion = gitVersion,
                         nodeVersion = nodeVersion,
+                        npmVersion = npmVersion,
+                        androidSdkVersion = androidSdkVersion,
+                        gradleVersion = gradleVersion,
                         isProvisioningPython = isProvisioningPython,
                         onInstallDistro = { distro ->
                             bitHaptics.pop()
@@ -326,7 +333,11 @@ fun WorkspaceDetailPage(
                         },
                         onInstallPython = {
                             bitHaptics.pop()
-                            viewModel.installPython()
+                            viewModel.installToolchain()
+                        },
+                        onInstallAndroidSdk = {
+                            bitHaptics.pop()
+                            viewModel.installAndroidSdk()
                         },
                         onRefreshPython = {
                             bitHaptics.selection()
@@ -714,9 +725,13 @@ private fun EnvironmentTabContent(
     pythonVersion: String?,
     gitVersion: String? = null,
     nodeVersion: String? = null,
+    npmVersion: String? = null,
+    androidSdkVersion: String? = null,
+    gradleVersion: String? = null,
     isProvisioningPython: Boolean,
     onInstallDistro: (com.bit.repo.LinuxDistro) -> Unit,
     onInstallPython: () -> Unit,
+    onInstallAndroidSdk: () -> Unit,
     onRefreshPython: () -> Unit,
     onCustomUrl: () -> Unit,
     onToolApprovalChange: (String, Boolean) -> Unit,
@@ -848,13 +863,13 @@ private fun EnvironmentTabContent(
                                 } else if (isProvisioningPython) {
                                     "Installing..."
                                 } else {
-                                    "Ready"
+                                    "Not installed"
                                 }
                                 Text(
                                     text = pyText,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = if (pythonVersion != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                                 )
                             }
                         }
@@ -866,22 +881,27 @@ private fun EnvironmentTabContent(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Git / gh CLI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                val gitText = if (gitVersion != null) gitVersion else if (isProvisioningPython) "Installing..." else "Ready"
+                                val gitText = if (gitVersion != null) gitVersion else if (isProvisioningPython) "Installing..." else "Not installed"
                                 Text(
                                     text = gitText,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = if (gitVersion != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Node.js & npm", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                val nodeText = if (nodeVersion != null) nodeVersion else if (isProvisioningPython) "Installing..." else "Ready"
+                                val nodeText = when {
+                                    nodeVersion != null && npmVersion != null -> "$nodeVersion / $npmVersion"
+                                    nodeVersion != null -> nodeVersion
+                                    isProvisioningPython -> "Installing..."
+                                    else -> "Not installed"
+                                }
                                 Text(
                                     text = nodeText,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = if (nodeVersion != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                                 )
                             }
                         }
@@ -892,12 +912,24 @@ private fun EnvironmentTabContent(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Rootfs Disk Usage", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(installedDistro.sizeText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                Text("Android SDK & Gradle", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                val sdkText = when {
+                                    androidSdkVersion != null && gradleVersion != null -> "$androidSdkVersion / Gradle"
+                                    androidSdkVersion != null -> androidSdkVersion
+                                    gradleVersion != null -> gradleVersion
+                                    isProvisioningPython -> "Installing..."
+                                    else -> "Not installed"
+                                }
+                                Text(
+                                    text = sdkText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (androidSdkVersion != null || gradleVersion != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                )
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Architecture", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(installedDistro.arch, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                Text("Rootfs Disk Usage", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(installedDistro.sizeText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                             }
                         }
                     }
@@ -907,10 +939,40 @@ private fun EnvironmentTabContent(
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Configuring developer tools (git, gh, node, npm, python3) in background...",
+                            text = "Configuring developer tools (git, gh, node, npm, python3, android sdk) in background...",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
+                    }
+
+                    // Quick install actions for missing toolchains
+                    val hasDevTools = (pythonVersion != null && nodeVersion != null && gitVersion != null)
+                    val hasAndroidTools = (androidSdkVersion != null && gradleVersion != null)
+
+                    if (!hasDevTools && !isProvisioningPython) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onInstallPython,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(TnIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Install Developer Tools (Node, npm, Python, Git)")
+                        }
+                    }
+
+                    if (!hasAndroidTools && !isProvisioningPython) {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = onInstallAndroidSdk,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(TnIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Install Android SDK & Gradle (API 35)")
+                        }
                     }
 
                     Spacer(Modifier.height(14.dp))

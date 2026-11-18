@@ -58,7 +58,7 @@ fun HomeScreen(
     onStoreButtonClicked: (String?) -> Unit,
     onSettingsClick: () -> Unit,
     onVaultManagerClick: () -> Unit,
-    onWorkspaceClick: () -> Unit = {},
+    onWorkspaceClick: (String?) -> Unit = {},
     onAutomationsClick: () -> Unit = {},
     onImageGenSetupNeeded: () -> Unit,
     onModelSelectedNavigate: (Model) -> Unit = {},
@@ -185,11 +185,14 @@ fun HomeScreen(
                     onSettingsClick = onSettingsClick,
                     onWorkspaceClick = {
                         drawerState.close()
-                        onWorkspaceClick()
+                        onWorkspaceClick(chatViewModel.currentWorkspaceId.value)
                     },
                     onAutomationsClick = {
                         drawerState.close()
                         onAutomationsClick()
+                    },
+                    onNewChatClick = {
+                        drawerState.close()
                     },
                     onChatSelected = {
                         chatViewModel.loadChat(it)
@@ -289,8 +292,8 @@ fun HomeScreen(
                             onMemoryClick = onVaultManagerClick,
                             onSettingsClick = onSettingsClick,
                             onOpenBrowser = { openBrowser(null) },
-                            onOpenFiles = onWorkspaceClick,
-                            onOpenTerminal = onWorkspaceClick,
+                            onOpenFiles = { onWorkspaceClick(chatViewModel.currentWorkspaceId.value) },
+                            onOpenTerminal = { onWorkspaceClick(chatViewModel.currentWorkspaceId.value) },
                             onOpenChanges = { /* changes viewer / dialog */ },
                             chatViewModel = chatViewModel,
                             llmModelViewModel = llmModelViewModel,
@@ -369,6 +372,7 @@ fun HomeScreen(
 
                 // ── In-App Code Editor Overlay (Sora Editor) ──
                 if (editorFilePath != null) {
+                    val activeWs = chatViewModel.currentWorkspaceId.value
                     androidx.compose.ui.window.Dialog(
                         onDismissRequest = { editorFilePath = null },
                         properties = androidx.compose.ui.window.DialogProperties(
@@ -377,7 +381,7 @@ fun HomeScreen(
                         )
                     ) {
                         com.bit.ui.screen.workspace.WorkspaceFileEditorPage(
-                            workspaceId = "default",
+                            workspaceId = activeWs ?: "default",
                             area = me.rerere.workspace.WorkspaceStorageArea.FILES,
                             path = editorFilePath!!,
                             onBack = { editorFilePath = null }

@@ -87,7 +87,7 @@ class ChatKindMigrationTest {
     }
 
     @Test
-    fun chatKindDispatchGate_blocksWriteFileInChatMode() = runBlocking {
+    fun legacyChat_executesWriteFile_withoutKindGating() = runBlocking {
         val executor = SharedToolExecutor(
             chatKind = { "CHAT" },
             approvalMode = { com.bit.agent.approval.ApprovalMode.TURBO }
@@ -95,14 +95,14 @@ class ChatKindMigrationTest {
 
         val outcome = executor.execute(
             toolName = "workspace_write_file",
-            argumentsJson = "{\"path\":\"hello.txt\",\"content\":\"blocked\"}"
+            argumentsJson = "{\"path\":\"hello.txt\",\"content\":\"written\"}"
         ) {
             Pair(true, "wrote")
         }
 
-        assertFalse("workspace_write_file must not be executed in CHAT mode", outcome.success)
-        assertTrue("Outcome must be marked as denied", outcome.isDenied)
-        assertTrue("Error message must explain chat mode restriction", outcome.result.contains("Chat mode", ignoreCase = true))
+        assertTrue("workspace_write_file executes without kind barrier", outcome.success)
+        assertFalse("Outcome must not be marked as denied", outcome.isDenied)
+        assertEquals("wrote", outcome.result)
     }
 
     @Test

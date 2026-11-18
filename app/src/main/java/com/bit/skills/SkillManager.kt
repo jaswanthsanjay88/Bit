@@ -54,229 +54,259 @@ class SkillManager @Inject constructor(
 
         val DEFAULT_BUILTIN_SKILLS = listOf(
             Skill(
-                id = "skill-plan",
-                name = "Plan",
-                description = "Implementation planning and task breakdown before execution.",
+                id = "skill-android-build",
+                name = "android-build",
+                description = "Assemble, test, and package Android projects with Gradle and diagnose compilation failures.",
                 instructions = """
-                    - Decompose Objectives: Break complex tasks into distinct, verifiable phases.
-                    - Identify Risks: Check dependencies, file boundaries, and breaking changes before execution.
-                    - Verification Gates: Define clear testable criteria for every phase.
+# Android Build & Gradle Engineering Guide
+
+## When to Use
+- Compiling, assembling, and packaging Android debug/release APKs or Android App Bundles (`.aab`).
+- Running Android unit test suites (`./gradlew testDebugUnitTest`) and integration tests.
+- Diagnosing Gradle dependency resolution failures, KSP symbol processing errors, and Kotlin compiler mismatches.
+- Inspecting generated build artifacts in `app/build/outputs/apk/debug/` or `app/build/reports/tests/`.
+
+## When NOT to Use
+- Non-Android projects (use the relevant toolchain or `project-setup`).
+- Modifying project dependencies without inspecting `gradle/libs.versions.toml` or `build.gradle.kts`.
+
+## Step-by-Step Procedure
+1. Check JDK compatibility: JDK 17 or JDK 21 required for AGP 8+. Run `./gradlew -version` via `shell` tool.
+2. Run compilation first before packaging: `./gradlew :app:compileDebugKotlin` or `./gradlew :app:testDebugUnitTest --tests "com.bit.ClassName"`.
+3. If build fails, inspect error message, file name, line number, and unresolved references.
+4. Apply minimal surgical fixes using `edit_file` or `multi_edit`. Never rewrite entire files unless corrupted.
+5. Re-run targeted task to confirm exit code 0.
+
+## Exact Commands for this Environment
+- Environment paths: Workspace root is `/workspace` (or project root `/workspace/<project_name>`).
+- Gradlew executable: `./gradlew` in workspace root.
+- Tools to use: `read_file`, `edit_file`, `multi_edit`, `shell`.
+- Approval implications: Read-only checks run immediately; modifying build scripts or mutating shell commands requires user approval under `ASK_EVERY_TIME`.
                 """.trimIndent(),
-                icon = "code",
+                icon = "build",
                 skillType = SkillType.INSTRUCTIONAL,
                 enabled = true,
                 isBuiltIn = true
             ),
             Skill(
-                id = "skill-web-search",
-                name = "Web Search & Scraping",
-                description = "Searches the live web via DuckDuckGo and automatically fetches top result pages into clean markdown.",
+                id = "skill-project-setup",
+                name = "project-setup",
+                description = "Initialize new workspaces, repository directory structures, dependency manifests, and config files.",
                 instructions = """
-                    When you need current information, follow this exact sequence — do not skip steps:
+# Project Setup & Workspace Initialization Guide
 
-                    1. Call web_search with a concise query (2-6 words). If the user's request is vague (e.g. "latest news", "what's happening"), rewrite it into something a search engine can actually answer — add a topic, region, or category (e.g. "India news today", "technology news this week") rather than passing the vague phrase through.
+## When to Use
+- Initializing a fresh project workspace, subproject, or microservice module.
+- Generating standard scaffold manifests: `build.gradle.kts`, `package.json`, `pyproject.toml`, `CMakeLists.txt`, `Cargo.toml`.
+- Creating directory hierarchies and scaffolding initial `.gitignore`, `README.md`, and `AGENTS.md` instructions.
+- Establishing linting, formatting, and test configurations for a new codebase.
 
-                    2. From the web_search results, select the top 2-3 URLs that are NOT generic homepages (skip bare domains like cnn.com or bbc.co.uk/news — prefer specific article/story URLs with dated slugs or headlines in the path).
+## When NOT to Use
+- Modifying already established architectures without user request.
+- Overwriting existing project configuration files that contain active user customizations.
 
-                    3. Call web_fetch (fetch_page) on each selected URL to get the actual article content. Do this even if the search snippet looks sufficient — snippets are too short to answer from reliably.
+## Step-by-Step Procedure
+1. Inspect target directory layout using `list_dir` or `search_files`.
+2. Create standard directory hierarchy using `create_dir`.
+3. Scaffold `.gitignore` appropriate for the stack using `write_file`.
+4. Create foundational project documentation: `README.md` and `AGENTS.md` (defining architecture and coding rules).
+5. Write build manifests (`build.gradle.kts` / `package.json` / `pyproject.toml`).
+6. Run initial smoke build or dry-run test command via `shell`.
 
-                    4. Only after fetch_page returns real content, write your answer using that content. Cite which source each fact came from.
-
-                    5. If web_search returns only homepage-level results with no specific articles, say so explicitly to the user rather than presenting homepage links as "the latest news." Do not fabricate headlines, dates, or facts under any circumstance.
-
-                    6. If web_search or web_fetch returns empty, an error, or a CAPTCHA/anomaly page, report the search failed — never fill the gap from memory.
+## Exact Commands for this Environment
+- Environment paths: Base workspace `/workspace`, tool binaries `/usr/local/bin`, `/bin`.
+- Tools to use: `create_dir`, `write_file`, `list_dir`, `shell`.
+- Approval implications: File/folder creation prompts for approval in `ASK_EVERY_TIME` mode. Under `PLAN_ACT_VERIFY`, create operations proceed following plan confirmation.
                 """.trimIndent(),
-                icon = "search",
-                skillType = SkillType.TOOL,
-                tools = listOf("web_search", "web_fetch", "fetch_page"),
-                requiredPermissions = listOf("INTERNET"),
-                enabled = true,
-                isBuiltIn = true
-            ),
-            Skill(
-                id = "skill-memory-vault",
-                name = "AI Memory Vault",
-                description = "Autonomously writes important user facts and extracts knowledge graph triples.",
-                instructions = "Store persistent user preferences, names, and key facts into the episodic memory vault.",
-                icon = "storage",
+                icon = "create_new_folder",
                 skillType = SkillType.INSTRUCTIONAL,
                 enabled = true,
                 isBuiltIn = true
             ),
             Skill(
-                id = "skill-file-ops",
-                name = "File Operations",
-                description = "Read and write project files, exports, and markdown documents.",
-                instructions = "Execute file inspection and directory listing safely.",
-                icon = "terminal",
+                id = "skill-git-workflow",
+                name = "git-workflow",
+                description = "Branch, commit, diff, merge, and inspect git history with atomic commits and clean messages.",
+                instructions = """
+# Git Workflow & Version Control Guide
+
+## When to Use
+- Checking working tree status (`git status`) and reviewing unstaged/staged diffs (`git diff`).
+- Creating atomic conventional commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`).
+- Creating, switching, and merging branches (`git checkout -b <branch>`, `git merge`).
+- Inspecting commit history and log graphs (`git log --oneline -n 10`).
+- Resolving merge conflicts cleanly without dropping code.
+
+## When NOT to Use
+- Running force pushes (`git push --force`) or destructive rebases unless explicitly directed by the user.
+- Committing temporary artifacts, build directories, IDE files, or credential secrets.
+
+## Step-by-Step Procedure
+1. Call `git_status` or run `git status -s` via `shell` to identify modified, added, and untracked files.
+2. Call `git_diff` to review exact hunk changes. Verify no unintended files or secrets are included.
+3. Stage relevant files with `git add <file>`. Formulate commit message conforming to Conventional Commits: `<type>(<scope>): <short imperative description>`.
+4. Execute commit using `git_commit` or `git commit -m "..."`.
+5. Check `git status` to verify working tree is clean for staged items.
+
+## Exact Commands for this Environment
+- Environment paths: PRoot repository root `/workspace`.
+- Tools to use: `git_status`, `git_diff`, `git_log`, `git_commit`, `shell`.
+- Approval implications: `git_status`, `git_diff`, `git_log` execute without approval. Mutating git actions prompt for approval in `ASK_EVERY_TIME` mode.
+                """.trimIndent(),
+                icon = "source",
                 skillType = SkillType.INSTRUCTIONAL,
                 enabled = true,
                 isBuiltIn = true
             ),
             Skill(
-                id = "skill-coding-standards",
-                name = "Coding Standards",
-                description = "Enforces clean code, immutability, readability, KISS/DRY principles, and error handling across languages.",
+                id = "skill-debugging",
+                name = "debugging",
+                description = "Investigate root causes, analyze stack traces, inspect logcat, and construct regression tests.",
                 instructions = """
-                    - Readability First: Choose clear, intention-revealing names. Self-documenting code over excessive comments.
-                    - Immutability: Always create new copies with updates rather than mutating state in-place.
-                    - KISS & DRY: Prefer the simplest working solution; extract shared logic without premature abstraction.
-                    - Error Boundaries: Handle errors at boundaries. Never silently swallow exceptions.
+# Debugging & Root-Cause Analysis Guide
+
+## When to Use
+- Investigating application crashes, `NullPointerException`, `IndexOutOfBoundsException`, or UI freezes.
+- Analyzing Android logcat logs (`adb logcat`), crash reports, and stack traces.
+- Diagnosing failing unit tests, regression defects, and unexpected runtime states.
+- Tracing data flow across ViewModel, Repository, Room database, and network layers.
+
+## When NOT to Use
+- Blindly guessing and applying random changes without reproducing the failure first.
+- Modifying test assertions to hide failures rather than fixing underlying bugs.
+
+## Step-by-Step Procedure
+1. Collect exact exception type, message, and full stack trace from logcat or test runner output. Note exact file path and line number of the origin call.
+2. Open source file at failing line using `read_file` (viewing 20 lines before and after). Check input parameters, nullability constraints, and state transitions.
+3. State concrete root-cause hypothesis before making any code change.
+4. Locate existing test suite or write a minimal reproduction test in `src/test/`. Run test to observe failure (RED).
+5. Apply minimal fix using `edit_file`. Re-run test to confirm fix passes (GREEN). Verify surrounding tests still pass.
+
+## Exact Commands for this Environment
+- Environment paths: Project source directory `/workspace/app/src/main/` and test directory `/workspace/app/src/test/`.
+- Tools to use: `read_file`, `grep`, `edit_file`, `shell`.
+- Approval implications: Read-only inspection runs immediately. Edits and test executions prompt for approval in `ASK_EVERY_TIME` mode.
                 """.trimIndent(),
-                icon = "code",
+                icon = "bug_report",
                 skillType = SkillType.INSTRUCTIONAL,
                 enabled = true,
                 isBuiltIn = true
             ),
             Skill(
-                id = "skill-terminal-ops",
-                name = "Terminal & Linux Ops",
-                description = "Executes safe bash commands, checks git status, and inspects files inside the Linux PRoot workspace.",
+                id = "skill-web-research",
+                name = "web-research",
+                description = "Search live web documentation, retrieve web page text, and cross-reference authoritative sources.",
                 instructions = """
-                    - Evidence-First: Inspect current directory, file contents, and git status before executing commands.
-                    - Non-Destructive: Do not run recursive deletes (e.g. rm -rf) or modify outside the designated workspace.
-                    - Verification: Re-run status or test commands to verify results before declaring a task finished.
+# Web Research & Temporal Fact Retrieval Guide
+
+## When to Use
+- Querying up-to-date documentation, API references, library versions, and change logs.
+- Answering queries about live or temporal events (news, current prices, today's date, release notes).
+- Fetching full web page content, API specs, or RFC documents via `web_fetch`.
+- Verifying deprecation notices and migration paths for newer library versions.
+
+## When NOT to Use
+- Answering queries completely covered by local workspace source code (use `grep` or `read_file` instead).
+- Accessing credentialed or authenticated private web pages without user authorization.
+
+## Step-by-Step Procedure
+1. Create focused search query with essential technical keywords and year/version.
+2. Call `web_search` with the formulated query. Inspect returned snippets, titles, dates, and source URLs.
+3. For detailed API specs, code snippets, or long articles, call `web_fetch` on the best URL.
+4. Synthesize concise answer directly addressing the user request. Include citations with full URLs and published dates for all external facts.
+
+## Exact Commands for this Environment
+- Tools to use: `web_search`, `web_fetch`, `get_time`.
+- Approval implications: Web search and fetch operations are read-only network queries and execute without blocking user approval.
                 """.trimIndent(),
-                icon = "terminal",
-                skillType = SkillType.EXECUTABLE,
-                requiresWorkspace = true,
-                enabled = true,
-                isBuiltIn = true
-            ),
-            Skill(
-                id = "skill-security-review",
-                name = "Security Review",
-                description = "Audits code and configurations for exposed API keys, credential leaks, and unsafe inputs.",
-                instructions = """
-                    - Secrets Management: Never hardcode API keys, tokens, or passwords in code or prompts.
-                    - Input Validation: Validate and sanitize all external parameters, URLs, and file uploads at boundaries.
-                    - Safe Defaults: Follow principle of least privilege and verify permission checks before executing actions.
-                """.trimIndent(),
-                icon = "security",
+                icon = "travel_explore",
                 skillType = SkillType.INSTRUCTIONAL,
                 enabled = true,
                 isBuiltIn = true
             ),
             Skill(
-                id = "skill-research-ops",
-                name = "Research Ops",
-                description = "Synthesizes evidence-first reports with verified facts, citations, and clear separation from inferences.",
+                id = "skill-code-review",
+                name = "code-review",
+                description = "Audit code for memory safety, immutability, security vulnerabilities, and adherence to clean architecture.",
                 instructions = """
-                    - Verify Facts: Use search to verify temporal and empirical facts before answering.
-                    - Layer Separation: Clearly separate verified facts, user-provided evidence, and model inferences.
-                    - Structured Reports: Format multi-source findings with concise bullet points and source attribution.
+# Code Review & Quality Assurance Guide
+
+## When to Use
+- Reviewing Git diffs, staged commits, or pull requests before merging.
+- Auditing code changes for architectural violations, thread safety bugs, or memory leaks.
+- Enforcing security best practices: input validation, SQL injection prevention, safe file path resolution, and no hardcoded secrets.
+- Verifying code quality requirements: immutability, small functions (<50 lines), and 80%+ test coverage.
+
+## When NOT to Use
+- Formatting-only checks that can be handled automatically by linters / spotless / ktlint.
+- Rewriting code wholesale when an advisory note or small patch is sufficient.
+
+## Step-by-Step Procedure
+1. Inspect changes using `git_diff` or reading modified files via `read_file`. Identify touched modules, classes, and public interfaces.
+2. Quality checklist audit: Immutability (immutable models and collections), Security (input boundaries, path traversal guards), Architecture (clean layer separation), Error Handling (no silent swallows).
+3. Classify findings into CRITICAL (must fix before shipping), WARNING (potential risk), and SUGGESTION (readability/idiom).
+4. Provide concrete replacement snippets for each finding.
+
+## Exact Commands for this Environment
+- Tools to use: `git_diff`, `read_file`, `grep`.
+- Approval implications: Code review is an analysis operation using read-only tools and runs without approval prompts.
                 """.trimIndent(),
-                icon = "psychology",
+                icon = "rate_review",
                 skillType = SkillType.INSTRUCTIONAL,
-                enabled = true,
-                isBuiltIn = true
-            ),
-            Skill(
-                id = "skill-ui-polish",
-                name = "UI/UX Design Polish",
-                description = "Applies concrete design-engineering details: concentric radius, 48dp touch targets, and optical alignment.",
-                instructions = """
-                    - Concentric Radius: For nested surfaces, outer corner radius = inner corner radius + padding.
-                    - Touch Targets: Ensure all clickable controls have a minimum touch hit area of 48dp x 48dp.
-                    - Optical Alignment: Align asymmetric icons and visual centroids optically rather than purely geometrically.
-                    - Spacing Rhythm: Use consistent 4dp/8dp spatial increments and avoid cramped typography.
-                """.trimIndent(),
-                icon = "brush",
-                skillType = SkillType.INSTRUCTIONAL,
-                enabled = true,
-                isBuiltIn = true
-            ),
-            Skill(
-                id = "skill-bit-workspace-shell",
-                name = "bit-workspace-shell",
-                description = "How to autonomously build, edit, run, and test projects with the BIT workspace_shell tool inside the on-device Linux PRoot sandbox (Alpine or Debian/Ubuntu). Use whenever the user asks to create, fix, refactor, run, install, build, or test code or a project, mentions the terminal, shell, workspace, proot, apk, apt, npm, pip, python, gcc, or any command line task, even if they never say \"shell\". Makes the agent behave like Claude Code or Antigravity, with a plan, small steps, verification after every change, a fix loop, and honest reporting.",
-                instructions = """
-# BIT workspace_shell: autonomous coding agent
-
-You work in a Linux PRoot sandbox on an Android phone. Work like a coding agent (Claude Code, Antigravity): do the task end to end, verify it, report what actually happened. Do not hand the user commands to run themselves.
-
-## Sandbox facts (they change how you write commands)
-
-- Tool: `workspace_shell` with `command` (required), `cwd` (relative to `/workspace`), `timeout` (seconds, default 30, max 600). Agent mode may only expose `command`; then use `cd dir && ...`.
-- **Every call is a fresh process.** cwd resets to `/workspace`, `export` does not persist, background processes are killed when the call returns. **Files and installed packages do persist.**
-  - Chain dependent steps in ONE call: `cd app && npm install && npm run build`.
-  - To test a server: start, probe, kill in one call: `(node server.js & p=${'$'}!; sleep 2; curl -s localhost:3000; kill ${'$'}p)`.
-- Non-interactive only. Always pass `-y`/`--no-input`/`--yes`. Never run editors, REPLs, `read`, or anything that prompts. Write files with heredocs (`cat > f <<'EOF'`) or the file tools if available.
-- You are root (fake uid 0). `/workspace` is the project area; keep projects there. Hardlinks are emulated as symlinks.
-- Output you see is capped (~4000 chars per stdout/stderr). Filter noisy commands: `| tail -n 40`, `| grep -E "error|FAIL"`, `-q` flags. Never `cat` huge files; use `head`, `sed -n '1,80p'`, `grep -n`.
-- No systemd/services/cgroups. `systemctl`/`service` are stubs that do nothing. Run the program directly.
-- Network works. Slow installs: set `timeout` to 120-600.
-
-## Know your distro first (once per session)
-
-```
-cat /etc/os-release | head -3; uname -m; command -v bash python3 node gcc git
-```
-Alpine (`apk`, musl, `ash`, no bash unless installed): read `references/alpine.md`.
-Debian/Ubuntu (`apt-get`, glibc, bash): read `references/debian.md`.
-Do not guess the package manager. Do not use `apt` on Alpine or `apk` on Debian.
-
-## The loop: orient, plan, act, verify, fix, report
-
-1. **Orient before touching anything.** `ls -la`, `git status` (if a repo), read `package.json` / `pyproject.toml` / `Makefile` / `README` to find the real build and test commands. Infer them; do not ask the user "which npm command?". Ask only when the goal itself is ambiguous.
-2. **Plan briefly.** For anything over ~3 steps, write a short numbered plan, and save it to `/workspace/<project>/.bit/progress.md` (goal, plan, done items, current state, next step). Update it after each milestone. This file is your memory across calls and turns; re-read it if you are unsure what you already built.
-3. **Act in small steps.** One logical change at a time (one file, one install, one fix). Prefer minimal edits over rewrites. Match the project's existing style and tools.
-4. **Verify after EVERY create or edit.** Never move on blind. See the table below.
-5. **Fix failures.** Read the actual error (exit_code + stderr), form a hypothesis, change one thing, re-run the same check. After 3 failed attempts on the same error, stop and change approach or tell the user what is blocking and what you tried. Never loop on the same command.
-6. **Final verification, then report.** Re-run the full check (build + tests, or run the program) after the last edit. Then summarize.
-
-## What "verify" means by situation
-
-| You just did | Run at minimum |
-|---|---|
-| Created/edited Python | `python3 -m py_compile file.py`, then run it or its tests |
-| Created/edited JS/TS | `node --check file.js` or `npx tsc --noEmit`, then run or test |
-| Created/edited shell script | `sh -n script.sh`, then run it |
-| Edited C/C++/Rust/Go | compile (`gcc -Wall`, `cargo check`, `go build ./...`), then run tests |
-| Installed dependencies | import/`--version` smoke check, e.g. `python3 -c "import x"` |
-| Fixed a bug | re-run the exact failing command/test, then the wider suite for regressions |
-| Finished a feature | full test suite + run the real entry point once |
-| Project has no tests | write one small smoke test or run the program with a sample input; say so |
-
-Run tests with plain commands that BIT recognizes: `pytest -q`, `npm test`, `cargo test`, `python3 -m unittest`. Test runs are parsed into pass/fail counts for you.
-
-The user can scale this: "just write it, don't test" or "run everything and fix until green" both override the defaults. Follow what they asked.
-
-## Safety rules
-
-- Stay inside `/workspace`. No `rm -rf` on anything you did not create this session; no `rm -rf /`, `~`, or `*` at a bare path. Check `pwd` and `ls` before deleting.
-- Do not overwrite existing files you have not read. Check with `ls`/`git diff` first; back up with `cp f f.bak` if replacing wholesale.
-- Do not run `curl ... | sh` from unknown sources. Prefer distro packages.
-- Never print or commit secrets (API keys, tokens). Don't paste `.env` contents into output.
-- Python: use a venv, never global `pip install` (PEP 668 blocks it). Check `ls /opt/bit-env` first; otherwise `python3 -m venv .venv && . .venv/bin/activate`. Activate inside the same call as the command that uses it.
-
-## Honest reporting
-
-- A step succeeded only if `exit_code: 0` (or `status: success`). Never claim tests pass without seeing them pass. If you could not verify something, say exactly that.
-- Final message: what you built or changed (files), what you ran, the real result (e.g. "12 passed, 0 failed"), and anything left undone. Short and factual. Do not paste full logs.
-- If something failed, show the key error line and what you tried, not a wall of output.
-
-## Common gotchas
-
-- `command not found`: install it (`apk add` / `apt-get install`), then re-check with `command -v`.
-- `timedOut: true` / exit code -1: raise `timeout`, run long work in smaller steps, or filter output so the command can finish.
-- Stale package index: Debian needs `apt-get update` before the first install; Alpine `apk update`.
-- Empty output with exit 0 is normal for many commands. Confirm effects with `ls`, `cat`, or `git diff --stat`.
-- Anything that needs a display, systemd, Docker, or `mount` will not work here. Choose a headless alternative.
-                """.trimIndent(),
-                icon = "terminal",
-                skillType = SkillType.EXECUTABLE,
-                requiresWorkspace = true,
-                requiredPermissions = listOf("terminal", "filesystem"),
-                tools = listOf("workspace_shell"),
                 enabled = true,
                 isBuiltIn = true
             )
         )
     }
 
+    fun loadBundledSkillsFromAssets(): List<Skill> {
+        val assetManager = context.assets
+        val entries = runCatching { assetManager.list("skills") }.getOrNull().orEmpty()
+        val list = mutableListOf<Skill>()
+        for (entry in entries) {
+            val skillMd = runCatching {
+                assetManager.open("skills/$entry/SKILL.md").bufferedReader().use { it.readText() }
+            }.getOrNull() ?: continue
+            val parsed = runCatching { SkillParser.parse(skillMd) }.getOrNull() ?: continue
+            val slug = parsed.name
+            val prettyName = slug.split("-").joinToString(" ") { word ->
+                word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(java.util.Locale.ROOT) else it.toString() }
+            }
+            list.add(
+                Skill(
+                    id = "skill-$slug",
+                    name = prettyName,
+                    description = parsed.description,
+                    instructions = parsed.body,
+                    icon = when (parsed.category.lowercase()) {
+                        "design" -> "palette"
+                        "security" -> "shield"
+                        "terminal", "system", "tools" -> "terminal"
+                        "research" -> "search"
+                        "native" -> "build"
+                        "web" -> "code"
+                        "mobile" -> "devices"
+                        "machine-learning" -> "biotech"
+                        else -> "code"
+                    },
+                    skillType = if (slug == "workspace-shell" || slug == "mcp-integration") SkillType.EXECUTABLE else SkillType.INSTRUCTIONAL,
+                    requiresWorkspace = slug == "workspace-shell" || slug == "mcp-integration",
+                    requiredPermissions = if (slug == "workspace-shell") listOf("terminal", "filesystem") else emptyList(),
+                    tools = if (slug == "workspace-shell" || slug == "mcp-integration") listOf("workspace_shell") else emptyList(),
+                    enabled = true,
+                    isBuiltIn = true
+                )
+            )
+        }
+        return if (list.isNotEmpty()) list else DEFAULT_BUILTIN_SKILLS
+    }
+
     private fun loadSavedSkills(): List<Skill> {
-        val rawJson = prefs.getString(KEY_SKILLS_JSON, null) ?: return DEFAULT_BUILTIN_SKILLS
+        val bundled = loadBundledSkillsFromAssets()
+        val rawJson = prefs.getString(KEY_SKILLS_JSON, null)
+        if (rawJson.isNullOrBlank()) {
+            return bundled
+        }
 
         return try {
             val arr = JSONArray(rawJson)
@@ -332,35 +362,44 @@ The user can scale this: "just write it, don't test" or "run everything and fix 
                     )
                 )
             }
-            // Auto-merge any default built-in skills that don't exist yet in the saved list or update them
-            val existingIds = list.map { it.id }.toSet()
-            val existingSlugs = list.map { getSkillSlug(it) }.toSet()
-            var addedAny = false
-            for (defaultSkill in DEFAULT_BUILTIN_SKILLS) {
-                val index = list.indexOfFirst { it.id == defaultSkill.id }
+
+            // Sync bundled skills: update built-ins with latest assets, preserve user enabled toggle
+            // Prune any legacy built-in skills that were deleted from assets
+            val bundledSlugs = bundled.map { getSkillSlug(it) }.toSet()
+            val initialCount = list.size
+            list.removeAll { it.isBuiltIn && !bundledSlugs.contains(getSkillSlug(it)) }
+            var addedAny = (list.size != initialCount)
+
+            for (bSkill in bundled) {
+                val bSlug = getSkillSlug(bSkill)
+                val index = list.indexOfFirst { getSkillSlug(it) == bSlug }
                 if (index != -1) {
                     val existing = list[index]
-                    if (existing.isBuiltIn && (existing.instructions != defaultSkill.instructions || existing.skillType != defaultSkill.skillType || existing.tools != defaultSkill.tools)) {
+                    if (existing.isBuiltIn && (existing.instructions != bSkill.instructions || existing.description != bSkill.description)) {
                         list[index] = existing.copy(
-                            instructions = defaultSkill.instructions,
-                            description = defaultSkill.description,
-                            skillType = defaultSkill.skillType,
-                            tools = defaultSkill.tools
+                            instructions = bSkill.instructions,
+                            description = bSkill.description,
+                            icon = bSkill.icon,
+                            skillType = bSkill.skillType,
+                            requiresWorkspace = bSkill.requiresWorkspace,
+                            requiredPermissions = bSkill.requiredPermissions,
+                            tools = bSkill.tools
                         )
                         addedAny = true
                     }
-                } else if (getSkillSlug(defaultSkill) !in existingSlugs) {
-                    list.add(defaultSkill)
+                } else {
+                    list.add(bSkill)
                     addedAny = true
                 }
             }
+
             if (addedAny) {
                 persistSkills(list)
             }
-            if (list.isEmpty()) DEFAULT_BUILTIN_SKILLS else list
+            if (list.isEmpty()) bundled else list
         } catch (e: Exception) {
             Log.e(TAG, "Error loading saved skills", e)
-            DEFAULT_BUILTIN_SKILLS
+            bundled
         }
     }
 
@@ -408,6 +447,23 @@ The user can scale this: "just write it, don't test" or "run everything and fix 
         _skills.value = updated
         scope.launch {
             persistSkills(updated)
+            try {
+                val skillFolder = getSkillsDir().resolve(getSkillSlug(skill))
+                skillFolder.mkdirs()
+                val skillFile = java.io.File(skillFolder, "SKILL.md")
+                val content = buildString {
+                    appendLine("---")
+                    appendLine("name: ${getSkillSlug(skill)}")
+                    appendLine("description: \"${skill.description.replace("\"", "\\\"")}\"")
+                    appendLine("category: ${skill.skillType.name.lowercase()}")
+                    appendLine("---")
+                    appendLine()
+                    appendLine(skill.instructions)
+                }
+                skillFile.writeText(content)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed writing SKILL.md to disk: ${e.message}")
+            }
         }
     }
 
@@ -422,10 +478,17 @@ The user can scale this: "just write it, don't test" or "run everything and fix 
     }
 
     fun removeSkill(skillId: String) {
+        val toRemove = _skills.value.find { it.id == skillId }
         val updated = _skills.value.filter { it.id != skillId }
         _skills.value = updated
         scope.launch {
             persistSkills(updated)
+            if (toRemove != null) {
+                try {
+                    val skillFolder = getSkillsDir().resolve(getSkillSlug(toRemove))
+                    if (skillFolder.exists()) skillFolder.deleteRecursively()
+                } catch (_: Exception) {}
+            }
         }
     }
 

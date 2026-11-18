@@ -13,7 +13,10 @@ import javax.inject.Singleton
 class SystemPromptAssembler @Inject constructor(
     private val toolRegistry: AgentToolRegistry
 ) {
-    fun assemblePrompt(baseRolePrompt: String = ""): String {
+    fun assemblePrompt(baseRolePrompt: String = "", includeTools: Boolean = true): String {
+        if (!includeTools) {
+            return baseRolePrompt.trim()
+        }
         val toolSections = toolRegistry.tools()
             .mapNotNull { tool ->
                 val prompt = tool.systemPromptContribution ?: tool.getSystemPrompt().takeIf { it.isNotBlank() }
@@ -33,8 +36,15 @@ class SystemPromptAssembler @Inject constructor(
                 appendLine(mcpPrompt)
                 appendLine()
             }
+            val skillsPrompt = toolRegistry.skillManager?.getSkillCatalogPrompt().orEmpty()
+            if (skillsPrompt.isNotBlank()) {
+                appendLine("## Installed Skills")
+                appendLine(skillsPrompt)
+                appendLine()
+            }
             if (toolSections.isNotEmpty()) {
                 appendLine("## Tool Guidelines")
+                appendLine("If a tool fails, read the error, correct the arguments and retry before concluding something does not exist. Inspect the workspace with list_dir '.' before saying it is empty.")
                 toolSections.forEach { section ->
                     appendLine(section.trim())
                     appendLine()

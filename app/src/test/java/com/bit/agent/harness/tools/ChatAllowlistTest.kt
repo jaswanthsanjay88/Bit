@@ -46,7 +46,28 @@ class ChatAllowlistTest {
         "list_memory_files",
         "read_memory_file",
         "invoke_subagent",
-        "ralph"
+        "ralph",
+        // Stage 2 core tools
+        "read_file",
+        "write_file",
+        "edit_file",
+        "multi_edit",
+        "apply_patch",
+        "create_dir",
+        "move_file",
+        "delete_file",
+        "list_dir",
+        "search_files",
+        "file_info",
+        "file_history",
+        "file_restore",
+        "shell",
+        "env_status",
+        "git_status",
+        "git_log",
+        "git_show",
+        "git_branch",
+        "git_commit"
     )
 
     private val pluginToolNames = setOf(
@@ -84,7 +105,13 @@ class ChatAllowlistTest {
             "browser_navigate",
             "browser_click",
             "browser_eval",
-            "invoke_subagent"
+            "invoke_subagent",
+            "shell",
+            "write_file",
+            "edit_file",
+            "multi_edit",
+            "apply_patch",
+            "delete_file"
         )
         for (tool in dangerousOrWriteTools) {
             assertFalse(
@@ -95,21 +122,19 @@ class ChatAllowlistTest {
     }
 
     @Test
-    fun chatKindDispatchGate_blocksUnauthorizedTools() {
+    fun sharedToolExecutor_treatsEveryChatAsAgent_noKindGate() = kotlinx.coroutines.runBlocking {
         val executor = com.bit.agent.loop.SharedToolExecutor(
             chatKind = { "CHAT" },
-            approvalMode = { com.bit.agent.approval.ApprovalMode.TURBO } // even in TURBO, CHAT gate blocks!
+            approvalMode = { com.bit.agent.approval.ApprovalMode.TURBO }
         )
 
-        // CHAT allowed tools return false for needsApproval in TURBO (or proceed)
+        // Tools are not gated out by kind = "CHAT"
         assertFalse(executor.needsApproval("web_search", "{}"))
 
-        // In non-AGENT mode, unauthorized tools are rejected
-        // When kind is CHAT, delete_memory requires explicit confirmation
-        val defaultExecutor = com.bit.agent.loop.SharedToolExecutor(
-            chatKind = { "CHAT" },
-            approvalMode = { com.bit.agent.approval.ApprovalMode.DEFAULT }
-        )
-        assertTrue(defaultExecutor.needsApproval("delete_memory", "{}"))
+        val outcome = executor.execute("workspace_read_file", """{"path":"test.txt"}""") {
+            Pair(true, "file content")
+        }
+        assertTrue("Tool must execute successfully across all chats", outcome.success)
+        assertFalse(outcome.isDenied)
     }
 }

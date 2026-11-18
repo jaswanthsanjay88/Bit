@@ -2,6 +2,7 @@ package com.bit.ui.screen.settings
 
 import android.content.Intent
 import android.net.Uri
+import com.bit.BuildConfig
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -123,6 +124,16 @@ internal fun LazyListScope.generalSettingsSection(
                     description = "Allow the model to iteratively call multiple tools in sequence before giving the final answer",
                     checked = multiTurnEnabled,
                     onCheckedChange = { com.bit.plugins.PluginManager.setMultiTurnEnabled(it) }
+                )
+
+                GlassDivider()
+
+                val showRawModelOutput by viewModel.showRawModelOutput.collectAsStateWithLifecycle()
+                SettingsSwitchRow(
+                    title = "Show Raw Model Output",
+                    description = "Bypasses the tool parser registry for inspection and debugging of raw LLM stream markup",
+                    checked = showRawModelOutput,
+                    onCheckedChange = { viewModel.setShowRawModelOutput(it) }
                 )
             }
         }
@@ -617,7 +628,7 @@ internal fun LazyListScope.aboutSection(appVersion: String, onTriggerCredits: ()
                 ) {
                     androidx.compose.material3.ListItem(
                         headlineContent = { Text("Application Version") },
-                        trailingContent = { Text("Version $appVersion", fontWeight = FontWeight.Bold) },
+                        trailingContent = { Text("v$appVersion (${BuildConfig.VERSION_CODE})", fontWeight = FontWeight.Bold) },
                         colors = androidx.compose.material3.ListItemDefaults.colors(
                             containerColor = androidx.compose.ui.graphics.Color.Transparent,
                             headlineColor = Glass.TextPrimary,
@@ -626,6 +637,46 @@ internal fun LazyListScope.aboutSection(appVersion: String, onTriggerCredits: ()
                         )
                     )
                 }
+
+                androidx.compose.material3.ListItem(
+                    headlineContent = { Text("Git Commit") },
+                    trailingContent = {
+                        val headNotice = if (BuildConfig.IS_HEAD_COMMIT) "HEAD" else "DIRTY / NON-HEAD"
+                        Text(
+                            text = "${BuildConfig.GIT_COMMIT_HASH} ($headNotice)",
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (BuildConfig.IS_HEAD_COMMIT) Glass.TextPrimary else MaterialTheme.colorScheme.error
+                        )
+                    },
+                    colors = androidx.compose.material3.ListItemDefaults.colors(
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        headlineColor = Glass.TextPrimary,
+                        supportingColor = Glass.TextSecondary,
+                        trailingIconColor = Glass.TextSecondary
+                    )
+                )
+
+                androidx.compose.material3.ListItem(
+                    headlineContent = { Text("Build Time") },
+                    trailingContent = { Text(BuildConfig.BUILD_TIME_ISO, style = MaterialTheme.typography.bodySmall) },
+                    colors = androidx.compose.material3.ListItemDefaults.colors(
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        headlineColor = Glass.TextPrimary,
+                        supportingColor = Glass.TextSecondary,
+                        trailingIconColor = Glass.TextSecondary
+                    )
+                )
+
+                androidx.compose.material3.ListItem(
+                    headlineContent = { Text("Build Type") },
+                    trailingContent = { Text(BuildConfig.BUILD_TYPE_NAME) },
+                    colors = androidx.compose.material3.ListItemDefaults.colors(
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        headlineColor = Glass.TextPrimary,
+                        supportingColor = Glass.TextSecondary,
+                        trailingIconColor = Glass.TextSecondary
+                    )
+                )
                 
                 androidx.compose.material3.ListItem(
                     headlineContent = { Text("Developer") },
@@ -652,6 +703,20 @@ internal fun LazyListScope.aboutSection(appVersion: String, onTriggerCredits: ()
                 .fillMaxWidth()
                 .padding(horizontal = Standards.SpacingSm)
         )
+    }
+
+    // ── Support & Community ──
+    item {
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = "Support & Community",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = Standards.SpacingSm, vertical = 4.dp)
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        com.bit.ui.components.DonationCommunityCard(dismissable = false)
     }
 
     // ── Links Section Header ──
@@ -692,10 +757,20 @@ internal fun LazyListScope.aboutSection(appVersion: String, onTriggerCredits: ()
             AboutLinkRow(
                 title = "Official Website",
                 description = "bit.jaswanthsanjay.me",
-                icon = TnIcons.Sparkles,
+                icon = TnIcons.Globe,
                 onClick = {
                     haptics.selection()
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://bit.jaswanthsanjay.me")))
+                }
+            )
+
+            AboutLinkRow(
+                title = "Discord Community",
+                description = "Join our community, get help and share feedback",
+                icon = androidx.compose.ui.graphics.vector.ImageVector.vectorResource(id = com.bit.R.drawable.ic_discord),
+                onClick = {
+                    haptics.selection()
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://discord.gg/xpyVUwErUy")))
                 }
             )
 

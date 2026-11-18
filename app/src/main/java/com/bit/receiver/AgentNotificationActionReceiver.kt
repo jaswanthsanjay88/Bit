@@ -33,6 +33,7 @@ class AgentNotificationActionReceiver : BroadcastReceiver() {
                 AgentRuntimeCoordinator.handleDeny()
             }
             ACTION_STOP -> {
+                com.bit.agent.run.AgentRunManager.getInstance(context).stopAll()
                 AgentRuntimeCoordinator.handleStop()
             }
             ACTION_ANSWER -> {

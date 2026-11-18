@@ -151,7 +151,8 @@ class AnthropicProvider : LlmProvider {
         val baseUrl = config.baseUrl?.trimEnd('/') ?: "https://api.anthropic.com/v1"
         val modelName = config.modelId
 
-        val validatedPath = prepareMessages(messages, config.maxContextWindow)
+        val repairedMessages = com.bit.api.util.HistoryMessageRepairer.repairChatMessageHistory(messages)
+        val validatedPath = prepareMessages(repairedMessages, config.maxContextWindow)
 
         val apiMessages = buildList {
             var i = 0
@@ -422,7 +423,13 @@ class AnthropicProvider : LlmProvider {
         } catch (e: java.net.UnknownHostException) {
             emit(StreamEvent.Error(GenerationError.Network(statusCode = 0, message = e.localizedMessage ?: "Unknown host")))
         } catch (e: Exception) {
-            if (currentCoroutineContext().isActive) {
+            val msg = e.message.orEmpty()
+            if (msg.contains("Software caused connection abort", ignoreCase = true) ||
+                msg.contains("Socket closed", ignoreCase = true) ||
+                msg.contains("Connection reset", ignoreCase = true) ||
+                msg.contains("Canceled", ignoreCase = true)) {
+                // Benign stream cancellation or socket abort, do not emit error
+            } else if (currentCoroutineContext().isActive) {
                 emit(StreamEvent.Error(GenerationError.Unknown(e)))
             }
         }

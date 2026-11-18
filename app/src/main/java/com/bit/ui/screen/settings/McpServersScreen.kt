@@ -40,6 +40,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bit.global.Standards
 import com.bit.mcp.McpCommonOptions
 import com.bit.mcp.McpManager
+import com.bit.ui.state.ActiveMcpDialog
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyRow
@@ -91,9 +92,7 @@ fun McpServersScreen(
     val serverStatusMap by mcpManager.syncingStatus.collectAsStateWithLifecycle()
     var localOrder by remember(servers) { mutableStateOf(servers.distinctBy { it.id }) }
 
-    var showAddDialog by remember { mutableStateOf(false) }
-    var editingServer by remember { mutableStateOf<McpServerConfig?>(null) }
-    var showBulkImportDialog by remember { mutableStateOf(false) }
+    var activeDialog by remember { mutableStateOf<ActiveMcpDialog>(ActiveMcpDialog.None) }
     var isSyncingAll by remember { mutableStateOf(false) }
     var currentTab by remember { mutableStateOf(McpScreenTab.CONFIGURED) }
     var marketplaceQuery by remember { mutableStateOf("") }
@@ -231,7 +230,7 @@ fun McpServersScreen(
                         }
                     }
 
-                    IconButton(onClick = { showBulkImportDialog = true }) {
+                    IconButton(onClick = { activeDialog = ActiveMcpDialog.BulkImport }) {
                         Icon(
                             imageVector = Icons.Rounded.UploadFile,
                             contentDescription = "Import JSON",
@@ -240,7 +239,7 @@ fun McpServersScreen(
                     }
 
                     FilledTonalButton(
-                        onClick = { showAddDialog = true },
+                        onClick = { activeDialog = ActiveMcpDialog.AddServer },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Icon(imageVector = Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -367,7 +366,7 @@ fun McpServersScreen(
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
                         Spacer(modifier = Modifier.height(16.dp))
-                        Button(onClick = { showAddDialog = true }) {
+                        Button(onClick = { activeDialog = ActiveMcpDialog.AddServer }) {
                             Icon(imageVector = Icons.Rounded.Add, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Add First Server")
@@ -419,7 +418,7 @@ fun McpServersScreen(
                                             Toast.makeText(context, "OAuth credentials cleared", Toast.LENGTH_SHORT).show()
                                         }
                                     },
-                                    onEditServer = { editingServer = server },
+                                    onEditServer = { activeDialog = ActiveMcpDialog.EditServer(server) },
                                     onDeleteServer = {
                                         mcpManager.removeServer(server.id)
                                         Toast.makeText(context, "Removed '${server.name}'", Toast.LENGTH_SHORT).show()
@@ -666,56 +665,59 @@ fun McpServersScreen(
         )
     }
 
-    if (showAddDialog) {
-        McpServerEditDialog(
-            server = null,
-            onDismiss = { showAddDialog = false },
-            onSave = { name, url, isStreamable, headers, oauth ->
-                mcpManager.addServer(name, url, isStreamable, headers, oauth)
-                showAddDialog = false
-            }
-        )
-    }
-
-    editingServer?.let { srv ->
-        McpServerEditDialog(
-            server = srv,
-            onDismiss = { editingServer = null },
-            onSave = { name, url, isStreamable, headers, oauth ->
-                val updated = if (isStreamable) {
-                    McpServerConfig.StreamableHTTPServer(
-                        id = srv.id,
-                        commonOptions = srv.commonOptions.copy(name = name, headers = headers, oauth = oauth),
-                        url = url
-                    )
-                } else {
-                    McpServerConfig.SseTransportServer(
-                        id = srv.id,
-                        commonOptions = srv.commonOptions.copy(name = name, headers = headers, oauth = oauth),
-                        url = url
-                    )
+    // Explicit State Machine Modal Switching (Prevents concurrent/stacked dialog states)
+    when (val dialog = activeDialog) {
+        is ActiveMcpDialog.None -> {}
+        is ActiveMcpDialog.AddServer -> {
+            McpServerEditDialog(
+                server = null,
+                onDismiss = { activeDialog = ActiveMcpDialog.None },
+                onSave = { name, url, isStreamable, headers, oauth ->
+                    mcpManager.addServer(name, url, isStreamable, headers, oauth)
+                    activeDialog = ActiveMcpDialog.None
                 }
-                mcpManager.updateServer(updated)
-                editingServer = null
-            }
-        )
-    }
-
-    if (showBulkImportDialog) {
-        McpBulkImportDialog(
-            onDismiss = { showBulkImportDialog = false },
-            onOpenFilePicker = { filePickerLauncher.launch("application/json") },
-            onImportJsonText = { jsonText ->
-                val parsed = parseMcpServersFromJson(jsonText)
-                if (parsed.isNotEmpty()) {
-                    mcpManager.addServers(parsed)
-                    Toast.makeText(context, "Imported ${parsed.size} MCP servers", Toast.LENGTH_SHORT).show()
-                    showBulkImportDialog = false
-                } else {
-                    Toast.makeText(context, "No valid MCP servers found", Toast.LENGTH_SHORT).show()
+            )
+        }
+        is ActiveMcpDialog.EditServer -> {
+            val srv = dialog.server
+            McpServerEditDialog(
+                server = srv,
+                onDismiss = { activeDialog = ActiveMcpDialog.None },
+                onSave = { name, url, isStreamable, headers, oauth ->
+                    val updated = if (isStreamable) {
+                        McpServerConfig.StreamableHTTPServer(
+                            id = srv.id,
+                            commonOptions = srv.commonOptions.copy(name = name, headers = headers, oauth = oauth),
+                            url = url
+                        )
+                    } else {
+                        McpServerConfig.SseTransportServer(
+                            id = srv.id,
+                            commonOptions = srv.commonOptions.copy(name = name, headers = headers, oauth = oauth),
+                            url = url
+                        )
+                    }
+                    mcpManager.updateServer(updated)
+                    activeDialog = ActiveMcpDialog.None
                 }
-            }
-        )
+            )
+        }
+        is ActiveMcpDialog.BulkImport -> {
+            McpBulkImportDialog(
+                onDismiss = { activeDialog = ActiveMcpDialog.None },
+                onOpenFilePicker = { filePickerLauncher.launch("application/json") },
+                onImportJsonText = { jsonText ->
+                    val parsed = parseMcpServersFromJson(jsonText)
+                    if (parsed.isNotEmpty()) {
+                        mcpManager.addServers(parsed)
+                        Toast.makeText(context, "Imported ${parsed.size} MCP servers", Toast.LENGTH_SHORT).show()
+                        activeDialog = ActiveMcpDialog.None
+                    } else {
+                        Toast.makeText(context, "No valid MCP servers found", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
+        }
     }
 }
 

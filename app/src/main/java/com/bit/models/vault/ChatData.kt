@@ -17,7 +17,9 @@ data class ChatInfo(
     val title: String? = null,
     val kind: String = "RESOLVING",
     val workspaceId: String? = null,
-    val origin: String = "user"
+    val origin: String = "user",
+    val projectId: String? = null,
+    val userRenamed: Boolean = false
 )
 
 data class MessageSearchResult(

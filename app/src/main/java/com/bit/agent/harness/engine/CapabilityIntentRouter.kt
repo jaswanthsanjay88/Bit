@@ -68,12 +68,39 @@ object CapabilityIntentRouter {
     /**
      * Resolves the required execution tier for early-exit routing.
      */
-    fun resolveTier(query: String): IntentTier {
+    fun resolveTier(query: String, isProjectOpen: Boolean = true): IntentTier {
         if (isCapabilityQuery(query) || isMemoryQuery(query) || isProjectOverviewQuery(query)) {
             return IntentTier.TIER_0_DIRECT_ANSWER
         }
         val isComplex = Regex("""\b(fix|refactor|build|implement|test|debug|patch|update|create\s+feature)\b""", RegexOption.IGNORE_CASE).containsMatchIn(query)
         return if (isComplex) IntentTier.TIER_2_PLAN_AND_SUBAGENTS else IntentTier.TIER_1_SINGLE_TOOL
+    }
+
+    /**
+     * Matches the user request to a relevant installed skill for automatic Level 2 loading.
+     */
+    fun matchRelevantSkill(query: String, skills: List<com.bit.models.Skill>): com.bit.models.Skill? {
+        val q = query.lowercase().trim()
+        if (q.isBlank()) return null
+        for (skill in skills) {
+            val slug = SkillManager.getSkillSlug(skill)
+            val triggers = when (slug) {
+                "android-build" -> listOf("assemble", "gradle", "apk", "aab", "compile android", "build error", "ksp", "hilt")
+                "project-setup" -> listOf("project setup", "new project", "initialize project", "init repo", "setup workspace", "scaffold")
+                "git-workflow" -> listOf("git ", "commit", "branch", "merge", "git status", "git diff", "stash")
+                "debugging" -> listOf("debug", "logcat", "crash", "stack trace", "nullpointer", "exception", "reproduce")
+                "web-research" -> listOf("search web", "web search", "latest news", "current price", "search online")
+                "code-review" -> listOf("code review", "review code", "review diff", "audit", "security review", "clean architecture")
+                else -> emptyList()
+            }
+            if (triggers.any { q.contains(it) }) {
+                try {
+                    android.util.Log.i("CapabilityIntentRouter", "Auto-routed skill '$slug' for query: ${query.take(40)}")
+                } catch (_: Throwable) {}
+                return skill
+            }
+        }
+        return null
     }
 
     /**
@@ -173,7 +200,8 @@ object CapabilityIntentRouter {
     fun buildCapabilityResponse(
         mcpManager: McpManager?,
         toolRegistry: AgentToolRegistry? = null,
-        skillManager: SkillManager? = null
+        skillManager: SkillManager? = null,
+        isProjectOpen: Boolean = true
     ): String {
         return buildString {
             appendLine("### BIT Live Capabilities & Available Tools")
@@ -205,25 +233,111 @@ object CapabilityIntentRouter {
             }
             appendLine()
 
-            // 2. Native Agent Tools
-            appendLine("#### Native Agent & Workspace Tools")
-            appendLine("- **Workspace Execution**: `workspace_shell`, `workspace_read_file`, `workspace_write_file`, `workspace_edit_file`, `str_replace_editor`")
-            appendLine("- **Memory Vault (UMS & Files)**: `create_memory`, `query_memory`, `update_memory`, `delete_memory`, `list_memory_files`, `read_memory_file`")
-            appendLine("- **Research & Grounding**: `web_search`, `web_fetch`, `vault_query`")
-            appendLine("- **Multi-Agent Orchestration**: `invoke_subagent`, `plan`, `ask_user`, `use_skill`")
+            // 2. Active Agent Tools
+            val activeTools = toolRegistry?.tools().orEmpty()
+            if (activeTools.isNotEmpty()) {
+                appendLine("#### Active Agent Tools (${activeTools.size})")
+                val grouped = activeTools.groupBy { it.group }
+                for ((groupName, tools) in grouped) {
+                    val formattedGroup = groupName.replaceFirstChar { it.uppercase() }
+                    appendLine("- **$formattedGroup**: " + tools.joinToString { "`${it.definition.function.name}`" })
+                }
+            } else {
+                appendLine("#### Active Agent Tools")
+                appendLine("Tools are dynamically exposed based on the active model and task.")
+            }
             appendLine()
 
             // 3. Installed Skills
-            if (skillManager != null) {
-                val availableSkills = skillManager.skills.value.filter { it.enabled }.map { it.name }
+            val effectiveSkillMgr = skillManager ?: com.bit.di.AppContainer.getContext()?.let { SkillManager.getInstance(it) }
+            if (effectiveSkillMgr != null) {
+                val availableSkills = effectiveSkillMgr.skills.value.filter { it.enabled }.map { it.name }
                 if (availableSkills.isNotEmpty()) {
                     appendLine("#### Installed Skills (${availableSkills.size})")
-                    appendLine(availableSkills.take(15).joinToString(", ") { "`$it`" } + if (availableSkills.size > 15) " (and ${availableSkills.size - 15} more)" else "")
+                    appendLine(availableSkills.joinToString(", ") { "`$it`" })
                     appendLine()
                 }
             }
 
             appendLine("All listed MCP servers and native tools are loaded and directly executable.")
         }.trimEnd()
+    }
+
+    enum class ToolCategory {
+        WEB_RESEARCH,
+        CODING,
+        SHELL,
+        ALL
+    }
+
+    fun routeCategory(query: String, isOpenProject: Boolean): ToolCategory {
+        val q = query.lowercase().trim()
+        val isWeb = Regex("""\b(search|google|news|weather|price|stock|lookup|who is|what is the latest|today's|fetch|url|http|https|website)\b""").containsMatchIn(q)
+        val isCoding = Regex("""\b(code|file|files|edit|write|create|read|diff|patch|class|function|repo|directory|grep|android|gradle|project)\b""").containsMatchIn(q)
+        val isShell = Regex("""\b(shell|bash|terminal|command|run|exec|install|build|test)\b""").containsMatchIn(q)
+
+        return when {
+            isWeb && !isCoding && !isShell -> ToolCategory.WEB_RESEARCH
+            !isOpenProject -> if (isWeb) ToolCategory.WEB_RESEARCH else ToolCategory.ALL
+            isShell && !isWeb -> ToolCategory.SHELL
+            isCoding -> ToolCategory.CODING
+            isOpenProject -> ToolCategory.CODING
+            else -> ToolCategory.ALL
+        }
+    }
+
+    fun isWorkspaceOrFilesystemTool(name: String): Boolean {
+        val n = name.lowercase().trim()
+        if (n.startsWith("workspace_")) return true
+        if (n.startsWith("shell") || n == "exec_command") return true
+        if (n.startsWith("git_")) return true
+        val fileKeywords = setOf(
+            "read_file", "write_file", "edit_file", "create_file", "delete_file",
+            "patch_file", "apply_patch", "multi_edit",
+            "list_dir", "list_directory", "list_files", "find_files", "file_search", "grep_search",
+            "read_document", "read_semantic_document", "read_memory_file", "list_memory_files",
+            "view_outline", "get_definition", "find_references"
+        )
+        return n in fileKeywords
+    }
+
+    fun filterTools(
+        tools: List<com.bit.agent.harness.tools.AgentTool>,
+        category: ToolCategory,
+        isOpenProject: Boolean = true
+    ): List<com.bit.api.ToolDefinition> {
+        val baseFiltered = when (category) {
+            ToolCategory.WEB_RESEARCH -> tools.filter {
+                val n = it.definition.function.name.lowercase()
+                n in setOf("web_search", "web_fetch", "get_time", "ask_user", "todo_write") || (!n.startsWith("workspace_") && !n.startsWith("browser_") && !n.startsWith("shell"))
+            }
+            ToolCategory.CODING -> tools.filter {
+                val n = it.definition.function.name.lowercase()
+                !n.startsWith("browser_")
+            }
+            ToolCategory.SHELL -> tools.filter {
+                val n = it.definition.function.name.lowercase()
+                n in setOf("shell", "workspace_shell", "read_file", "workspace_read_file", "list_dir", "workspace_list_files", "get_time", "ask_user", "todo_write") || (!n.startsWith("workspace_") && !n.startsWith("web_") && !n.startsWith("browser_"))
+            }
+            ToolCategory.ALL -> tools
+        }
+
+        val filtered = if (!isOpenProject) {
+            baseFiltered.filterNot { isWorkspaceOrFilesystemTool(it.definition.function.name) }
+        } else {
+            baseFiltered
+        }
+
+        // Trim descriptions to first line <= 100 chars
+        return filtered.map { tool ->
+            val origDef = tool.definition
+            val origFunc = origDef.function
+            val trimmedDesc = origFunc.description.trim().lines().firstOrNull()?.take(100) ?: origFunc.description
+            origDef.copy(
+                function = origFunc.copy(
+                    description = trimmedDesc
+                )
+            )
+        }
     }
 }

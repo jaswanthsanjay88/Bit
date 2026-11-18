@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import com.bit.api.free.FreeModelCatalog
 import com.bit.api.free.FreeModelDefinition
 import com.bit.data.AppMode
@@ -88,6 +89,15 @@ fun DynamicActionWindow(
     val loadingModelName = (appState as? AppState.LoadingModel)?.modelName
     val appMode by modelViewModel.appMode.collectAsStateWithLifecycle()
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
+    val freeModels by FreeModelCatalog.modelsFlow.collectAsStateWithLifecycle()
+    val isFreeSyncing by FreeModelCatalog.isSyncing.collectAsStateWithLifecycle()
+    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (FreeModelCatalog.needsSync() && appMode != AppMode.OFFLINE) {
+            FreeModelCatalog.syncRemoteFreeModels(context)
+        }
+    }
 
     val activeFreeDef = FreeModelCatalog.find(currentModelID)
     val activeModel = installedModels.find { it.id == currentModelID }
@@ -250,12 +260,35 @@ fun DynamicActionWindow(
                                 else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "Cloud Free (${FreeModelCatalog.ALL_FREE_MODELS.size})",
+                                text = "Cloud Free (${freeModels.size})",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (isCloudActive) FontWeight.Bold else FontWeight.Medium,
                                 color = if (isCloudActive) MaterialTheme.colorScheme.onPrimaryContainer
                                 else MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (isCloudActive) {
+                                if (isFreeSyncing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(13.dp),
+                                        strokeWidth = 1.6.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = TnIcons.Refresh,
+                                        contentDescription = "Sync Free Models",
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable {
+                                                haptics.action()
+                                                coroutineScope.launch {
+                                                    FreeModelCatalog.syncRemoteFreeModels(context)
+                                                }
+                                            },
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -498,7 +531,7 @@ fun DynamicActionWindow(
                             .fillMaxWidth()
                             .heightIn(max = 350.dp)
                     ) {
-                        items(FreeModelCatalog.ALL_FREE_MODELS, key = { it.id }) { freeDef ->
+                        items(freeModels, key = { it.id }) { freeDef ->
                             val isSelected = currentModelID == freeDef.id ||
                                 currentModelID == "free-${freeDef.id.replace('/', '-').replace(':', '-')}" ||
                                 currentModelID.equals(freeDef.modelName, ignoreCase = true)
@@ -561,13 +594,44 @@ fun DynamicActionWindow(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     val ctxText = FreeModelCatalog.getContextLabel(freeDef)
-                                    Text(
-                                        text = "${freeDef.provider} · $ctxText · ${freeDef.rateLimitNote}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "${freeDef.provider} · $ctxText",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (freeDef.supportsTools) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                            ) {
+                                                Text(
+                                                    text = "Tools",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                        if (freeDef.supportsImages) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f)
+                                            ) {
+                                                Text(
+                                                    text = "Vision",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.tertiary,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
 
                                 if (isThisModelLoading) {

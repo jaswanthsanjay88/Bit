@@ -28,8 +28,29 @@ class AutomationWorker(
     private val TAG = "AutomationWorker"
 
     override suspend fun doWork(): Result {
-        val taskId = inputData.getString(KEY_TASK_ID) ?: return Result.failure()
         val manager = AutomationManager.getInstance(applicationContext)
+        val taskId = inputData.getString(KEY_TASK_ID)
+
+        if (taskId == null) {
+            // Periodic tick worker: execute all due enabled jobs through normal agent path
+            if (!manager.repository.globalEnabled.value) {
+                Log.w(TAG, "Periodic tick skipped: global automations kill switch is ON.")
+                return Result.success()
+            }
+            val allTasks = manager.repository.tasks.value.filter { it.enabled }
+            val now = System.currentTimeMillis()
+            for (task in allTasks) {
+                if (task.schedule != AutomationSchedule.MANUAL && (task.nextRunAt == null || task.nextRunAt <= now)) {
+                    try {
+                        manager.execute(task.id, scheduled = true, occurrence = now.toString())
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Error running scheduled task ${task.id}: ${e.message}")
+                    }
+                }
+            }
+            return Result.success()
+        }
+
         val task = manager.repository.task(taskId) ?: return Result.success()
 
         val scheduled = inputData.getBoolean("scheduled", false)
@@ -148,5 +169,16 @@ class AutomationWorker(
     companion object {
         const val KEY_TASK_ID = "task_id"
         const val KEY_OCCURRENCE = "occurrence"
+
+        fun schedulePeriodicTick(context: Context) {
+            val request = androidx.work.PeriodicWorkRequestBuilder<AutomationWorker>(
+                15, java.util.concurrent.TimeUnit.MINUTES
+            ).build()
+            androidx.work.WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                "automation_periodic_tick",
+                androidx.work.ExistingPeriodicWorkPolicy.UPDATE,
+                request
+            )
+        }
     }
 }

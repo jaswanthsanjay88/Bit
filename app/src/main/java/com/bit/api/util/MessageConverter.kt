@@ -11,12 +11,10 @@ import com.bit.api.OpenAiRequestFunction
 import java.io.File
 import java.security.MessageDigest
 
-fun buildToolCallId(toolName: String, arguments: String, prefix: String = Constants.TOOL_CALL_ID_PREFIX): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    val input = "$toolName:$arguments"
-    val hash = digest.digest(input.toByteArray())
-    val shortHash = hash.take(8).joinToString("") { "%02x".format(it) }
-    return "$prefix${toolName}_$shortHash"
+fun buildToolCallId(toolName: String = "", arguments: String = "", prefix: String = Constants.TOOL_CALL_ID_PREFIX): String {
+    // Invariant: Tool call IDs must never be derived from tool name or arguments hash.
+    // Every call gets a globally unique ID to avoid 400 provider duplicate ID errors.
+    return HistoryMessageRepairer.generateUniqueToolCallId(prefix)
 }
 
 fun encodeImageToBase64(imagePath: String): Pair<String, String>? {
@@ -37,6 +35,7 @@ fun convertToOpenAiMessages(
     systemPrompt: String? = null,
     includeImages: Boolean = true
 ): List<OpenAiMessage> {
+    val repairedMessages = HistoryMessageRepairer.repairChatMessageHistory(messages)
     val apiMessages = mutableListOf<OpenAiMessage>()
 
     if (!systemPrompt.isNullOrBlank()) {
@@ -48,7 +47,7 @@ fun convertToOpenAiMessages(
         )
     }
 
-    apiMessages.addAll(messages.flatMap { msg ->
+    apiMessages.addAll(repairedMessages.flatMap { msg ->
         val entries = mutableListOf<OpenAiMessage>()
 
         if (msg.id.startsWith(Constants.TOOL_MSG_PREFIX) || (msg.participant == Participant.MODEL && msg.toolCall != null)) {
@@ -146,7 +145,7 @@ fun convertToOpenAiMessages(
         entries
     })
 
-    return apiMessages
+    return HistoryMessageRepairer.repairOpenAiMessages(apiMessages)
 }
 
 fun limitContext(messages: List<ChatMessage>, maxUserMessages: Int): List<ChatMessage> {

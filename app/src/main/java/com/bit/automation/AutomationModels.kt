@@ -9,7 +9,10 @@ import java.util.UUID
  */
 
 @Serializable
-enum class AutomationSchedule { MANUAL, ONCE, HOURLY, DAILY }
+enum class AutomationSchedule { MANUAL, ONCE, HOURLY, DAILY, WEEKLY }
+
+@Serializable
+enum class AutomationConnection { ANY, UNMETERED }
 
 @Serializable
 enum class AutomationStatus {
@@ -40,10 +43,15 @@ data class AutomationTask(
     val workspaceName: String,
     val providerId: String? = null,
     val model: String? = null,
+    val systemPrompt: String? = null,
     val schedule: AutomationSchedule = AutomationSchedule.MANUAL,
     val scheduledAt: Long? = null,
     val hour: Int = 8,
     val minute: Int = 0,
+    val dayOfWeek: Int = 1, // 1 = Monday ... 7 = Sunday
+    val isScheduledMessage: Boolean = false,
+    val connection: AutomationConnection = AutomationConnection.ANY,
+    val targetChatId: String? = null,
     val enabled: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
     val lastRunAt: Long? = null,
@@ -54,9 +62,9 @@ data class AutomationTask(
     val permissionLevel: AutomationPermissionLevel = AutomationPermissionLevel.READ_ONLY,
     val checkCommand: String = "",
     val checkAllowNetwork: Boolean = false,
-    val maxSteps: Int = 15,
-    val maxRunTimeMinutes: Int = 10,
-    val maxRunsPerDay: Int = 4,
+    val maxSteps: Int = 25,
+    val maxRunTimeMinutes: Int = 15,
+    val maxRunsPerDay: Int? = null,
     val maxTokens: Int = 100_000,
     val onlyWhileCharging: Boolean = false,
     val requiresBatteryNotLow: Boolean = true,
@@ -90,11 +98,14 @@ data class AutomationHistoryEntry(
     val chatId: String? = null,
     val startedAt: Long = System.currentTimeMillis(),
     val finishedAt: Long? = null,
+    val durationMs: Long = 0L,
     val status: AutomationStatus = AutomationStatus.RUNNING,
     val message: String? = null,
     val blockedReason: String? = null,
     val stepsCount: Int = 0,
-    val tokensUsed: Int = 0
+    val filesChangedCount: Int = 0,
+    val tokensUsed: Int = 0,
+    val sourceUrls: List<String> = emptyList()
 )
 
 sealed class PermissionDecision {

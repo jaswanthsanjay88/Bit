@@ -133,8 +133,15 @@ class UseSkillTool(
 
                 // Resolve active workspace
                 val workspaces = workspaceRepository.getAll()
-                val activeWorkspace = workspaces.maxByOrNull { it.updatedAt }
-                    ?: workspaceRepository.create("Main Workspace")
+                val targetId = com.bit.agent.harness.tools.WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()
+                val activeWorkspace = if (!targetId.isNullOrBlank()) {
+                    workspaces.firstOrNull { it.id == targetId }
+                        ?: workspaces.maxByOrNull { it.updatedAt }
+                        ?: workspaceRepository.create("Main Workspace")
+                } else {
+                    workspaces.maxByOrNull { it.updatedAt }
+                        ?: workspaceRepository.create("Main Workspace")
+                }
 
                 // Formulate the command
                 val effectiveCommand = when {

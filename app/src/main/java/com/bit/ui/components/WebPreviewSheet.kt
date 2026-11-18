@@ -54,6 +54,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.bit.browser.LocalPortProbe
 import com.bit.browser.WebResourceExtractor
 import com.bit.ui.icons.TnIcons
+import com.bit.ui.state.WebPreviewSourceState
 import com.bit.ui.theme.LocalBitHaptics
 import kotlinx.coroutines.launch
 import java.io.File
@@ -133,9 +134,10 @@ fun WebPreviewSheet(
     }
     var currentTarget by remember { mutableStateOf(effectiveInitial ?: "http://localhost:3000") }
 
-    var isScanningSources by remember { mutableStateOf(true) }
-    var activePorts by remember { mutableStateOf<List<Int>>(emptyList()) }
-    var workspaceHtmlFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var sourceDiscoveryState by remember { mutableStateOf<WebPreviewSourceState>(WebPreviewSourceState.Scanning) }
+
+    val activePorts = (sourceDiscoveryState as? WebPreviewSourceState.Ready)?.activePorts ?: emptyList()
+    val workspaceHtmlFiles = (sourceDiscoveryState as? WebPreviewSourceState.Ready)?.workspaceHtmlFiles ?: emptyList()
 
     var isFullscreen by remember { mutableStateOf(false) }
     var showConsole by remember { mutableStateOf(false) }
@@ -143,10 +145,10 @@ fun WebPreviewSheet(
 
     // Scan for localhost ports and workspace HTML files
     LaunchedEffect(Unit) {
-        isScanningSources = true
-        activePorts = LocalPortProbe.probe()
-        workspaceHtmlFiles = WebResourceExtractor.findWorkspaceHtmlFiles(context)
-        isScanningSources = false
+        sourceDiscoveryState = WebPreviewSourceState.Scanning
+        val ports = LocalPortProbe.probe()
+        val files = WebResourceExtractor.findWorkspaceHtmlFiles(context)
+        sourceDiscoveryState = WebPreviewSourceState.Ready(ports, files)
     }
 
     val openTarget: (String) -> Unit = { target ->
@@ -195,17 +197,17 @@ fun WebPreviewSheet(
                 when (currentStage) {
                     WebPreviewStage.SOURCE_HUB -> {
                         SourceHubView(
-                            isScanning = isScanningSources,
+                            isScanning = sourceDiscoveryState is WebPreviewSourceState.Scanning,
                             workspaceHtmlFiles = workspaceHtmlFiles,
                             chatLinks = chatUrls,
                             activePorts = activePorts,
                             onSelectTarget = openTarget,
                             onRescanPorts = {
                                 scope.launch {
-                                    isScanningSources = true
-                                    activePorts = LocalPortProbe.probe()
-                                    workspaceHtmlFiles = WebResourceExtractor.findWorkspaceHtmlFiles(context)
-                                    isScanningSources = false
+                                    sourceDiscoveryState = WebPreviewSourceState.Scanning
+                                    val ports = LocalPortProbe.probe()
+                                    val files = WebResourceExtractor.findWorkspaceHtmlFiles(context)
+                                    sourceDiscoveryState = WebPreviewSourceState.Ready(ports, files)
                                 }
                             },
                             onClose = {

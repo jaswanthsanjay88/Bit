@@ -37,6 +37,8 @@ class AppSettingsDataStore(private val context: Context) {
         private val CHAT_MEMORY_ENABLED = booleanPreferencesKey("chat_memory_enabled")
         private val TOOL_CALLING_ENABLED = booleanPreferencesKey("tool_calling_enabled")
         private val TOOL_CALLING_BYPASS_ENABLED = booleanPreferencesKey("tool_calling_bypass_enabled")
+        private val SHOW_RAW_MODEL_OUTPUT = booleanPreferencesKey("show_raw_model_output")
+        private val MAX_TOOL_CALLS_PER_RUN = androidx.datastore.preferences.core.intPreferencesKey("max_tool_calls_per_run")
         private val IMAGE_BLUR_ENABLED = booleanPreferencesKey("image_blur_enabled")
         private val LOAD_TTS_ON_START = booleanPreferencesKey("load_tts_on_start")
         private val CODE_HIGHLIGHT_ENABLED = booleanPreferencesKey("code_highlight_enabled")
@@ -84,8 +86,54 @@ class AppSettingsDataStore(private val context: Context) {
         val EDITOR_FONT_SIZE = androidx.datastore.preferences.core.floatPreferencesKey("editor_font_size")
         val EDITOR_WORD_WRAP = booleanPreferencesKey("editor_word_wrap")
         val APPROVAL_MODE = stringPreferencesKey("approval_mode")
+        val STEERING_MODE = stringPreferencesKey("steering_mode")
         val CHAT_KIND_MIGRATION_COMPLETED = booleanPreferencesKey("chat_kind_migration_completed")
         val CHAT_KIND_MIGRATION_FAILED = booleanPreferencesKey("chat_kind_migration_failed")
+        val DONATION_NOTICE_DISMISSED = booleanPreferencesKey("donation_notice_dismissed")
+        val DONATION_DISMISSED_AT = androidx.datastore.preferences.core.longPreferencesKey("donation_dismissed_at")
+        val APP_SESSION_COUNT = androidx.datastore.preferences.core.intPreferencesKey("app_session_count")
+    }
+
+    val donationNoticeDismissed: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[DONATION_NOTICE_DISMISSED] ?: false
+    }
+
+    val shouldShowDonationNotice: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        val sessionCount = prefs[APP_SESSION_COUNT] ?: 0
+        if (sessionCount < 3) return@map false
+        val dismissedAt = prefs[DONATION_DISMISSED_AT] ?: 0L
+        if (dismissedAt > 0L) {
+            val cooldownMs = 7L * 24 * 60 * 60 * 1000L // 7 days
+            (System.currentTimeMillis() - dismissedAt) >= cooldownMs
+        } else {
+            val legacyDismissed = prefs[DONATION_NOTICE_DISMISSED] ?: false
+            !legacyDismissed
+        }
+    }
+
+    suspend fun dismissDonationNotice() {
+        context.appSettingsDataStore.edit {
+            it[DONATION_NOTICE_DISMISSED] = true
+            it[DONATION_DISMISSED_AT] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun incrementSessionCount() {
+        context.appSettingsDataStore.edit {
+            val count = it[APP_SESSION_COUNT] ?: 0
+            it[APP_SESSION_COUNT] = count + 1
+        }
+    }
+
+    suspend fun updateDonationNoticeDismissed(dismissed: Boolean) {
+        if (dismissed) {
+            dismissDonationNotice()
+        } else {
+            context.appSettingsDataStore.edit {
+                it[DONATION_NOTICE_DISMISSED] = false
+                it[DONATION_DISMISSED_AT] = 0L
+            }
+        }
     }
 
     val editorFontSize: Flow<Float> = context.appSettingsDataStore.data.map { prefs ->
@@ -105,10 +153,20 @@ class AppSettingsDataStore(private val context: Context) {
         context.appSettingsDataStore.edit { it[APPROVAL_MODE] = mode.name }
     }
 
+    val steeringMode: Flow<SteeringMode> = context.appSettingsDataStore.data.map { prefs ->
+        SteeringMode.fromStored(prefs[STEERING_MODE])
+    }
+
+    suspend fun updateSteeringMode(mode: SteeringMode) {
+        context.appSettingsDataStore.edit { it[STEERING_MODE] = mode.name }
+    }
+
     suspend fun resetTurboModeOnStartup() {
         context.appSettingsDataStore.edit { prefs ->
-            if (prefs[APPROVAL_MODE] == com.bit.agent.approval.ApprovalMode.TURBO.name) {
-                prefs[APPROVAL_MODE] = com.bit.agent.approval.ApprovalMode.DEFAULT.name
+            val current = com.bit.agent.approval.ApprovalMode.fromString(prefs[APPROVAL_MODE])
+            val reset = com.bit.agent.approval.ApprovalMode.resetTurboOnRestart(current)
+            if (reset != current) {
+                prefs[APPROVAL_MODE] = reset.name
             }
         }
     }
@@ -193,6 +251,18 @@ class AppSettingsDataStore(private val context: Context) {
         prefs[TOOL_CALLING_BYPASS_ENABLED] ?: false
     }
 
+    val showRawModelOutput: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[SHOW_RAW_MODEL_OUTPUT] ?: false
+    }
+
+    suspend fun updateShowRawModelOutput(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[SHOW_RAW_MODEL_OUTPUT] = enabled }
+    }
+
+    val maxToolCallsPerRun: Flow<Int> = context.appSettingsDataStore.data.map { prefs ->
+        (prefs[MAX_TOOL_CALLS_PER_RUN] ?: 80).coerceIn(20, 300)
+    }
+
     val imageBlurEnabled: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
         prefs[IMAGE_BLUR_ENABLED] ?: false
     }
@@ -227,6 +297,10 @@ class AppSettingsDataStore(private val context: Context) {
 
     suspend fun updateToolCallingBypassEnabled(enabled: Boolean) {
         context.appSettingsDataStore.edit { it[TOOL_CALLING_BYPASS_ENABLED] = enabled }
+    }
+
+    suspend fun updateMaxToolCallsPerRun(max: Int) {
+        context.appSettingsDataStore.edit { it[MAX_TOOL_CALLS_PER_RUN] = max.coerceIn(20, 300) }
     }
 
     suspend fun updateImageBlurEnabled(enabled: Boolean) {

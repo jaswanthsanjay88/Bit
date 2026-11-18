@@ -190,7 +190,7 @@ data class TurnUi(
         if (finished) {
             return if (!stopReason.isNullOrBlank()) stopReason!! else "Done"
         }
-        val liveSeg = segments.lastOrNull { it.isLive } ?: segments.lastOrNull()
+        val liveSeg = segments.lastOrNull { it.isLive }
         return activeToolLabel
             ?: currentLabel
             ?: when (liveSeg) {
@@ -337,11 +337,25 @@ data class TurnUi(
         }
         is AgentEvent.AnswerDelta -> {
             val lastSeg = segments.lastOrNull()
+            val priorCommentaries = segments.filterIsInstance<TurnSegment.Commentary>()
+                .let { if (lastSeg is TurnSegment.Commentary && lastSeg.isLive) it.dropLast(1) else it }
+                .map { it.text }
             val newSegments = if (lastSeg is TurnSegment.Commentary && lastSeg.isLive) {
-                segments.dropLast(1) + lastSeg.copy(text = lastSeg.text + event.text)
+                val updatedRaw = lastSeg.text + event.text
+                val dedupedText = if (priorCommentaries.isNotEmpty()) {
+                    NarrationDeduplicator.deduplicate(updatedRaw, priorCommentaries, turnId = id)
+                } else {
+                    updatedRaw
+                }
+                segments.dropLast(1) + lastSeg.copy(text = dedupedText)
             } else {
+                val dedupedText = if (priorCommentaries.isNotEmpty()) {
+                    NarrationDeduplicator.deduplicate(event.text, priorCommentaries, turnId = id)
+                } else {
+                    event.text
+                }
                 segments.map { if (it.isLive) markInactive(it) else it } +
-                    TurnSegment.Commentary(id = "text_${System.currentTimeMillis()}", text = event.text, isLive = true)
+                    TurnSegment.Commentary(id = "text_${System.currentTimeMillis()}", text = dedupedText, isLive = true)
             }
             copy(
                 segments = newSegments,

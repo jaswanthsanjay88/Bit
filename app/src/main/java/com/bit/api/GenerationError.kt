@@ -4,7 +4,8 @@ sealed class GenerationError {
 
     data class Network(
         val statusCode: Int,
-        val message: String
+        val message: String,
+        val retryAfterSeconds: Long? = null
     ) : GenerationError()
 
     data class Api(

@@ -15,6 +15,34 @@ object LiveCodePreview {
         "create_file", "create_folder", "delete_folder"
     )
 
+    val tools: Set<String> get() = supportedTools
+
+    /**
+     * Rebuilds a bounded preview from saved call arguments and execution result.
+     * Marks the draft as SAVED if execution succeeded, FAILED if error, or WRITING if still running.
+     */
+    suspend fun fromCall(
+        id: String,
+        tool: String,
+        argumentsJson: String,
+        resultText: String? = null,
+        isError: Boolean = false,
+        running: Boolean = false,
+        workspaceName: String? = null
+    ): LiveCodeDraft? {
+        val raw = build(id, tool, argumentsJson, complete = true) ?: return null
+        return raw.copy(
+            workspaceName = workspaceName,
+            stage = when {
+                isError -> CodeDraftStage.FAILED
+                resultText != null -> CodeDraftStage.SAVED
+                running -> CodeDraftStage.WRITING
+                else -> CodeDraftStage.READY
+            },
+            comparisonAvailable = !tool.contains("write") || resultText?.startsWith("Created") == true || resultText?.startsWith("Wrote") == true
+        )
+    }
+
     private const val MAX_ARGUMENTS = 1_000_000
     private const val MAX_DIFF_CHARS = 80_000
     private const val MAX_PREVIEW_LINES = 80

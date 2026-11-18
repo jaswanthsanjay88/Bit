@@ -16,6 +16,10 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -102,6 +106,46 @@ data class SettingsSearchEntry(
 )
 
 val SETTINGS_SEARCH_INDEX = listOf(
+    SettingsSearchEntry(
+        title = "Usage & Statistics",
+        description = "Model activity, token counts, estimated cost, cache hit rate & AI code changes",
+        categoryId = "usage",
+        categoryName = "Agents & Tools",
+        icon = TnIcons.Gauge,
+        keywords = listOf("usage", "stats", "statistics", "tokens", "token", "cost", "price", "cache", "code changes", "lines added", "lines removed", "requests", "by model")
+    ),
+    SettingsSearchEntry(
+        title = "Agent Behavior & Safety Mode",
+        description = "Harness approval permissions, message queueing mid-turn vs direct send, and autonomy controls",
+        categoryId = "agent_behavior",
+        categoryName = "Agents & Tools",
+        icon = androidx.compose.material.icons.Icons.Outlined.Tune,
+        keywords = listOf("queue", "steering", "steer", "agent", "behavior", "mid-turn", "follow-up", "busy", "interrupt", "direct send", "after task", "approval", "permission", "turbo", "safety", "mode")
+    ),
+    SettingsSearchEntry(
+        title = "Todo & Task Lists",
+        description = "Claude-style progressive checklist, strike-through completion, and inline task cards",
+        categoryId = "chat",
+        categoryName = "Responses & Chat",
+        icon = androidx.compose.material.icons.Icons.Default.Checklist,
+        keywords = listOf("todo", "tasks", "checklist", "strike-through", "in_progress", "todo_write")
+    ),
+    SettingsSearchEntry(
+        title = "Automations & Scheduled Tasks",
+        description = "Periodic tasks, WorkManager scheduling, battery constraints, and execution limits",
+        categoryId = "automations",
+        categoryName = "Agents & Tools",
+        icon = androidx.compose.material.icons.Icons.Default.Schedule,
+        keywords = listOf("automation", "scheduled", "cron", "workmanager", "battery", "limits", "background")
+    ),
+    SettingsSearchEntry(
+        title = "ShadowGit & Revert Checkpoints",
+        description = "Instant undo of turn edits, file and folder restoration from git snapshots",
+        categoryId = "workspaces",
+        categoryName = "Agents & Tools",
+        icon = androidx.compose.material.icons.Icons.Default.Restore,
+        keywords = listOf("shadowgit", "git", "snapshot", "rollback", "undo", "revert", "diff", "turn edits")
+    ),
     SettingsSearchEntry(
         title = "Appearance & Theming",
         description = "Color mode, dynamic Monet colors, preset palettes, fonts, and live font scaling",
@@ -539,6 +583,7 @@ fun SettingsScreen(
     onNavigateToModelStore: () -> Unit = {},
     onDiagnosticsClick: () -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
+    onUsageClick: () -> Unit = {},
     viewModel: SettingsViewModel = viewModel(),
     configEditorViewModel: ModelConfigEditorViewModel = hiltViewModel(),
     llmModelViewModel: com.bit.viewmodel.LLMModelViewModel = hiltViewModel()
@@ -657,7 +702,9 @@ fun SettingsScreen(
                         "web_access" -> "Web Access (BIT in Browser)"
                         "mcp" -> "MCP Servers"
                         "skills" -> "Agent Skills"
+                        "github" -> "GitHub Integration"
                         "workspaces" -> "Linux Workspaces"
+                        "agent_behavior" -> "Agent Behavior"
                         "theme" -> "Appearance & Theming"
                         "chat" -> "Responses & Chat"
                         "hardware" -> "Hardware Tuning"
@@ -673,7 +720,9 @@ fun SettingsScreen(
                         "web_access" -> "Remote LAN browser access"
                         "mcp" -> "Model Context Protocol remote tools & SSE"
                         "skills" -> "Agent capabilities, injections & workflows"
+                        "github" -> "Device Flow sign-in, repo access & encrypted storage"
                         "workspaces" -> "Linux sandboxes and PRoot terminal"
+                        "agent_behavior" -> "Message queueing, mid-task steering & autonomy controls"
                         "theme" -> "Color mode, dynamic Monet colors, and fonts"
                         "chat" -> "System prompts, language models, and chat experience"
                         "hardware" -> "CPU threads, compute cores, and performance profiles"
@@ -716,6 +765,11 @@ fun SettingsScreen(
                             installedModels = installedModels,
                             onBack = { selectedCategory = null },
                             onNavigateToModelStore = onNavigateToModelStore
+                        )
+                    }
+                    "github" -> {
+                        com.bit.github.ui.ConnectGitHubScreen(
+                            onNavigateBack = { selectedCategory = null }
                         )
                     }
                     "workspaces" -> {
@@ -761,6 +815,9 @@ fun SettingsScreen(
                             }
                             "web_access" -> {
                                 webAccessSection(webAccessManager = viewModel.webAccessManager)
+                            }
+                            "agent_behavior" -> {
+                                agentBehaviorSection(viewModel = viewModel)
                             }
                     "chat" -> {
                         // ── Responses & Chat Experience ──
@@ -912,7 +969,11 @@ fun SettingsScreen(
                                                 icon = result.icon,
                                                 onClick = {
                                                     haptics.selection()
-                                                    selectedCategory = result.categoryId
+                                                    if (result.categoryId == "usage") {
+                                                        onUsageClick()
+                                                    } else {
+                                                        selectedCategory = result.categoryId
+                                                    }
                                                     searchQuery = ""
                                                 },
                                                 showDivider = index != searchResults.lastIndex
@@ -964,6 +1025,20 @@ fun SettingsScreen(
                                     )
                                     SettingsPanel {
                                         SettingsHomeRow(
+                                            title = "Usage & Statistics",
+                                            description = "Model activity, token counts, estimated cost & AI code changes",
+                                            icon = TnIcons.Gauge,
+                                            onClick = onUsageClick,
+                                            showDivider = true
+                                        )
+                                        SettingsHomeRow(
+                                            title = "Agent Behavior",
+                                            description = "Message queueing, mid-task steering & autonomy controls",
+                                            icon = androidx.compose.material.icons.Icons.Outlined.Tune,
+                                            onClick = { selectedCategory = "agent_behavior" },
+                                            showDivider = true
+                                        )
+                                        SettingsHomeRow(
                                             title = "MCP Servers",
                                             description = "Model Context Protocol remote tools & SSE servers",
                                             icon = TnIcons.Mcp,
@@ -975,6 +1050,13 @@ fun SettingsScreen(
                                             description = "Custom capabilities, prompt injections & tool workflows",
                                             icon = TnIcons.Code,
                                             onClick = { selectedCategory = "skills" },
+                                            showDivider = true
+                                        )
+                                        SettingsHomeRow(
+                                            title = "GitHub Integration",
+                                            description = "Device Flow sign-in, encrypted token storage & repository cloning",
+                                            icon = TnIcons.BrandGithub,
+                                            onClick = { selectedCategory = "github" },
                                             showDivider = true
                                         )
                                         SettingsHomeRow(
@@ -1192,4 +1274,187 @@ fun SettingsScreen(
         )
     }
 }
+}
+
+
+private fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection(
+    viewModel: SettingsViewModel
+) {
+    item(key = "agent_behavior_panel") {
+        val steeringMode by viewModel.steeringMode.collectAsStateWithLifecycle()
+        val approvalMode by viewModel.approvalMode.collectAsStateWithLifecycle()
+        val haptics = com.bit.ui.theme.LocalBitHaptics.current
+        var pendingTurbo by remember { mutableStateOf(false) }
+
+        if (pendingTurbo) {
+            com.bit.ui.components.TurboWarningDialog(
+                onConfirm = {
+                    pendingTurbo = false
+                    viewModel.setApprovalMode(com.bit.agent.approval.ApprovalMode.TURBO)
+                },
+                onDismiss = {
+                    pendingTurbo = false
+                }
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            // ── Approval & Safety Mode ──
+            GlassSectionCard(
+                title = "Approval & Safety Mode",
+                icon = androidx.compose.material.icons.Icons.Outlined.Shield,
+                description = "Control tool execution permissions and confirmation prompts"
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    com.bit.agent.approval.ApprovalMode.entries.forEach { mode ->
+                        val isSelected = (approvalMode == mode)
+                        val isTurbo = mode == com.bit.agent.approval.ApprovalMode.TURBO
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = isSelected,
+                                    onClick = {
+                                        haptics.selection()
+                                        if (isTurbo && approvalMode != com.bit.agent.approval.ApprovalMode.TURBO) {
+                                            pendingTurbo = true
+                                        } else {
+                                            viewModel.setApprovalMode(mode)
+                                        }
+                                    }
+                                )
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = {
+                                    haptics.selection()
+                                    if (isTurbo && approvalMode != com.bit.agent.approval.ApprovalMode.TURBO) {
+                                        pendingTurbo = true
+                                    } else {
+                                        viewModel.setApprovalMode(mode)
+                                    }
+                                },
+                                colors = RadioButtonDefaults.colors(
+                                    selectedColor = if (isTurbo) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                )
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = mode.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isTurbo && isSelected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = mode.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Message Sending While Busy ──
+            GlassSectionCard(
+                title = "Message Sending While Busy",
+                icon = androidx.compose.material.icons.Icons.Outlined.Tune,
+                description = "Choose what happens when you send a follow-up message while the agent is generating"
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    com.bit.data.SteeringMode.entries.forEach { mode ->
+                        val isSelected = (steeringMode == mode)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = isSelected,
+                                    onClick = {
+                                        haptics.selection()
+                                        viewModel.setSteeringMode(mode)
+                                    }
+                                )
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = {
+                                    haptics.selection()
+                                    viewModel.setSteeringMode(mode)
+                                }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                                Text(
+                                    text = mode.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // ── Tool Budget ──
+            val maxToolCalls by viewModel.maxToolCallsPerRun.collectAsStateWithLifecycle()
+            GlassSectionCard(
+                title = "Tool Budget",
+                icon = androidx.compose.material.icons.Icons.Outlined.Tune,
+                description = "Maximum tool calls allowed per run before auto-checkpointing"
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Max tool calls per run",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "$maxToolCalls calls",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Range: 20 – 300 calls (Default: 80). The agent auto-checkpoints at this limit and continues; hard ceiling is 200 calls or 20 minutes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Slider(
+                        value = maxToolCalls.toFloat(),
+                        onValueChange = { viewModel.setMaxToolCallsPerRun(it.toInt()) },
+                        valueRange = 20f..300f,
+                        steps = 27
+                    )
+                }
+            }
+        }
+    }
 }

@@ -111,6 +111,7 @@ fun WorkspaceFileEditorPage(
     }
 
     LaunchedEffect(workspaceId, area, path) {
+        viewModel.loadWorkspace(workspaceId)
         loadContent()
     }
 

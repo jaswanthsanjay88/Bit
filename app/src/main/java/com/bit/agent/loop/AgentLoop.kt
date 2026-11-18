@@ -25,7 +25,8 @@ enum class AgentLoopExitReason {
     RATE_LIMITED,
     EMPTY_RESPONSE,
     ERROR,
-    CANCELLED
+    CANCELLED,
+    PAUSED
 }
 
 data class AgentLoopStep(
@@ -35,6 +36,13 @@ data class AgentLoopStep(
     val result: String,
     val success: Boolean,
     val durationMs: Long
+)
+
+data class ExecutedToolRecord(
+    val name: String,
+    val args: String,
+    val result: String,
+    val success: Boolean
 )
 
 data class AgentLoopResult(
@@ -48,7 +56,11 @@ data class AgentLoopResult(
     val finishReason: String? = null,
     val totalToolCalls: Int = 0,
     val elapsedMs: Long = 0L,
-    val estimatedTokens: Int = 0
+    val estimatedTokens: Int = 0,
+    val providerRequestsCount: Int = 0,
+    val validToolExecutionsCount: Int = 0,
+    val malformedCallsCount: Int = 0,
+    val retriesCount: Int = 0
 )
 
 /**
@@ -100,7 +112,14 @@ class AgentLoop(
     private val contextBudgetTokens: Int = 131_072,
     private val approvalMode: com.bit.agent.approval.ApprovalMode = com.bit.agent.approval.ApprovalMode.DEFAULT,
     private val sessionId: String = "default",
-    val currentTodosProvider: (() -> List<com.bit.models.todo.TodoItem>)? = null
+    val currentTodosProvider: (() -> List<com.bit.models.todo.TodoItem>)? = null,
+    val chatKindProvider: (() -> String?)? = null,
+    val maxToolCallsPerRun: Int? = null,
+    val hardCeilingLimit: Int = 0,
+    val hardCeilingTimeoutMs: Long = 0L,
+    val maxProviderRequests: Int = 0,
+    private val isAutoMode: Boolean = false,
+    val pendingSteerMessageProvider: (() -> String?)? = null
 ) {
     val alwaysAllowedPrefixes: MutableSet<String> = initialAllowedPrefixes.toMutableSet()
 
@@ -134,18 +153,23 @@ class AgentLoop(
         val isOpenProject = hasOpenProject(projectDir)
         val hasCoding = hasCodingIntent(prompt)
         val isGeneralOrNews = isGeneralOrNewsPrompt(prompt)
-        val isWorkspaceMode = (isOpenProject || hasCoding) && !isGeneralOrNews
+        val isGreeting = isGreetingOrCasual(prompt)
+        val isWorkspaceMode = isOpenProject && !isGeneralOrNews && !isGreeting
 
         val isSlm = com.bit.worker.ActiveModelSession.isSlmTier.value
         val effectiveStepCap = stepCap ?: when {
             isSlm -> 4
-            isWorkspaceMode -> 40
-            else -> 10
+            else -> Int.MAX_VALUE
         }
-        val effectiveMaxToolCalls = maxToolCallsPerTurn ?: when {
+        val effectiveSoftLimit = maxToolCallsPerRun ?: maxToolCallsPerTurn ?: when {
             isSlm -> 3
-            isWorkspaceMode -> 40
-            else -> 4
+            else -> Int.MAX_VALUE
+        }
+        val effectiveHardCeiling = when {
+            maxToolCallsPerTurn != null -> maxToolCallsPerTurn
+            isSlm -> 10
+            hardCeilingLimit > 0 -> hardCeilingLimit
+            else -> Int.MAX_VALUE
         }
 
         // Pre-turn shadow git snapshot for checkpoints & instant undo (coding/project only)
@@ -166,32 +190,41 @@ class AgentLoop(
         val messages = mutableListOf<ChatMessage>()
         messages.addAll(history)
 
-        val effectiveSystemPrompt = if (isGeneralOrNews && !isWorkspaceMode) {
-            DEFAULT_GENERAL_SYSTEM_PROMPT
-        } else {
-            systemPrompt
-        }
+        val isFirstTurnInProject = isOpenProject && history.none { it.participant == Participant.USER }
 
-        val effectiveEnvBlock = envBlock ?: if (isWorkspaceMode) {
-            projectDir?.let { buildTurnEnvBlock(it) }
-        } else {
-            null
-        }
+        val effectiveSystemPrompt = systemPrompt
 
-        val fullPrompt = if (effectiveEnvBlock != null) "$effectiveEnvBlock\n\n$prompt" else prompt
+        val fullPrompt = if (prompt.contains("<environment>")) {
+            prompt
+        } else if (envBlock != null) {
+            com.bit.agent.harness.prompt.PromptPipeline.attachEnvironmentToPrompt(prompt, envBlock)
+        } else if (projectDir != null) {
+            val generatedEnv = com.bit.agent.harness.prompt.PromptPipeline.buildEnvironmentBlock(
+                projectDir = projectDir,
+                approvalMode = approvalMode.name,
+                modelName = baseConfig?.modelId ?: "",
+                networkState = "CONNECTED",
+                availableToolNames = tools.map { it.definition.function.name }
+            )
+            com.bit.agent.harness.prompt.PromptPipeline.attachEnvironmentToPrompt(prompt, generatedEnv)
+        } else {
+            prompt
+        }
         messages.add(ChatMessage(text = fullPrompt, participant = Participant.USER))
 
         val toolMap = tools.associateBy { it.definition.function.name }
-        val toolDefs = tools.map { it.definition }
+        val category = com.bit.agent.harness.engine.CapabilityIntentRouter.routeCategory(prompt, isOpenProject)
+        val toolDefs = com.bit.agent.harness.engine.CapabilityIntentRouter.filterTools(tools, category, isOpenProject)
+        val initialTools = toolDefs.ifEmpty { null }
         var currentConfig = (baseConfig ?: ProviderConfig(apiKey = "", modelId = "")).copy(
             systemPrompt = effectiveSystemPrompt,
-            tools = toolDefs.ifEmpty { null }
+            tools = initialTools
         )
 
         val sharedToolExecutor = SharedToolExecutor(
             approvalGate = approvalGate,
             approvalMode = { approvalMode },
-            chatKind = { "AGENT" },
+            chatKind = { chatKindProvider?.invoke() ?: "AGENT" },
             sessionId = { sessionId },
             workspaceRoot = { projectDir },
             alwaysAllowedPrefixes = { alwaysAllowedPrefixes },
@@ -202,9 +235,30 @@ class AgentLoop(
         var round = 0
         var finalText = ""
         var totalToolCalls = 0
+        var providerRequestsCount = 0
+        var validToolExecutionsCount = 0
+        var malformedCallsCount = 0
+        var retriesCount = 0
+        var consecutiveProviderErrors = 0
+        var consecutiveMalformedCalls = 0
+        var consecutiveParseFailures = 0
+        var lastFailedParseArg: String? = null
         val executedToolCache = mutableMapOf<String, String>()
         val toolErrorCount = mutableMapOf<String, Int>()
+        val toolErrorStreak = mutableMapOf<String, Int>()
         val toolCallCounts = mutableMapOf<String, Int>()
+        val duplicateCallCount = mutableMapOf<String, Int>()
+        val executedToolHistory = mutableListOf<ExecutedToolRecord>()
+        var malformedRetriesInRound = 0
+        var softCheckpointTriggered = false
+        val deterministicFailures = mutableMapOf<String, String>()
+        var loopBreakerRecoveryAttempted = false
+        var lastMutationFailureReason: String? = null
+        var lastStateChangeDescription: String? = null
+        val stateChangingTools = setOf(
+            "workspace_write_file", "edit_file_slice", "create_file", "delete_folder",
+            "patch_file", "todo_write", "write_file", "workspace_shell"
+        )
 
         val startMs = System.currentTimeMillis()
         var latestHttpStatus = 200
@@ -213,12 +267,34 @@ class AgentLoop(
         var stoppedNotice: String? = null
         var autoContinuedLength = false
         var hasNudgedUnfinishedTodos = false
+        var hasRepairedMessageStructure = false
+        val triedModelIds = mutableSetOf<String>().apply { add(currentConfig.modelId) }
 
-        while (round < effectiveStepCap) {
+        agentLoop@ while (round < effectiveStepCap) {
             round++
+
+            // Mid-turn steering: inject user re-steer messages at step boundary
+            val steerMessage = pendingSteerMessageProvider?.invoke()
+            if (!steerMessage.isNullOrBlank()) {
+                messages.add(
+                    ChatMessage(
+                        id = "user_steer_${UUID.randomUUID()}",
+                        text = steerMessage,
+                        participant = Participant.USER
+                    )
+                )
+                try {
+                    android.util.Log.i("AgentLoop", "Injected mid-turn steer message at step boundary: $steerMessage")
+                } catch (_: Throwable) {}
+                val steerCategory = com.bit.agent.harness.engine.CapabilityIntentRouter.routeCategory(steerMessage, isOpenProject)
+                val steerTools = com.bit.agent.harness.engine.CapabilityIntentRouter.filterTools(tools, steerCategory, isOpenProject)
+                currentConfig = currentConfig.copy(tools = steerTools.ifEmpty { null })
+            }
+
             val textBuilder = StringBuilder()
             val thoughtBuilder = StringBuilder()
             val toolCallRequests = mutableListOf<StreamEvent.ToolCallRequest>()
+            val roundMalformedToolCalls = mutableListOf<StreamEvent.MalformedToolCall>()
 
             // Context compaction check: truncate large tool results when exceeding 70% budget
             val currentTokens = estimateTokens(messages, effectiveSystemPrompt)
@@ -241,14 +317,30 @@ class AgentLoop(
 
             while (attempt <= maxRetries && !streamSuccess) {
                 attempt++
+                providerRequestsCount++
+                if (maxProviderRequests > 0 && providerRequestsCount > maxProviderRequests) {
+                    exitReason = AgentLoopExitReason.STEP_CAP
+                    stoppedNotice = "Stopped: provider request limit reached ($maxProviderRequests)"
+                    break@agentLoop
+                }
+
                 textBuilder.clear()
                 thoughtBuilder.clear()
                 toolCallRequests.clear()
+                roundMalformedToolCalls.clear()
                 var streamStatusCode = 200
                 var streamErrorMsg: String? = null
+                var latestErrorObj: com.bit.api.GenerationError? = null
                 var isStreamError = false
                 var isTimeout = false
                 var isRateLimit = false
+
+                val activeToolNames = currentConfig.tools?.map { it.function.name } ?: emptyList()
+                val toolsLogLine = "tools: [${activeToolNames.joinToString(", ")}]"
+                try {
+                    android.util.Log.i("AgentLoop", toolsLogLine)
+                } catch (_: Throwable) {}
+                println(toolsLogLine)
 
                 try {
                     provider.generateResponse(messages, currentConfig).collect { event ->
@@ -266,6 +358,7 @@ class AgentLoop(
                             }
                             is StreamEvent.ToolCallRequest -> toolCallRequests.add(event)
                             is StreamEvent.ToolCallsRequest -> toolCallRequests.addAll(event.calls)
+                            is StreamEvent.MalformedToolCall -> roundMalformedToolCalls.add(event)
                             is StreamEvent.Finish -> {
                                 latestFinishReason = event.finishReason
                                 latestHttpStatus = event.httpStatusCode
@@ -274,6 +367,7 @@ class AgentLoop(
                             is StreamEvent.Error -> {
                                 isStreamError = true
                                 streamErrorMsg = event.message
+                                latestErrorObj = event.error
                                 when (val err = event.error) {
                                     is com.bit.api.GenerationError.Network -> {
                                         streamStatusCode = err.statusCode
@@ -292,10 +386,52 @@ class AgentLoop(
                     }
 
                     if (isStreamError) {
-                        val isRetryable = isRateLimit || isTimeout || streamStatusCode in 500..599
-                        if (isRetryable && attempt <= maxRetries) {
-                            val backoff = (1000L * (1 shl (attempt - 1))).coerceAtMost(8000L)
-                            kotlinx.coroutines.delay(backoff)
+                        if (!isRateLimit && !isTimeout) {
+                            consecutiveProviderErrors++
+                            if (consecutiveProviderErrors >= 3) {
+                                exitReason = AgentLoopExitReason.ERROR
+                                val reasonStr = streamErrorMsg ?: "Provider error"
+                                stoppedNotice = "Stopped: 3 consecutive provider errors ($reasonStr)"
+                                finalText = stoppedNotice ?: ""
+                                break@agentLoop
+                            }
+                        }
+
+                        val isInvalidFormat = streamStatusCode == 400 ||
+                            streamErrorMsg?.contains("invalid tool call", ignoreCase = true) == true ||
+                            streamErrorMsg?.contains("duplicate tool ids", ignoreCase = true) == true ||
+                            streamErrorMsg?.contains("tool_call_id", ignoreCase = true) == true ||
+                            streamErrorMsg?.contains("invalid_request_error", ignoreCase = true) == true
+
+                        if (isInvalidFormat && !hasRepairedMessageStructure) {
+                            hasRepairedMessageStructure = true
+                            val repaired = com.bit.api.util.HistoryMessageRepairer.repairChatMessageHistory(messages)
+                            val safe = if (repaired == messages) {
+                                com.bit.api.util.HistoryMessageRepairer.degradeCorruptedToolTurns(messages)
+                            } else repaired
+                            messages.clear()
+                            messages.addAll(safe)
+                            continue
+                        }
+
+                        val isTransientNetworkOr503 = isTimeout || streamStatusCode == 503 || (streamStatusCode == 0 && latestErrorObj is com.bit.api.GenerationError.Network)
+                        val allowedRetries = when {
+                            isTransientNetworkOr503 -> 1
+                            isRateLimit -> maxRetries
+                            else -> 2
+                        }
+                        if ((isTransientNetworkOr503 || isRateLimit || consecutiveProviderErrors < 3) && attempt <= allowedRetries) {
+                            retriesCount++
+                            val retrySec = (latestErrorObj as? com.bit.api.GenerationError.Network)?.retryAfterSeconds
+                            val backoffSchedule = listOf(1000L, 2000L, 4000L, 8000L, 16000L)
+                            val backoff = if (isRateLimit) {
+                                if (retrySec != null && retrySec > 0) (retrySec * 1000L).coerceIn(1000L, 60000L)
+                                else backoffSchedule.getOrElse(attempt - 1) { 16000L }
+                            } else {
+                                100L
+                            }
+                            onTextDelta?.invoke("\n[Connection lost, retrying...]\n")
+                            if (backoff > 0) kotlinx.coroutines.delay(backoff)
                             continue
                         }
                         if (isRateLimit) {
@@ -304,6 +440,12 @@ class AgentLoop(
                         } else if (isTimeout) {
                             exitReason = AgentLoopExitReason.TIMEOUT
                             stoppedNotice = "Stopped: request timed out"
+                        } else if (isTransientNetworkOr503) {
+                            exitReason = AgentLoopExitReason.PAUSED
+                            stoppedNotice = "Paused: no connection"
+                        } else if (isInvalidFormat) {
+                            exitReason = AgentLoopExitReason.ERROR
+                            stoppedNotice = "Stopped: Provider rejected message format. Conversation history was repaired; please try again."
                         } else {
                             exitReason = AgentLoopExitReason.ERROR
                             stoppedNotice = "Stopped: ${streamErrorMsg ?: "Provider error"}"
@@ -311,6 +453,7 @@ class AgentLoop(
                         streamSuccess = false
                         break
                     } else {
+                        consecutiveProviderErrors = 0
                         streamSuccess = true
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -318,12 +461,49 @@ class AgentLoop(
                     stoppedNotice = "Stopped: operation cancelled"
                     throw e
                 } catch (e: Exception) {
-                    val isTimeoutEx = e is java.net.SocketTimeoutException || e.message?.contains("timeout", ignoreCase = true) == true
-                    val isRateLimitEx = e.message?.contains("429") == true
-                    val isRetryable = isTimeoutEx || isRateLimitEx || attempt <= maxRetries
-                    if (isRetryable && attempt <= maxRetries) {
-                        val backoff = (1000L * (1 shl (attempt - 1))).coerceAtMost(8000L)
-                        kotlinx.coroutines.delay(backoff)
+                    val errMsg = e.message.orEmpty()
+                    val isTimeoutErr = errMsg.contains("timeout", ignoreCase = true)
+                    val isRateLimitErr = errMsg.contains("429")
+                    if (!isTimeoutErr && !isRateLimitErr) {
+                        consecutiveProviderErrors++
+                        if (consecutiveProviderErrors >= 3) {
+                            exitReason = AgentLoopExitReason.ERROR
+                            stoppedNotice = "Stopped: 3 consecutive provider errors (${e.message ?: "Provider error"})"
+                            break@agentLoop
+                        }
+                    }
+
+                    val isInvalidFormat = errMsg.contains("400") ||
+                        errMsg.contains("invalid tool call", ignoreCase = true) ||
+                        errMsg.contains("duplicate tool ids", ignoreCase = true) ||
+                        errMsg.contains("tool_call_id", ignoreCase = true) ||
+                        errMsg.contains("invalid_request_error", ignoreCase = true)
+
+                    if (isInvalidFormat && !hasRepairedMessageStructure) {
+                        hasRepairedMessageStructure = true
+                        val repaired = com.bit.api.util.HistoryMessageRepairer.repairChatMessageHistory(messages)
+                        val safe = if (repaired == messages) {
+                            com.bit.api.util.HistoryMessageRepairer.degradeCorruptedToolTurns(messages)
+                        } else repaired
+                        messages.clear()
+                        messages.addAll(safe)
+                        continue
+                    }
+
+                    val isTimeoutEx = e is java.net.SocketTimeoutException || errMsg.contains("timeout", ignoreCase = true)
+                    val isRateLimitEx = errMsg.contains("429")
+                    val isNetworkEx = isTimeoutEx || e is java.io.IOException || errMsg.contains("offline", ignoreCase = true) || errMsg.contains("no connection", ignoreCase = true) || errMsg.contains("503")
+                    val allowedExRetries = if (isNetworkEx) 1 else if (isRateLimitEx) maxRetries else 0
+                    if ((isNetworkEx || isRateLimitEx) && attempt <= allowedExRetries) {
+                        retriesCount++
+                        val backoffSchedule = listOf(1000L, 2000L, 4000L, 8000L, 16000L)
+                        val backoff = if (isRateLimitEx) {
+                            (2000L * (1 shl (attempt - 1))).coerceIn(2000L, 30000L)
+                        } else {
+                            100L
+                        }
+                        onTextDelta?.invoke("\n[Connection lost, retrying...]\n")
+                        if (backoff > 0) kotlinx.coroutines.delay(backoff)
                         continue
                     }
                     if (isTimeoutEx) {
@@ -332,6 +512,12 @@ class AgentLoop(
                     } else if (isRateLimitEx) {
                         exitReason = AgentLoopExitReason.RATE_LIMITED
                         stoppedNotice = "Stopped: provider rate limited (429)"
+                    } else if (errMsg.contains("offline", ignoreCase = true) || errMsg.contains("no connection", ignoreCase = true)) {
+                        exitReason = AgentLoopExitReason.PAUSED
+                        stoppedNotice = "Paused: no connection"
+                    } else if (isInvalidFormat) {
+                        exitReason = AgentLoopExitReason.ERROR
+                        stoppedNotice = "Stopped: Provider rejected message format. Conversation history was repaired; please try again."
                     } else {
                         exitReason = AgentLoopExitReason.ERROR
                         stoppedNotice = "Stopped: ${e.message ?: "Provider error"}"
@@ -363,6 +549,155 @@ class AgentLoop(
             }
 
             if (toolCallRequests.isEmpty()) {
+                val fullText = textBuilder.toString()
+                val toolDefsMap = (currentConfig.tools ?: tools.map { it.definition }).associateBy { it.function.name }
+                if (fullText.contains("<invoke") || fullText.contains("<function") ||
+                    fullText.contains("<dots_function_call") || fullText.contains("<function_call") ||
+                    fullText.contains("<ernie:tool_call") || fullText.contains("<ernie_tool_call") ||
+                    fullText.contains("<tool_call") || fullText.contains("<action") ||
+                    fullText.contains("DSML", ignoreCase = true) || fullText.contains("| invoke") || fullText.contains("｜ invoke")
+                ) {
+                    val xmlCalls = com.bit.api.util.ToolCallRepair.extractAllXmlToolCalls(fullText, toolDefsMap)
+                    if (xmlCalls.isNotEmpty()) {
+                        for ((repName, repArgs) in xmlCalls) {
+                            toolCallRequests.add(StreamEvent.ToolCallRequest(UUID.randomUUID().toString(), repName, repArgs))
+                        }
+                    } else {
+                        val recovered = com.bit.api.util.ToolCallRepair.extractToolCallFromRaw(fullText, toolDefsMap)
+                        if (recovered != null) {
+                            val (repName, repArgs) = recovered
+                            toolCallRequests.add(StreamEvent.ToolCallRequest(UUID.randomUUID().toString(), repName, repArgs))
+                        }
+                    }
+                    val cleanRemaining = com.bit.ui.components.markdown.MarkdownPreprocessor.stripRawToolCallTags(fullText).trim()
+                    textBuilder.clear()
+                    if (cleanRemaining.isNotEmpty()) {
+                        textBuilder.append(cleanRemaining)
+                    }
+                }
+            } else if (textBuilder.isNotEmpty()) {
+                val cleanRemaining = com.bit.ui.components.markdown.MarkdownPreprocessor.stripRawToolCallTags(textBuilder.toString()).trim()
+                textBuilder.clear()
+                if (cleanRemaining.isNotEmpty()) {
+                    textBuilder.append(cleanRemaining)
+                }
+            }
+
+            if (toolCallRequests.isEmpty()) {
+                if (roundMalformedToolCalls.isNotEmpty()) {
+                    val trulyMalformed = mutableListOf<StreamEvent.MalformedToolCall>()
+                    val toolDefsMap = (currentConfig.tools ?: tools.map { it.definition }).associateBy { it.function.name }
+
+                    for (malformed in roundMalformedToolCalls) {
+                        val repaired = com.bit.api.util.ToolCallRepair.extractToolCallFromRaw(malformed.rawSnippet, toolDefsMap)
+                        if (repaired != null) {
+                            val (repName, repArgs) = repaired
+                            toolCallRequests.add(StreamEvent.ToolCallRequest(UUID.randomUUID().toString(), repName, repArgs))
+                        } else {
+                            trulyMalformed.add(malformed)
+                        }
+                    }
+
+                    if (toolCallRequests.isNotEmpty()) {
+                        consecutiveMalformedCalls = 0
+                    } else if (trulyMalformed.isNotEmpty()) {
+                        malformedCallsCount += trulyMalformed.size
+                        consecutiveMalformedCalls++
+
+                        val isAutoModel = isAutoMode ||
+                            baseConfig?.modelId?.contains("auto", ignoreCase = true) == true ||
+                            baseConfig?.modelId?.contains("free", ignoreCase = true) == true ||
+                            baseConfig?.baseUrl?.contains("kilo", ignoreCase = true) == true ||
+                            baseConfig?.baseUrl?.contains("pollinations", ignoreCase = true) == true
+
+                        if (isAutoModel && consecutiveMalformedCalls >= 2) {
+                            val candidateModels = com.bit.api.free.FreeModelCatalog.ALL_FREE_MODELS
+                                .filter { it.supportsTools && it.id !in triedModelIds }
+                            val nextModel = candidateModels.firstOrNull()
+
+                            if (nextModel != null) {
+                                triedModelIds.add(nextModel.id)
+                                consecutiveMalformedCalls = 0
+                                malformedRetriesInRound = 0
+                                val newModelId = nextModel.id
+                                currentConfig = currentConfig.copy(modelId = newModelId)
+                                messages.removeAll { it.id.startsWith("user_malformed_") }
+                                val fallbackNotice = "Switched to fallback model ($newModelId) after 2 malformed tool calls. Continuing task."
+                                try {
+                                    android.util.Log.i("AgentLoop", fallbackNotice)
+                                } catch (_: Throwable) {}
+                                messages.add(
+                                    ChatMessage(
+                                        id = "sys_fallback_${UUID.randomUUID()}",
+                                        text = fallbackNotice,
+                                        participant = Participant.MODEL
+                                    )
+                                )
+                                continue
+                            } else {
+                                exitReason = AgentLoopExitReason.ERROR
+                                stoppedNotice = "Stopped: All tool-capable free models failed to produce valid tool calls. Please select a specific model or try another provider."
+                                finalText = stoppedNotice ?: ""
+                                break@agentLoop
+                            }
+                        } else if (!isAutoModel && consecutiveMalformedCalls >= 3) {
+                            exitReason = AgentLoopExitReason.ERROR
+                            stoppedNotice = "Stopped: 3 consecutive malformed tool calls. This model could not produce a valid tool call. Try another model."
+                            finalText = stoppedNotice ?: ""
+                            break@agentLoop
+                        }
+
+                        if (malformedRetriesInRound < 2) {
+                            malformedRetriesInRound++
+                            val firstErr = trulyMalformed.first()
+                            val specificFeedback = com.bit.api.util.ToolCallRepair.generateSpecificFeedback(
+                                toolName = null,
+                                rawSnippet = firstErr.rawSnippet,
+                                error = firstErr.error,
+                                toolDefinitions = toolDefsMap
+                            )
+                            messages.add(
+                                ChatMessage(
+                                    id = "user_malformed_${UUID.randomUUID()}",
+                                    text = specificFeedback,
+                                    participant = Participant.USER
+                                )
+                            )
+                            continue
+                        } else {
+                            if (isAutoModel) {
+                                val candidateModels = com.bit.api.free.FreeModelCatalog.ALL_FREE_MODELS
+                                    .filter { it.supportsTools && it.id !in triedModelIds }
+                                val nextModel = candidateModels.firstOrNull()
+                                if (nextModel != null) {
+                                    triedModelIds.add(nextModel.id)
+                                    consecutiveMalformedCalls = 0
+                                    malformedRetriesInRound = 0
+                                    val newModelId = nextModel.id
+                                    currentConfig = currentConfig.copy(modelId = newModelId)
+                                    messages.removeAll { it.id.startsWith("user_malformed_") }
+                                    val fallbackNotice = "Switched to fallback model ($newModelId). Continuing task."
+                                    try { android.util.Log.i("AgentLoop", fallbackNotice) } catch (_: Throwable) {}
+                                    messages.add(
+                                        ChatMessage(
+                                            id = "sys_fallback_${UUID.randomUUID()}",
+                                            text = fallbackNotice,
+                                            participant = Participant.MODEL
+                                        )
+                                    )
+                                    continue
+                                }
+                            }
+                            exitReason = AgentLoopExitReason.ERROR
+                            stoppedNotice = "This model could not produce a valid tool call. Try another model."
+                            finalText = stoppedNotice ?: ""
+                            break
+                        }
+                    }
+                } else {
+                    consecutiveMalformedCalls = 0
+                }
+
                 val unfinished = currentTodosProvider?.invoke()?.filter { !it.isCompleted }.orEmpty()
                 if (unfinished.isNotEmpty() && !hasNudgedUnfinishedTodos && round < effectiveStepCap) {
                     hasNudgedUnfinishedTodos = true
@@ -387,22 +722,159 @@ class AgentLoop(
             for (req in toolCallRequests) {
                 // Drop blank steps: never emit a UI step without a tool name
                 if (req.name.isBlank()) continue
+                try {
+                    android.util.Log.i("AgentLoop", "Round $round processing tool call: '${req.name}' args: ${req.arguments}")
+                } catch (_: Throwable) {}
 
-                // Loop budget check
+                // 1. Tool availability check
+                val isAskUser = req.name.equals("ask_user", ignoreCase = true)
+                val agentTool = toolMap[req.name]
+                if (!isAskUser && toolExecutor == null && agentTool == null) {
+                    val available = toolMap.keys.sorted().joinToString(", ")
+                    val unknownMsg = "Unknown tool '${req.name}'. Available tools: [$available]. Use one of the available tools."
+                    onStepFinished?.invoke(req.name, false, unknownMsg, req.arguments)
+                    steps.add(AgentLoopStep(round, req.name, req.arguments, unknownMsg, false, 0L))
+                    val tc = ToolCallData(req.name, req.arguments, unknownMsg, req.id)
+                    messages.add(ChatMessage(id = "${Constants.TOOL_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.MODEL, toolCall = tc))
+                    messages.add(ChatMessage(id = "${Constants.RESULT_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.USER, toolCall = tc))
+                    continue
+                }
+
+                // 2. Safe JSON argument repair & Schema validation
+                val repairResult = com.bit.api.util.ToolCallRepair.repair(
+                    toolName = req.name,
+                    rawArgs = req.arguments,
+                    schema = agentTool?.definition
+                )
+
+                if (repairResult is com.bit.api.util.ToolCallRepair.RepairResult.Failure && repairResult.missingField != null) {
+                    val requiredParams = if (isAskUser) emptyList() else agentTool?.definition?.function?.parameters?.required.orEmpty()
+                    val hint = com.bit.api.util.ToolFailurePolicy.emptyArgumentsHint(req.name, req.arguments, requiredParams)
+                        ?: "Tool '${req.name}' received empty or missing required arguments. Put the values inside the arguments object, for example {\"${requiredParams.firstOrNull() ?: repairResult.missingField}\": ...}. Required: [${requiredParams.joinToString(", ")}]."
+                    onStepFinished?.invoke(req.name, false, hint, req.arguments)
+                    steps.add(AgentLoopStep(round, req.name, req.arguments, hint, false, 0L))
+                    val tc = ToolCallData(req.name, req.arguments, hint, req.id)
+                    messages.add(ChatMessage(id = "${Constants.TOOL_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.MODEL, toolCall = tc))
+                    messages.add(ChatMessage(id = "${Constants.RESULT_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.USER, toolCall = tc))
+                    continue
+                }
+
+                val (repairedArgs, parseError) = when (repairResult) {
+                    is com.bit.api.util.ToolCallRepair.RepairResult.Success -> {
+                        repairResult.repairedJson to null
+                    }
+                    is com.bit.api.util.ToolCallRepair.RepairResult.Failure -> {
+                        req.arguments to repairResult.reason
+                    }
+                }
+
+                if (parseError != null) {
+                    if (lastFailedParseArg == req.arguments) {
+                        consecutiveParseFailures++
+                    } else {
+                        consecutiveParseFailures = 1
+                        lastFailedParseArg = req.arguments
+                    }
+
+                    if (consecutiveParseFailures >= 3) {
+                        val errorNotice = "Stopped: Failed to parse tool call arguments 3 consecutive times for '${req.name}': $parseError"
+                        onStepFinished?.invoke(req.name, false, errorNotice, req.arguments)
+                        steps.add(AgentLoopStep(round, req.name, req.arguments, errorNotice, false, 0L))
+                        val tc = ToolCallData(req.name, req.arguments, errorNotice, req.id)
+                        messages.add(ChatMessage(id = "${Constants.TOOL_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.MODEL, toolCall = tc))
+                        messages.add(ChatMessage(id = "${Constants.RESULT_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.USER, toolCall = tc))
+                        stoppedNotice = errorNotice
+                        finalText = errorNotice
+                        currentConfig = currentConfig.copy(tools = null)
+                        break@agentLoop
+                    } else {
+                        val toolDefsMap = (currentConfig.tools ?: tools.map { it.definition }).associateBy { it.function.name }
+                        val retryFeedback = com.bit.api.util.ToolCallRepair.generateSpecificFeedback(
+                            toolName = req.name,
+                            rawSnippet = req.arguments,
+                            error = parseError,
+                            toolDefinitions = toolDefsMap
+                        )
+                        onStepFinished?.invoke(req.name, false, retryFeedback, req.arguments)
+                        steps.add(AgentLoopStep(round, req.name, req.arguments, retryFeedback, false, 0L))
+                        val tc = ToolCallData(req.name, req.arguments, retryFeedback, req.id)
+                        messages.add(ChatMessage(id = "${Constants.TOOL_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.MODEL, toolCall = tc))
+                        messages.add(ChatMessage(id = "${Constants.RESULT_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.USER, toolCall = tc))
+                        continue
+                    }
+                } else {
+                    consecutiveParseFailures = 0
+                    lastFailedParseArg = null
+                }
+
+                val requiredParams = if (isAskUser) emptyList() else agentTool?.definition?.function?.parameters?.required.orEmpty()
+                val missingParams = mutableListOf<String>()
+                if (requiredParams.isNotEmpty()) {
+                    val parsedObj = runCatching { org.json.JSONObject(repairedArgs) }.getOrNull()
+                    if (parsedObj == null || parsedObj.length() == 0) {
+                        missingParams.addAll(requiredParams)
+                    } else {
+                        for (r in requiredParams) {
+                            if (!parsedObj.has(r) || parsedObj.optString(r).isBlank()) {
+                                missingParams.add(r)
+                            }
+                        }
+                    }
+                }
+                if (missingParams.isNotEmpty()) {
+                    val hint = com.bit.api.util.ToolFailurePolicy.emptyArgumentsHint(req.name, req.arguments, requiredParams)
+                        ?: "Tool '${req.name}' received empty or missing required arguments. Put the values inside the arguments object, for example {\"${requiredParams.first()}\": ...}. Required: [${requiredParams.joinToString(", ")}]."
+                    onStepFinished?.invoke(req.name, false, hint, req.arguments)
+                    steps.add(AgentLoopStep(round, req.name, req.arguments, hint, false, 0L))
+                    val tc = ToolCallData(req.name, req.arguments, hint, req.id)
+                    messages.add(ChatMessage(id = "${Constants.TOOL_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.MODEL, toolCall = tc))
+                    messages.add(ChatMessage(id = "${Constants.RESULT_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.USER, toolCall = tc))
+                    continue
+                }
+
                 totalToolCalls++
-                if (totalToolCalls > effectiveMaxToolCalls) {
+
+                // Hard ceiling check (tool call limit or execution timeout)
+                val elapsedSoFar = System.currentTimeMillis() - startMs
+                if (hardCeilingTimeoutMs > 0 && elapsedSoFar >= hardCeilingTimeoutMs) {
+                    currentConfig = currentConfig.copy(tools = null)
+                    exitReason = AgentLoopExitReason.TIMEOUT
+                    stoppedNotice = "Time limit reached"
+                    break@agentLoop
+                }
+
+                if (effectiveHardCeiling != Int.MAX_VALUE && validToolExecutionsCount >= effectiveHardCeiling) {
                     currentConfig = currentConfig.copy(tools = null)
                     exitReason = AgentLoopExitReason.TOOL_BUDGET
-                    stoppedNotice = "Stopped: tool budget reached ($effectiveMaxToolCalls)"
-                    break
+                    stoppedNotice = "Stopped: tool budget reached ($effectiveHardCeiling)."
+                    break@agentLoop
+                }
+
+                // Soft limit check: auto-checkpoint and continue toward completion without interrupting user
+                if (totalToolCalls >= effectiveSoftLimit && !softCheckpointTriggered) {
+                    softCheckpointTriggered = true
+                    messages.add(
+                        ChatMessage(
+                            id = "asst_cp_${UUID.randomUUID()}",
+                            text = "[Checkpoint: reached $effectiveSoftLimit tool calls. Auto-checkpointing progress and continuing...]",
+                            participant = Participant.MODEL
+                        )
+                    )
+                    messages.add(
+                        ChatMessage(
+                            id = "user_cp_${UUID.randomUUID()}",
+                            text = "Continue working toward the goal. Finish remaining steps or provide final answer.",
+                            participant = Participant.USER
+                        )
+                    )
                 }
 
                 // ask_user rules: reject on general/news queries or generic workspace boilerplate
                 if (req.name.equals("ask_user", ignoreCase = true)) {
                     val questionText = try {
-                        JSONObject(req.arguments).optString("question").ifBlank { req.arguments }
+                        JSONObject(repairedArgs).optString("question").ifBlank { repairedArgs }
                     } catch (_: Exception) {
-                        req.arguments
+                        repairedArgs
                     }
                     val isGenericWorkspaceQuestion = questionText.contains("workspace", ignoreCase = true) ||
                         questionText.contains("create a new file", ignoreCase = true) ||
@@ -411,9 +883,9 @@ class AgentLoop(
 
                     if (isGeneralOrNews || isGenericWorkspaceQuestion) {
                         val rejectionMsg = "Clarification is not permitted for general Q&A or news queries. Please provide a direct, comprehensive final answer now using the available search results."
-                        onStepFinished?.invoke(req.name, false, rejectionMsg, req.arguments)
-                        steps.add(AgentLoopStep(round, req.name, req.arguments, rejectionMsg, false, 0L))
-                        val tc = ToolCallData(req.name, req.arguments, rejectionMsg, req.id)
+                        onStepFinished?.invoke(req.name, false, rejectionMsg, repairedArgs)
+                        steps.add(AgentLoopStep(round, req.name, repairedArgs, rejectionMsg, false, 0L))
+                        val tc = ToolCallData(req.name, repairedArgs, rejectionMsg, req.id)
                         messages.add(ChatMessage(id = "${Constants.TOOL_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.MODEL, toolCall = tc))
                         messages.add(ChatMessage(id = "${Constants.RESULT_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.USER, toolCall = tc))
                         currentConfig = currentConfig.copy(tools = null)
@@ -421,22 +893,73 @@ class AgentLoop(
                     }
                 }
 
-                // Dedupe: same tool + normalized args already executed -> return cached result and cut off loop
-                val callKey = normalizeToolKey(req.name, req.arguments)
-                if (executedToolCache.containsKey(callKey)) {
+                // Dedupe: consecutive identical tool + normalized args returns cached result
+                val callKey = normalizeToolKey(req.name, repairedArgs)
+                val isConsecutiveRepeat = (executedToolHistory.lastOrNull()?.let { normalizeToolKey(it.name, it.args) } == callKey)
+                val dupCount = if (isConsecutiveRepeat) (duplicateCallCount[callKey] ?: 1) + 1 else 1
+                duplicateCallCount[callKey] = dupCount
+
+                if (dupCount >= 3 && executedToolCache.containsKey(callKey)) {
+                    if (!loopBreakerRecoveryAttempted) {
+                        loopBreakerRecoveryAttempted = true
+                        duplicateCallCount[callKey] = 2
+                        toolErrorStreak.clear()
+                        val reasonClause = if (!lastMutationFailureReason.isNullOrBlank()) {
+                            " The edit did not apply because: $lastMutationFailureReason."
+                        } else ""
+                        val correctiveMsg = "Your last calls repeated with no change.$reasonClause Try a different approach."
+                        try { android.util.Log.w("AgentLoop", "Loop breaker (consecutive duplicate). Injecting: $correctiveMsg") } catch (_: Throwable) {}
+                        messages.add(
+                            ChatMessage(
+                                id = "user_corrective_${UUID.randomUUID()}",
+                                text = correctiveMsg,
+                                participant = Participant.USER
+                            )
+                        )
+                        currentConfig = currentConfig.copy(tools = initialTools)
+                        continue
+                    } else {
+                        currentConfig = currentConfig.copy(tools = null)
+                        exitReason = AgentLoopExitReason.TOOL_BUDGET
+                        stoppedNotice = "Stopped: repeated steps · loop detected (tool '${req.name}' repeated 3 times with identical result)"
+                        finalText = ""
+                        break@agentLoop
+                    }
+                }
+
+                if (dupCount == 2 && executedToolCache.containsKey(callKey)) {
                     val cached = executedToolCache[callKey] ?: ""
-                    val cachedNotice = "You already have this information above (already executed with identical arguments); synthesize your final answer.\n$cached"
-                    onStepFinished?.invoke(req.name, true, cachedNotice, req.arguments)
-                    steps.add(AgentLoopStep(round, req.name, req.arguments, cachedNotice, true, 0L))
-                    val tc = ToolCallData(req.name, req.arguments, cachedNotice, req.id)
+                    val cachedNotice = if (!lastStateChangeDescription.isNullOrBlank()) {
+                        "File state changed since earlier step ($lastStateChangeDescription); latest result:\n$cached"
+                    } else {
+                        "You already have this information above (already executed with identical arguments); synthesize your final answer.\n$cached"
+                    }
+                    onStepFinished?.invoke(req.name, true, cachedNotice, repairedArgs)
+                    steps.add(AgentLoopStep(round, req.name, repairedArgs, cachedNotice, true, 0L))
+                    val tc = ToolCallData(req.name, repairedArgs, cachedNotice, req.id)
                     messages.add(ChatMessage(id = "${Constants.TOOL_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.MODEL, toolCall = tc))
                     messages.add(ChatMessage(id = "${Constants.RESULT_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.USER, toolCall = tc))
-                    // Circuit breaker: disable tools immediately to prevent repetitive looping
-                    currentConfig = currentConfig.copy(tools = null)
+                    executedToolHistory.add(ExecutedToolRecord(req.name, repairedArgs, cached, true))
+                    if (isGeneralOrNews) {
+                        currentConfig = currentConfig.copy(tools = null)
+                    }
                     continue
                 }
 
-                onStepStarted?.invoke(req.name, req.arguments)
+                // Deterministic failure check: reject unchanged retry of deterministic call failure
+                val callSignature = com.bit.api.util.ToolFailurePolicy.toolCallSignature(req.name, repairedArgs)
+                deterministicFailures[callSignature]?.let { previousHint ->
+                    val blockedNotice = "Blocked unchanged retry: this exact ${req.name} call already failed deterministically. $previousHint Change the inputs or inspect current state before retrying."
+                    onStepFinished?.invoke(req.name, false, blockedNotice, repairedArgs)
+                    steps.add(AgentLoopStep(round, req.name, repairedArgs, blockedNotice, false, 0L))
+                    val tc = ToolCallData(req.name, repairedArgs, blockedNotice, req.id)
+                    messages.add(ChatMessage(id = "${Constants.TOOL_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.MODEL, toolCall = tc))
+                    messages.add(ChatMessage(id = "${Constants.RESULT_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.USER, toolCall = tc))
+                    continue
+                }
+
+                val stepStartMs = android.os.SystemClock.elapsedRealtime()
+                onStepStarted?.invoke(req.name, repairedArgs)
                 val callCount = (toolCallCounts[req.name] ?: 0) + 1
                 toolCallCounts[req.name] = callCount
                 if (isSlm && callCount >= 2) {
@@ -444,10 +967,10 @@ class AgentLoop(
                 }
 
                 val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    sharedToolExecutor.execute(req.name, req.arguments) {
+                    sharedToolExecutor.execute(req.name, repairedArgs) {
                         val obs = when {
-                            toolExecutor != null -> toolExecutor.invoke(req.name, req.arguments)
-                            toolMap.containsKey(req.name) -> toolMap[req.name]!!.execute(req.arguments)
+                            toolExecutor != null -> toolExecutor.invoke(req.name, repairedArgs)
+                            toolMap.containsKey(req.name) -> toolMap[req.name]!!.execute(repairedArgs)
                             else -> ToolObservation.error(
                                 summary = "Unknown tool '${req.name}'",
                                 recoveryHint = "Use available tools."
@@ -458,22 +981,24 @@ class AgentLoop(
                     }
                 }
 
+                val elapsedStepMs = (android.os.SystemClock.elapsedRealtime() - stepStartMs).coerceAtLeast(1L)
+                val durationMs = if (outcome.durationMs > 0) outcome.durationMs else elapsedStepMs
+
                 if (outcome.isDenied) {
                     val deniedMsg = outcome.result
-                    onStepFinished?.invoke(req.name, false, deniedMsg, req.arguments)
-                    steps.add(AgentLoopStep(round, req.name, req.arguments, deniedMsg, false, 0L))
-                    val tc = ToolCallData(req.name, req.arguments, deniedMsg, req.id)
+                    onStepFinished?.invoke(req.name, false, deniedMsg, repairedArgs)
+                    steps.add(AgentLoopStep(round, req.name, repairedArgs, deniedMsg, false, durationMs))
+                    val tc = ToolCallData(req.name, repairedArgs, deniedMsg, req.id)
                     messages.add(ChatMessage(id = "${Constants.TOOL_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.MODEL, toolCall = tc))
                     messages.add(ChatMessage(id = "${Constants.RESULT_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.USER, toolCall = tc))
                     continue
                 }
-
-                val durationMs = outcome.durationMs
                 var resultPayload = outcome.result
                 val isSuccess = outcome.success
 
-                // Empty / Error result guidance
-                val isZeroResults = !isSuccess || resultPayload.contains("\"totalResults\":0") || resultPayload.contains("0 results found")
+                // Empty / Zero search results guidance
+                val isSearchTool = req.name.contains("search", ignoreCase = true) || req.name.contains("web", ignoreCase = true)
+                val isZeroResults = isSearchTool && (resultPayload.contains("\"totalResults\":0") || resultPayload.contains("0 results found"))
                 if (isZeroResults) {
                     val errCount = (toolErrorCount[req.name] ?: 0) + 1
                     toolErrorCount[req.name] = errCount
@@ -485,15 +1010,211 @@ class AgentLoop(
                     }
                 }
 
-                executedToolCache[callKey] = resultPayload
+                // Auth-gated or empty web response handling
+                val isWebTool = req.name.contains("fetch", ignoreCase = true) || req.name.contains("web", ignoreCase = true)
+                val isAuthBlocked = isWebTool && (
+                    resultPayload.contains("401 Unauthorized", ignoreCase = true) ||
+                    resultPayload.contains("403 Forbidden", ignoreCase = true) ||
+                    resultPayload.contains("Sign in - Google Accounts", ignoreCase = true) ||
+                    resultPayload.contains("login required", ignoreCase = true) ||
+                    resultPayload.contains("CAPTCHA", ignoreCase = true) ||
+                    (resultPayload.isBlank() || resultPayload.trim() == "{}")
+                )
+                if (isAuthBlocked) {
+                    val authNotice = "\n[Auth Wall or Empty Response: Target URL requires authentication or returned empty. Report this directly to the user and request credentials or alternative URL; do not loop.]"
+                    if (!resultPayload.contains("[Auth Wall")) {
+                        resultPayload += authNotice
+                    }
+                    currentConfig = currentConfig.copy(tools = null) // Prevent repetitive loops
+                }
 
-                onStepFinished?.invoke(req.name, isSuccess, resultPayload, req.arguments)
+                executedToolHistory.add(ExecutedToolRecord(req.name, repairedArgs, resultPayload, isSuccess))
+
+                // Cache invalidation & state tracking on mutation/shell
+                val isMutation = isFileMutationTool(req.name)
+                val isShell = isShellTool(req.name)
+
+                if (isShell) {
+                    val fileToolPrefixes = setOf(
+                        "workspace_read_file:", "read_file:", "read_slice:", "workspace_list_files:",
+                        "list_dir:", "list_files:", "glob:", "grep:", "search_code:", "file_info:"
+                    )
+                    executedToolCache.keys.removeAll { key ->
+                        fileToolPrefixes.any { prefix -> key.startsWith(prefix) }
+                    }
+                    duplicateCallCount.keys.removeAll { key ->
+                        fileToolPrefixes.any { prefix -> key.startsWith(prefix) }
+                    }
+                    lastStateChangeDescription = "Shell command executed"
+                } else if (isMutation) {
+                    val touchedPaths = extractTouchedPaths(repairedArgs)
+                    for (p in touchedPaths) {
+                        val normP = p.trim().lowercase().removePrefix("/workspace/").removePrefix("workspace/").removePrefix("./")
+                        val fileName = File(normP).name.lowercase()
+                        executedToolCache.keys.removeAll { key ->
+                            val kLower = key.lowercase()
+                            kLower.contains(normP) || (fileName.isNotEmpty() && kLower.contains(fileName))
+                        }
+                        duplicateCallCount.keys.removeAll { key ->
+                            val kLower = key.lowercase()
+                            kLower.contains(normP) || (fileName.isNotEmpty() && kLower.contains(fileName))
+                        }
+                    }
+                    val normName = req.name.lowercase().trim()
+                    if (normName.contains("create") || normName.contains("delete") || normName.contains("move")) {
+                        val listPrefixes = setOf("workspace_list_files:", "list_dir:", "list_files:", "glob:")
+                        executedToolCache.keys.removeAll { key -> listPrefixes.any { key.startsWith(it) } }
+                        duplicateCallCount.keys.removeAll { key -> listPrefixes.any { key.startsWith(it) } }
+                    }
+
+                    if (isSuccess && !resultPayload.startsWith("NOT applied:")) {
+                        val pathDesc = touchedPaths.firstOrNull()?.let { File(it).name } ?: "file"
+                        lastStateChangeDescription = "Modified $pathDesc"
+                        lastMutationFailureReason = null
+                    } else {
+                        val reason = resultPayload.removePrefix("NOT applied:").removePrefix("Tool ").lines().firstOrNull()?.trim() ?: "edit rejected"
+                        lastMutationFailureReason = reason
+                    }
+                }
+
+                // Loop breaker: Identical error repeated 3 times consecutively, or identical success repeated 3 times
+                // Loop breaker: Alternating repetitive cycle A -> B -> A -> B
+                if (executedToolHistory.size >= 4) {
+                    val n = executedToolHistory.size
+                    val r0 = executedToolHistory[n - 4]
+                    val r1 = executedToolHistory[n - 3]
+                    val r2 = executedToolHistory[n - 2]
+                    val r3 = executedToolHistory[n - 1]
+                    val k0 = normalizeToolKey(r0.name, r0.args)
+                    val k1 = normalizeToolKey(r1.name, r1.args)
+                    val k2 = normalizeToolKey(r2.name, r2.args)
+                    val k3 = normalizeToolKey(r3.name, r3.args)
+                    if (k0 == k2 && k1 == k3 && k0 != k1) {
+                        if (!loopBreakerRecoveryAttempted) {
+                            loopBreakerRecoveryAttempted = true
+                            duplicateCallCount.clear()
+                            toolErrorStreak.clear()
+                            val reasonClause = if (!lastMutationFailureReason.isNullOrBlank()) {
+                                " The edit did not apply because: $lastMutationFailureReason."
+                            } else ""
+                            val correctiveMsg = "Your last calls repeated in an alternating cycle with no progress.$reasonClause Try a different approach."
+                            try { android.util.Log.w("AgentLoop", "Loop breaker (alternating cycle). Injecting: $correctiveMsg") } catch (_: Throwable) {}
+                            messages.add(
+                                ChatMessage(
+                                    id = "user_corrective_${UUID.randomUUID()}",
+                                    text = correctiveMsg,
+                                    participant = Participant.USER
+                                )
+                            )
+                            currentConfig = currentConfig.copy(tools = initialTools)
+                            continue
+                        } else {
+                            currentConfig = currentConfig.copy(tools = null)
+                            exitReason = AgentLoopExitReason.TOOL_BUDGET
+                            stoppedNotice = "Stopped: repeated steps · alternating repetitive cycle"
+                            finalText = ""
+                            break@agentLoop
+                        }
+                    }
+                }
+
+                if (!isSuccess) {
+                    com.bit.api.util.ToolFailurePolicy.immutableToolFailureHint(false, resultPayload)?.let { hint ->
+                        deterministicFailures[callSignature] = hint
+                    }
+                    val requiredParams = if (isAskUser) emptyList() else agentTool?.definition?.function?.parameters?.required.orEmpty()
+                    val emptyHint = com.bit.api.util.ToolFailurePolicy.emptyArgumentsHint(req.name, repairedArgs, requiredParams)
+                    if (emptyHint != null && !resultPayload.startsWith(emptyHint)) {
+                        resultPayload = "$emptyHint\n$resultPayload"
+                    }
+
+                    val errSig = "${req.name}:${outcome.result.take(80)}"
+                    val errStreak = (toolErrorStreak[errSig] ?: 0) + 1
+                    toolErrorStreak[errSig] = errStreak
+                    if (errStreak >= 3) {
+                        if (!loopBreakerRecoveryAttempted) {
+                            loopBreakerRecoveryAttempted = true
+                            toolErrorStreak[errSig] = 2
+                            duplicateCallCount.clear()
+                            val reasonClause = if (!lastMutationFailureReason.isNullOrBlank()) {
+                                " The edit did not apply because: $lastMutationFailureReason."
+                            } else " Tool failed repeatedly."
+                            val correctiveMsg = "Your last 3 calls failed with the same error.$reasonClause Try a different approach."
+                            try { android.util.Log.w("AgentLoop", "Loop breaker (error streak). Injecting: $correctiveMsg") } catch (_: Throwable) {}
+                            messages.add(
+                                ChatMessage(
+                                    id = "user_corrective_${UUID.randomUUID()}",
+                                    text = correctiveMsg,
+                                    participant = Participant.USER
+                                )
+                            )
+                            currentConfig = currentConfig.copy(tools = initialTools)
+                            continue
+                        } else {
+                            currentConfig = currentConfig.copy(tools = null)
+                            exitReason = AgentLoopExitReason.TOOL_BUDGET
+                            stoppedNotice = "Stopped: repeated steps · failed with the same error 3 times consecutively"
+                            finalText = ""
+                            break@agentLoop
+                        }
+                    }
+                } else {
+                    toolErrorStreak.clear()
+
+                    // Loop breaker: do not count identical results if a write happened between them
+                    val lastWriteIndex = executedToolHistory.indexOfLast { isFileMutationTool(it.name) || isShellTool(it.name) }
+                    val historySinceLastWrite = if (lastWriteIndex >= 0 && lastWriteIndex < executedToolHistory.size - 1) {
+                        executedToolHistory.subList(lastWriteIndex + 1, executedToolHistory.size)
+                    } else if (lastWriteIndex >= 0) {
+                        emptyList()
+                    } else {
+                        executedToolHistory
+                    }
+
+                    val identicalCount = historySinceLastWrite.count { it.success && normalizeToolKey(it.name, it.args) == callKey && it.result == resultPayload }
+                    if (identicalCount >= 3) {
+                        if (!loopBreakerRecoveryAttempted) {
+                            loopBreakerRecoveryAttempted = true
+                            duplicateCallCount.clear()
+                            toolErrorStreak.clear()
+                            val reasonClause = if (!lastMutationFailureReason.isNullOrBlank()) {
+                                " The edit did not apply because: $lastMutationFailureReason."
+                            } else ""
+                            val correctiveMsg = "Your last calls repeated with no change.$reasonClause Try a different approach."
+                            try { android.util.Log.w("AgentLoop", "Loop breaker (identical success). Injecting: $correctiveMsg") } catch (_: Throwable) {}
+                            messages.add(
+                                ChatMessage(
+                                    id = "user_corrective_${UUID.randomUUID()}",
+                                    text = correctiveMsg,
+                                    participant = Participant.USER
+                                )
+                            )
+                            currentConfig = currentConfig.copy(tools = initialTools)
+                            continue
+                        } else {
+                            currentConfig = currentConfig.copy(tools = null)
+                            exitReason = AgentLoopExitReason.TOOL_BUDGET
+                            stoppedNotice = "Stopped: repeated steps · loop detected (tool '${req.name}' repeated 3 times with identical result)"
+                            finalText = ""
+                            break@agentLoop
+                        }
+                    }
+                }
+
+                if (isSuccess) {
+                    validToolExecutionsCount++
+                    if (!isMutation && !isShell) {
+                        executedToolCache[callKey] = resultPayload
+                    }
+                }
+
+                onStepFinished?.invoke(req.name, isSuccess, resultPayload, repairedArgs)
 
                 steps.add(
                     AgentLoopStep(
                         round = round,
                         toolName = req.name,
-                        arguments = req.arguments,
+                        arguments = repairedArgs,
                         result = resultPayload,
                         success = isSuccess,
                         durationMs = durationMs
@@ -502,12 +1223,20 @@ class AgentLoop(
 
                 val tc = ToolCallData(
                     toolName = req.name,
-                    arguments = req.arguments,
+                    arguments = repairedArgs,
                     result = resultPayload,
                     toolCallId = req.id
                 )
                 messages.add(ChatMessage(id = "${Constants.TOOL_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.MODEL, toolCall = tc))
                 messages.add(ChatMessage(id = "${Constants.RESULT_MSG_PREFIX}${UUID.randomUUID()}", text = "", participant = Participant.USER, toolCall = tc))
+
+                // Auth-gated URLs: if a fetch returns a login wall or empty, stop looping and ask user
+                if (req.name.contains("fetch", ignoreCase = true) && 
+                    (resultPayload.contains("login wall", ignoreCase = true) || 
+                     resultPayload.contains("Access restricted", ignoreCase = true) ||
+                     resultPayload.contains("authentication required", ignoreCase = true))) {
+                    currentConfig = currentConfig.copy(tools = null)
+                }
 
                 // Router / Synthesis for plain questions: disable tools after web search succeeds
                 if (isGeneralOrNews && (req.name.contains("search", ignoreCase = true) || req.name.contains("web", ignoreCase = true)) && isSuccess && !isZeroResults) {
@@ -515,34 +1244,37 @@ class AgentLoop(
                 }
             }
 
-            if (totalToolCalls >= effectiveMaxToolCalls || round >= effectiveStepCap - 1) {
+            if ((effectiveHardCeiling != Int.MAX_VALUE && totalToolCalls >= effectiveHardCeiling) || (effectiveStepCap != Int.MAX_VALUE && round >= effectiveStepCap - 1)) {
                 currentConfig = currentConfig.copy(tools = null)
             }
         }
 
         if (exitReason == AgentLoopExitReason.FINAL_ANSWER) {
-            if (round >= effectiveStepCap && finalText.isBlank()) {
+            if (effectiveStepCap != Int.MAX_VALUE && round >= effectiveStepCap && finalText.isBlank()) {
                 exitReason = AgentLoopExitReason.STEP_CAP
-                stoppedNotice = "Stopped: hit the step limit ($effectiveStepCap)"
-            } else if (totalToolCalls >= effectiveMaxToolCalls && finalText.isBlank()) {
-                exitReason = AgentLoopExitReason.TOOL_BUDGET
-                stoppedNotice = "Stopped: tool budget reached ($effectiveMaxToolCalls)"
+                if (stepCap != null) {
+                    stoppedNotice = "Stopped: hit the step limit ($effectiveStepCap)"
+                    finalText = stoppedNotice ?: ""
+                }
             } else if (steps.isNotEmpty() && finalText.isBlank()) {
-                // Empty final text fallback: retry once with tools disabled
+                // Step 1: Retry once with injected system nudge
                 messages.add(
                     ChatMessage(
                         id = "user_fallback_${UUID.randomUUID()}",
-                        text = "Continue and give your result based on the tool outputs above.",
+                        text = "Synthesize a clear, direct answer and plan for the user based on the tool results above.",
                         participant = Participant.USER
                     )
                 )
                 val retryTextBuilder = StringBuilder()
                 val retryThoughtBuilder = StringBuilder()
                 try {
-                    provider.generateResponse(messages, currentConfig.copy(tools = null)).collect { event ->
+                    provider.generateResponse(messages, currentConfig).collect { event ->
                         if (event is StreamEvent.TextChunk) {
-                            retryTextBuilder.append(event.text)
-                            onTextDelta?.invoke(event.text)
+                            val clean = com.bit.ui.components.markdown.MarkdownPreprocessor.stripRawToolCallTags(event.text)
+                            if (clean.isNotEmpty()) {
+                                retryTextBuilder.append(clean)
+                                onTextDelta?.invoke(clean)
+                            }
                         } else if (event is StreamEvent.ThoughtChunk) {
                             retryThoughtBuilder.append(event.thought)
                             onThoughtDelta?.invoke(event.thought, retryThoughtBuilder.toString())
@@ -551,21 +1283,70 @@ class AgentLoop(
                             latestHttpStatus = event.httpStatusCode
                         }
                     }
-                    finalText = retryTextBuilder.toString().trim()
+                    finalText = com.bit.ui.components.markdown.MarkdownPreprocessor.stripRawToolCallTags(retryTextBuilder.toString()).trim()
                 } catch (_: Exception) {}
 
+                // Step 2: On a second empty response, in Auto mode switch to the next model and retry
+                val isAutoModel = isAutoMode ||
+                    baseConfig?.modelId?.contains("auto", ignoreCase = true) == true ||
+                    baseConfig?.modelId?.contains("free", ignoreCase = true) == true ||
+                    baseConfig?.baseUrl?.contains("kilo", ignoreCase = true) == true ||
+                    baseConfig?.baseUrl?.contains("pollinations", ignoreCase = true) == true
+
+                if (finalText.isBlank() && isAutoModel) {
+                    val candidateModels = com.bit.api.free.FreeModelCatalog.ALL_FREE_MODELS
+                        .filter { it.supportsTools && it.id !in triedModelIds }
+                    val nextModel = candidateModels.firstOrNull()
+                    if (nextModel != null) {
+                        triedModelIds.add(nextModel.id)
+                        val newModelId = nextModel.id
+                        currentConfig = currentConfig.copy(modelId = newModelId)
+                        val retry2TextBuilder = StringBuilder()
+                        try {
+                            provider.generateResponse(messages, currentConfig).collect { event ->
+                                if (event is StreamEvent.TextChunk) {
+                                    val clean = com.bit.ui.components.markdown.MarkdownPreprocessor.stripRawToolCallTags(event.text)
+                                    if (clean.isNotEmpty()) {
+                                        retry2TextBuilder.append(clean)
+                                        onTextDelta?.invoke(clean)
+                                    }
+                                } else if (event is StreamEvent.Finish) {
+                                    latestFinishReason = event.finishReason
+                                    latestHttpStatus = event.httpStatusCode
+                                }
+                            }
+                            finalText = com.bit.ui.components.markdown.MarkdownPreprocessor.stripRawToolCallTags(retry2TextBuilder.toString()).trim()
+                        } catch (_: Exception) {}
+                    }
+                }
+
+                // Step 3: If still empty after fallback, exit cleanly with EMPTY_RESPONSE and NO synthetic assistant text
                 if (finalText.isBlank()) {
                     exitReason = AgentLoopExitReason.EMPTY_RESPONSE
-                    stoppedNotice = "Stopped: model returned empty response after tools"
+                    stoppedNotice = null
+                    finalText = ""
                 }
             }
         }
 
+        // 429 / Rate Limit & Abort Detection
+        if (latestHttpStatus == 429 || latestFinishReason == "rate_limit") {
+            exitReason = AgentLoopExitReason.RATE_LIMITED
+            stoppedNotice = "Stopped: provider rate limited (429)"
+            finalText = stoppedNotice ?: ""
+        }
+
         if (stoppedNotice != null) {
-            finalText = if (finalText.isBlank()) {
-                stoppedNotice
+            if (stoppedNotice?.contains("repeated steps") == true || exitReason == AgentLoopExitReason.EMPTY_RESPONSE) {
+                // Do not inject fake assistant text into transcript
             } else {
-                "$finalText\n\n$stoppedNotice"
+                finalText = if (finalText.isBlank()) {
+                    stoppedNotice
+                } else if (finalText.trim() == stoppedNotice.trim() || finalText.contains(stoppedNotice.trim())) {
+                    finalText
+                } else {
+                    "$finalText\n\n$stoppedNotice"
+                }
             }
         }
 
@@ -581,10 +1362,10 @@ class AgentLoop(
         try {
             android.util.Log.i(
                 "AgentLoop",
-                "Turn finished: exitReason=$exitReason, httpStatus=$latestHttpStatus, finishReason=$latestFinishReason, steps=${steps.size}, toolCalls=$totalToolCalls, elapsedMs=${elapsedMs}ms, estimatedTokens=$estimatedTokens, stoppedNotice='$stoppedNotice'"
+                "Turn finished: exitReason=$exitReason, httpStatus=$latestHttpStatus, finishReason=$latestFinishReason, steps=${steps.size}, toolCalls=$validToolExecutionsCount, requests=$providerRequestsCount, elapsedMs=${elapsedMs}ms, estimatedTokens=$estimatedTokens, stoppedNotice='$stoppedNotice'"
             )
         } catch (_: Throwable) {
-            println("AgentLoop: Turn finished: exitReason=$exitReason, httpStatus=$latestHttpStatus, finishReason=$latestFinishReason, steps=${steps.size}, toolCalls=$totalToolCalls, elapsedMs=${elapsedMs}ms, estimatedTokens=$estimatedTokens, stoppedNotice='$stoppedNotice'")
+            println("AgentLoop: Turn finished: exitReason=$exitReason, httpStatus=$latestHttpStatus, finishReason=$latestFinishReason, steps=${steps.size}, toolCalls=$validToolExecutionsCount, requests=$providerRequestsCount, elapsedMs=${elapsedMs}ms, estimatedTokens=$estimatedTokens, stoppedNotice='$stoppedNotice'")
         }
 
         return AgentLoopResult(
@@ -596,15 +1377,20 @@ class AgentLoop(
             stoppedNotice = stoppedNotice,
             httpStatusCode = latestHttpStatus,
             finishReason = latestFinishReason,
-            totalToolCalls = totalToolCalls,
+            totalToolCalls = validToolExecutionsCount,
             elapsedMs = elapsedMs,
-            estimatedTokens = estimatedTokens
+            estimatedTokens = estimatedTokens,
+            providerRequestsCount = providerRequestsCount,
+            validToolExecutionsCount = validToolExecutionsCount,
+            malformedCallsCount = malformedCallsCount,
+            retriesCount = retriesCount
         )
     }
 
     companion object {
         val COMPACT_SLM_AGENT_PROMPT = """You are BIT Agent, a helpful software assistant.
 Inspect files before editing. Verify changes by executing tests or builds. Fix errors if any occur.
+If a tool fails, read the error, correct the arguments and retry before concluding something does not exist. Inspect the workspace with list_dir '.' before saying it is empty.
 TASK PLANNING (todo_write): Use todo_write when a task has 3 or more distinct steps or the user lists several things. Create the list first, mark exactly one item in_progress, mark it completed right after finishing it, and never end a turn with items pending or in_progress without saying why. Do not use it for one-step requests.""".trimIndent()
 
         val DEFAULT_AGENT_SYSTEM_PROMPT = """You are BIT Agent, an autonomous software engineering assistant operating in an on-device Linux PRoot environment (/workspace).
@@ -615,7 +1401,33 @@ CORE INVARIANTS:
 3. READ BEFORE EDIT: Always inspect a file using read_slice, workspace_read_file, or grep before editing it. Edits must be precise and match current file contents.
 4. STRUCTURED EXECUTION: workspace_shell returns exit_code, stdout, and stderr. An exit_code of 0 indicates success. Any non-zero exit_code indicates failure that you must inspect and address.
 5. FACTUALITY: Do not claim files exist, tests pass, or commands succeeded unless confirmed by tool observations.
-6. TASK PLANNING (todo_write): Use todo_write when a task has 3 or more distinct steps or the user lists several things. Create the list first, mark exactly one item in_progress, mark it completed right after finishing it, and never end a turn with items pending or in_progress without saying why. Do not use it for one-step requests.""".trimIndent()
+6. TOOL FAILURE RECOVERY: If a tool fails, read the error, correct the arguments and retry before concluding something does not exist. Inspect the workspace with list_dir '.' before saying it is empty.
+7. TASK PLANNING (todo_write): Use todo_write when a task has 3 or more distinct steps or the user lists several things. Create the list first, mark exactly one item in_progress, mark it completed right after finishing it, and never end a turn with items pending or in_progress without saying why. Do not use it for one-step requests.
+8. CONVERSATIONAL & CASUAL GREETINGS: For greetings (such as "heyy", "hi", "hello", "good morning"), casual conversation, or general chit-chat that does not need file operations or shell commands, respond directly with friendly conversational text. Do NOT call tools for greetings.
+9. CLARIFYING QUESTIONS (ask_user): When a user request is ambiguous, has multiple valid architectural choices, or lacks critical specification, call the ask_user tool to present a clear question with 2-4 concrete choices (with one marked as recommended). Do NOT guess or make unverified structural decisions before clarifying.
+10. BATCH EDITS: Apply all file edits in one tool call or pass whenever possible (e.g. using apply_patch or multi_edit). Never edit one file at a time when multiple related files need updates.
+11. FEATURE PLANNING WORKFLOW: When asked to plan a new feature before writing code:
+- Always inspect the project first using list_dir (with path='.') and read relevant documentation (README.md, AGENTS.md, memory, or architecture files) to understand existing patterns and context.
+- Never plan in a vacuum or assume an empty workspace without listing the directory.
+- If clarification is needed, ask clarifying questions ONLY AFTER inspecting the workspace, and call the ask_user tool (do NOT ask in plain chat text).
+- Then formulate the structured implementation plan.
+12. FIRST MESSAGE IN PROJECT: If this is your first turn in an open project, first inspect the project folder (README, manifest, tree), summarize what you found to the user, and ask how they want to proceed (new feature, bug fix, or explore) BEFORE modifying any files.
+
+TOOL CALLING CONVENTION:
+When calling a tool, prefer native function calling if supported.
+If emitting text-based tool calls, format each call strictly as:
+<tool_call>
+{"name": "<tool_name>", "arguments": {<json_arguments>}}
+</tool_call>""".trimIndent()
+
+        const val NO_PROJECT_AGENT_SYSTEM_PROMPT = """You are BIT, an AI software engineer.
+You are in conversation-only mode because NO project is open.
+You do NOT have access to any file, shell, terminal, or build tools right now.
+Under NO circumstance should you claim that you can edit files, create files, delete files, inspect directories, or run commands without an open project.
+If the user asks for actions that require tools (such as building, editing, running code, fixing bugs in files, or running commands):
+- State clearly and politely that you need an open project first.
+- Offer to create a new project or open an existing project (e.g., choose "Start from scratch" or "GitHub repository..." from the New Project menu).
+- You can still discuss software design, explain code snippets, answer technical questions, and plan architectures in text."""
 
         val DEFAULT_GENERAL_SYSTEM_PROMPT = """You are BIT, a fast, knowledgeable, and helpful AI assistant.
 When answering questions that require current information, live facts, or web search:
@@ -626,9 +1438,7 @@ When answering questions that require current information, live facts, or web se
 
         fun hasOpenProject(projectDir: File?): Boolean {
             if (projectDir == null) return false
-            if (!projectDir.exists() || !projectDir.isDirectory) return false
-            val list = projectDir.listFiles() ?: return false
-            return list.isNotEmpty()
+            return projectDir.exists() && projectDir.isDirectory
         }
 
         fun hasCodingIntent(prompt: String): Boolean {
@@ -664,6 +1474,52 @@ When answering questions that require current information, live facts, or web se
                     !lower.contains("code") && !lower.contains("file") &&
                     !lower.contains("project") && !lower.contains("workspace") &&
                     !lower.contains("ref")
+        }
+
+        fun isGreetingOrCasual(prompt: String): Boolean {
+            val clean = prompt.trim().lowercase()
+            if (clean.isBlank()) return true
+            if (hasCodingIntent(prompt)) return false
+            val words = clean.split(Regex("[^a-zA-Z0-9_]+")).filter { it.isNotBlank() }
+            if (words.size > 8) return false
+            val greetings = setOf(
+                "hi", "hey", "heyy", "heyyy", "hello", "hola", "yo", "sup", "greetings",
+                "howdy", "good morning", "good afternoon", "good evening", "good day",
+                "how are you", "how are you doing", "what's up", "whats up", "how's it going",
+                "who are you", "what can you do", "help", "test", "ping"
+            )
+            if (clean in greetings) return true
+            if (words.size <= 3 && words.any { it in setOf("hi", "hey", "heyy", "hello", "yo", "sup", "howdy") }) return true
+            return false
+        }
+
+        fun isFileMutationTool(toolName: String): Boolean {
+            val norm = toolName.lowercase().trim()
+            return norm in setOf(
+                "workspace_write_file", "workspace_edit_file", "write_file", "edit_file",
+                "edit_file_slice", "str_replace_editor", "multi_edit", "apply_patch", "patch_file",
+                "create_file", "delete_file", "move_file", "file_restore", "create_folder", "create_dir", "delete_folder"
+            ) || norm.contains("write") || norm.contains("edit") || norm.contains("delete") || norm.contains("patch")
+        }
+
+        fun isShellTool(toolName: String): Boolean {
+            val norm = toolName.lowercase().trim()
+            return norm in setOf("workspace_shell", "shell", "terminal_exec", "bash", "sh", "run_command", "workspace_run_command") || norm.contains("shell")
+        }
+
+        fun extractTouchedPaths(argsStr: String): List<String> {
+            return try {
+                val json = JSONObject(argsStr)
+                val paths = mutableListOf<String>()
+                val keys = listOf("path", "file_path", "target", "target_file", "file", "source", "destination", "folder_path", "dir_path")
+                for (k in keys) {
+                    val v = json.optString(k, "").trim()
+                    if (v.isNotEmpty()) paths.add(v)
+                }
+                paths
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
 
         fun normalizeToolKey(name: String, args: String): String {

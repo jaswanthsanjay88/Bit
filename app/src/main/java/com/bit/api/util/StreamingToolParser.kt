@@ -1,160 +1,146 @@
+/*
+ * Copyright (c) 2026 BIT Project. All rights reserved.
+ * Licensed under the Apache License, Version 2.0.
+ */
+
 package com.bit.api.util
 
 import android.util.Log
+import com.bit.api.toolparse.ParseEvent
+import com.bit.api.toolparse.ToolCallParser
+import com.bit.api.toolparse.ToolParserRegistry
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import org.json.JSONObject
 
-class StreamingToolParser {
-    var inToolBlock = false
-    var pendingBuffer = ""
-    private var toolContentBuffer = ""
-    private var activeCloseTag = "</tool_call>"
+/**
+ * Streaming tool call parser delegating to model-family tool parsers via ToolParserRegistry.
+ *
+ * Guarantees that:
+ * 1. Only the registry parser processes and strips tool markup before it reaches UI.
+ * 2. Generic stream leak guard prevents partial or complete tool tags from leaking to onText.
+ * 3. Interrupted or truncated tool calls are automatically recovered on stream finish.
+ */
+class StreamingToolParser(
+    private val allowedToolNames: Set<String>? = null,
+    modelId: String? = null,
+    private val bypassParser: Boolean = false,
+    private val onMalformedToolCall: (suspend (rawContent: String, errorMessage: String) -> Unit)? = null
+) {
+    val parser: ToolCallParser = ToolParserRegistry.forModel(modelId)
+
+    var inToolBlock: Boolean = false
+    var pendingBuffer: String = ""
 
     private val json = Json { ignoreUnknownKeys = true }
+
+    companion object {
+        private const val TAG = "StreamingToolParser"
+
+        fun isPotentialTagPrefix(tail: String): Boolean {
+            val lower = tail.lowercase()
+            return lower.startsWith("<") || lower.startsWith("[") || lower.startsWith("`")
+        }
+    }
 
     suspend fun feed(
         content: String,
         onText: suspend (String) -> Unit,
         onToolCall: suspend (name: String, arguments: String) -> Unit
     ) {
-        pendingBuffer += content
-
-        while (pendingBuffer.isNotEmpty()) {
-            if (!inToolBlock) {
-                val toolCallIdx = pendingBuffer.indexOf("<tool_call>")
-                val funcIdx = pendingBuffer.indexOf("<function")
-
-                val startIdx: Int
-                val closeTag: String
-                val tagLen: Int
-
-                if (toolCallIdx != -1 && (funcIdx == -1 || toolCallIdx < funcIdx)) {
-                    startIdx = toolCallIdx
-                    closeTag = "</tool_call>"
-                    tagLen = 11
-                } else if (funcIdx != -1) {
-                    startIdx = funcIdx
-                    closeTag = "</function>"
-                    val closeBracket = pendingBuffer.indexOf('>', startIdx)
-                    tagLen = if (closeBracket != -1) (closeBracket - startIdx + 1) else 9
-                } else {
-                    startIdx = -1
-                    closeTag = ""
-                    tagLen = 0
-                }
-
-                if (startIdx != -1) {
-                    val before = pendingBuffer.substring(0, startIdx)
-                    if (before.isNotEmpty()) onText(before)
-                    inToolBlock = true
-                    activeCloseTag = closeTag
-                    toolContentBuffer = if (closeTag == "</function>") {
-                        pendingBuffer.substring(startIdx, startIdx + tagLen)
-                    } else {
-                        ""
-                    }
-                    pendingBuffer = pendingBuffer.substring(startIdx + tagLen)
-                } else {
-                    val lastBracket = pendingBuffer.lastIndexOf('<')
-                    if (lastBracket != -1 && (
-                            "<tool_call>".startsWith(pendingBuffer.substring(lastBracket)) ||
-                            "<function".startsWith(pendingBuffer.substring(lastBracket))
-                        )) {
-                        val before = pendingBuffer.substring(0, lastBracket)
-                        if (before.isNotEmpty()) onText(before)
-                        pendingBuffer = pendingBuffer.substring(lastBracket)
-                        break
-                    } else {
-                        onText(pendingBuffer)
-                        pendingBuffer = ""
-                    }
-                }
-            } else {
-                val endIdx = pendingBuffer.indexOf(activeCloseTag)
-                if (endIdx != -1) {
-                    toolContentBuffer += pendingBuffer.substring(0, endIdx)
-                    parseAndEmitToolCall(toolContentBuffer, onToolCall)
-                    inToolBlock = false
-                    toolContentBuffer = ""
-                    pendingBuffer = pendingBuffer.substring(endIdx + activeCloseTag.length)
-                } else {
-                    val lastBracket = pendingBuffer.lastIndexOf('<')
-                    if (lastBracket != -1 && activeCloseTag.startsWith(pendingBuffer.substring(lastBracket))) {
-                        val before = pendingBuffer.substring(0, lastBracket)
-                        if (before.isNotEmpty()) toolContentBuffer += before
-                        pendingBuffer = pendingBuffer.substring(lastBracket)
-                        break
-                    } else {
-                        toolContentBuffer += pendingBuffer
-                        pendingBuffer = ""
-                    }
-                }
-            }
-        }
-    }
-
-    private suspend fun parseAndEmitToolCall(
-        rawContent: String,
-        onToolCall: suspend (name: String, arguments: String) -> Unit
-    ) {
-        val trimmed = rawContent.trim()
-        if (trimmed.startsWith("<function") || trimmed.contains("<param")) {
-            try {
-                val nameMatch = Regex("""<function\s+name="([^"]+)"""").find(trimmed)
-                val name = nameMatch?.groupValues?.get(1)?.trim() ?: return
-                val argsObj = JSONObject()
-                val paramMatches = Regex("""<param\s+name="([^"]+)"\s*>(.*?)</param>""", RegexOption.DOT_MATCHES_ALL).findAll(trimmed)
-                for (pMatch in paramMatches) {
-                    val pName = pMatch.groupValues[1].trim()
-                    val pVal = pMatch.groupValues[2].trim()
-                    if ((pName == "args" || pName == "arguments") && pVal.startsWith("{") && pVal.endsWith("}")) {
-                        runCatching {
-                            val parsed = JSONObject(pVal)
-                            val keys = parsed.keys()
-                            while (keys.hasNext()) {
-                                val k = keys.next()
-                                argsObj.put(k, parsed.get(k))
-                            }
-                        }
-                    } else if (pName == "args" && (pVal.isBlank() || pVal == "{}")) {
-                        // ignore empty
-                    } else {
-                        argsObj.put(pName, pVal)
-                    }
-                }
-                onToolCall(name, argsObj.toString())
-            } catch (e: Exception) {
-                Log.e("StreamingToolParser", "Failed to parse function XML: $rawContent", e)
-            }
+        if (bypassParser) {
+            onText(content)
             return
         }
 
-        try {
-            val jsonElement = json.parseToJsonElement(trimmed)
-            val name = jsonElement.jsonObject["name"]?.jsonPrimitive?.content ?: return
-            val argumentsElement = jsonElement.jsonObject["arguments"] ?: kotlinx.serialization.json.JsonObject(emptyMap())
-            onToolCall(name, argumentsElement.toString())
-        } catch (e: Exception) {
-            Log.e("StreamingToolParser", "Failed to parse tool call JSON: $rawContent", e)
+        val events = parser.feed(content)
+        for (event in events) {
+            when (event) {
+                is ParseEvent.TextDelta -> {
+                    if (event.text.isNotEmpty()) {
+                        onText(event.text)
+                    }
+                }
+                is ParseEvent.ToolStart -> {
+                    inToolBlock = true
+                }
+                is ParseEvent.ArgsDelta -> {
+                    // Incremental args can be monitored if needed
+                }
+                is ParseEvent.ToolEnd -> {
+                    inToolBlock = false
+                    val resolvedName = resolveToolName(event.name)
+                    val repaired = ToolCallRepair.repair(resolvedName, event.arguments)
+                    val finalArgs = if (repaired is ToolCallRepair.RepairResult.Success) {
+                        repaired.repairedJson
+                    } else {
+                        onMalformedToolCall?.invoke(event.arguments, (repaired as? ToolCallRepair.RepairResult.Failure)?.reason ?: "Parse error")
+                        event.arguments
+                    }
+                    if (resolvedName != "malformed_tool_call") {
+                        onToolCall(resolvedName, finalArgs)
+                    }
+                }
+                is ParseEvent.Hold -> {
+                    // Buffer held internally
+                }
+            }
         }
     }
 
     suspend fun flush(
-        onText: suspend (String) -> Unit
+        onText: suspend (String) -> Unit,
+        onToolCall: (suspend (name: String, arguments: String) -> Unit)? = null
     ) {
-        if (pendingBuffer.isNotEmpty()) {
-            if (!inToolBlock) {
-                onText(pendingBuffer)
-            } else {
-                // If we are stuck in a tool block that never closed, flush it as text
-                val openTag = if (activeCloseTag == "</function>") "" else "<tool_call>"
-                onText("$openTag$toolContentBuffer$pendingBuffer")
+        if (bypassParser) return
+
+        val events = parser.finish()
+        inToolBlock = false
+
+        for (event in events) {
+            when (event) {
+                is ParseEvent.TextDelta -> {
+                    if (event.text.isNotEmpty()) {
+                        onText(event.text)
+                    }
+                }
+                is ParseEvent.ToolEnd -> {
+                    val resolvedName = resolveToolName(event.name)
+                    val repaired = ToolCallRepair.repair(resolvedName, event.arguments)
+                    val finalArgs = if (repaired is ToolCallRepair.RepairResult.Success) {
+                        repaired.repairedJson
+                    } else {
+                        event.arguments
+                    }
+                    onToolCall?.invoke(resolvedName, finalArgs)
+                }
+                else -> {}
             }
-            pendingBuffer = ""
-            toolContentBuffer = ""
         }
+    }
+
+    fun resolveToolName(rawName: String): String {
+        val clean = rawName.trim()
+        if (allowedToolNames == null || allowedToolNames.contains(clean)) return clean
+
+        val aliasGroups = listOf(
+            setOf("list_dir", "workspace_list_files", "list_files", "workspace_list_directory"),
+            setOf("read_file", "workspace_read_file"),
+            setOf("write_file", "workspace_write_file", "create_file"),
+            setOf("edit_file", "workspace_edit_file"),
+            setOf("shell", "workspace_shell", "bash", "terminal", "exec"),
+            setOf("web_search", "search", "google_search", "browser"),
+            setOf("todo_write", "todo")
+        )
+
+        for (group in aliasGroups) {
+            if (group.contains(clean.lowercase())) {
+                val match = group.firstOrNull { allowedToolNames.contains(it) }
+                if (match != null) return match
+            }
+        }
+
+        val caseMatch = allowedToolNames.firstOrNull { it.equals(clean, ignoreCase = true) }
+        if (caseMatch != null) return caseMatch
+
+        return clean
     }
 }

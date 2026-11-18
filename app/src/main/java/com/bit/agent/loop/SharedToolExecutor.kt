@@ -32,30 +32,52 @@ class SharedToolExecutor(
     private val alwaysAllowedPrefixes: () -> Set<String> = { emptySet() },
     private val isToolSensitive: (toolName: String, args: String) -> Boolean = { _, _ -> false }
 ) {
+    @Volatile
+    var hasReadUntrustedWebContent: Boolean = false
+
     fun needsApproval(toolName: String, argumentsJson: String): Boolean {
         val mode = approvalMode()
         val sid = sessionId()
-        val kind = chatKind().trim().uppercase()
 
-        // In CHAT mode, delete_memory requires explicit user confirmation
-        if (kind != "AGENT") {
-            if (toolName == "delete_memory") return true
-            if (toolName !in ShellSafetyPolicy.CHAT_ALLOWED_TOOLS) return false
+        // 0. Force push and branch delete / git push need approval in every mode (no "Always")
+        if (toolName == "workspace_shell" || toolName == "shell") {
+            val cmdStr = AgentLoop.extractCommandString(argumentsJson)
+            val tokens = cmdStr.split(Regex("""[\s;|&]+""")).filter { it.isNotBlank() }
+            val gitIdx = tokens.indexOfFirst { it.equals("git", ignoreCase = true) }
+            val isPush = gitIdx != -1 && tokens.getOrNull(gitIdx + 1)?.lowercase() == "push"
+            if (isPush || ShellSafetyPolicy.isBranchDelete(cmdStr)) {
+                return true
+            }
         }
 
-        // 1. TURBO mode requires no approvals
+        // 1. TURBO mode requires no approvals (except git push/branch delete handled above)
         if (mode == ApprovalMode.TURBO) {
             return false
         }
 
-        // delete_folder: approval is required in every mode except TURBO; no "Always" grant
-        if (toolName == "delete_folder") {
+        // delete_folder / delete_file: approval is required in every mode except TURBO; no "Always" grant
+        if (toolName == "delete_folder" || toolName == "delete_file") {
             return true
         }
 
-        val cmd = if (toolName == "workspace_shell") {
+        val cmd = if (toolName == "workspace_shell" || toolName == "shell") {
             AgentLoop.extractCommandString(argumentsJson)
         } else argumentsJson
+
+        val isMutating = toolName == "workspace_shell" || toolName == "shell" ||
+                         toolName.contains("write", ignoreCase = true) ||
+                         toolName.contains("delete", ignoreCase = true) ||
+                         toolName.contains("edit", ignoreCase = true) ||
+                         toolName.contains("create", ignoreCase = true) ||
+                         toolName.contains("move", ignoreCase = true) ||
+                         toolName.contains("patch", ignoreCase = true) ||
+                         toolName.contains("restore", ignoreCase = true) ||
+                         toolName.contains("commit", ignoreCase = true)
+
+        // Untrusted content rule: after reading untrusted web content, write/shell/delete tools need approval even in AUTO
+        if (hasReadUntrustedWebContent && isMutating) {
+            return true
+        }
 
         val grantKey = ShellSafetyPolicy.computeGrantKey(toolName, cmd)
 
@@ -71,7 +93,7 @@ class SharedToolExecutor(
         }
 
         // 4. Check workspace always-allowed command prefixes
-        if (toolName == "workspace_shell") {
+        if (toolName == "workspace_shell" || toolName == "shell") {
             for (prefix in alwaysAllowedPrefixes()) {
                 if (prefix.isNotBlank() && cmd.startsWith(prefix)) {
                     return false
@@ -92,7 +114,7 @@ class SharedToolExecutor(
             ApprovalMode.DEFAULT -> {
                 when {
                     ShellSafetyPolicy.isReadOnlyTool(toolName, cmd, workspaceRoot()) -> false
-                    toolName == "workspace_shell" -> {
+                    toolName == "workspace_shell" || toolName == "shell" -> {
                         val isAutoAllowed = alwaysAllowedPrefixes().any { it.isNotBlank() && cmd.startsWith(it) }
                         !isAutoAllowed
                     }
@@ -110,22 +132,22 @@ class SharedToolExecutor(
         runUnderlying: suspend () -> Pair<Boolean, String>
     ): ToolExecutionOutcome {
         val mode = approvalMode()
-        val kind = chatKind().trim().uppercase()
 
-        // 1. CHAT mode dispatch barrier (covers MCP, plugins, skills, subagents, and workspace tools)
-        if (kind != "AGENT") {
-            if (toolName !in ShellSafetyPolicy.CHAT_ALLOWED_TOOLS) {
+        // 0. Force push is strictly prohibited across ALL modes including TURBO
+        if (toolName == "workspace_shell" || toolName == "shell") {
+            val cmd = AgentLoop.extractCommandString(argumentsJson)
+            if (ShellSafetyPolicy.isGitForcePush(cmd)) {
                 return ToolExecutionOutcome(
                     success = false,
-                    result = "Tool '$toolName' is disabled in standard Chat mode. Switch this chat to Agent mode to use workspace, terminal, skill, subagent, and plugin tools.",
+                    result = "Blocked: git force-push is dangerous and strictly prohibited even in Turbo mode.",
                     isDenied = true,
                     durationMs = 0L
                 )
             }
         }
 
-        // 2. Hard denylist check: enforced in all modes except TURBO, BEFORE approval prompt
-        if (mode != ApprovalMode.TURBO && toolName == "workspace_shell") {
+        // 1. Hard denylist check: enforced in all modes except TURBO, BEFORE approval prompt
+        if (mode != ApprovalMode.TURBO && (toolName == "workspace_shell" || toolName == "shell")) {
             val cmd = AgentLoop.extractCommandString(argumentsJson)
             val blockedReason = ShellSafetyPolicy.checkHardDenylist(cmd, workspaceRoot())
             if (blockedReason != null) {
@@ -140,7 +162,7 @@ class SharedToolExecutor(
 
         // 2b. Auto mode containment check: in AUTO mode, any argument that resolves outside
         // the workspace root (including ~, .., absolute paths, existing symlinks) must be hard-blocked.
-        if (mode == ApprovalMode.AUTO && toolName == "workspace_shell") {
+        if (mode == ApprovalMode.AUTO && (toolName == "workspace_shell" || toolName == "shell")) {
             val cmd = AgentLoop.extractCommandString(argumentsJson)
             val outsideReason = ShellSafetyPolicy.checkOutsideWorkspace(cmd, workspaceRoot())
             if (outsideReason != null) {
@@ -159,7 +181,7 @@ class SharedToolExecutor(
             if (!approved) {
                 return ToolExecutionOutcome(
                     success = false,
-                    result = if (toolName == "workspace_shell") "User denied this command" else "User denied permission to run $toolName",
+                    result = if (toolName == "workspace_shell" || toolName == "shell") "User denied this command" else "User denied permission to run $toolName",
                     isDenied = true,
                     durationMs = 0L
                 )
@@ -169,11 +191,40 @@ class SharedToolExecutor(
         val start = System.currentTimeMillis()
         val (ok, output) = runUnderlying()
         val duration = System.currentTimeMillis() - start
+
+        val isWebRetrieval = toolName in setOf(
+            "web_search", "web_fetch", "search_web", "scrape_web", "fetch_page",
+            "browser_navigate", "browser_click", "browser_type", "browser_eval"
+        )
+        if (ok && isWebRetrieval) {
+            hasReadUntrustedWebContent = true
+        }
+
+        val sanitizedOutput = sanitizeHostPath(output, workspaceRoot())
+
         return ToolExecutionOutcome(
             success = ok,
-            result = output,
+            result = sanitizedOutput,
             isDenied = false,
             durationMs = duration
         )
+    }
+
+    companion object {
+        fun sanitizeHostPath(text: String, workspaceRoot: File? = null): String {
+            if (text.isEmpty()) return text
+            var sanitized = text
+            val wsCanonical = runCatching { workspaceRoot?.canonicalPath }.getOrNull()
+            if (!wsCanonical.isNullOrBlank() && sanitized.contains(wsCanonical)) {
+                sanitized = sanitized.replace(wsCanonical, "/workspace")
+            }
+            val wsAbs = runCatching { workspaceRoot?.absolutePath }.getOrNull()
+            if (!wsAbs.isNullOrBlank() && sanitized.contains(wsAbs)) {
+                sanitized = sanitized.replace(wsAbs, "/workspace")
+            }
+            // Strip any Android package data paths pointing into workspaces
+            sanitized = sanitized.replace(Regex("""/data/(?:data|user/\d+)/com\.bit\.agent/files/workspaces/[^/\s"'\n\)]+"""), "/workspace")
+            return sanitized
+        }
     }
 }

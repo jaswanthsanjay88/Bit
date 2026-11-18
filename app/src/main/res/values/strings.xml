@@ -2,4 +2,28 @@
     <string name="app_name">BIT</string>
     <string name="service_name">Notification reader</string>
     <string name="title_activity_main">MainActivity</string>
+
+    <!-- Work summary & tool cards -->
+    <string name="ui_work_summary">Work summary</string>
+    <string name="ui_work_summary_failed">Work summary · %s failed</string>
+    <string name="ui_worked_for">Worked for %s</string>
+    <string name="ui_ran_tools">Ran %s tools</string>
+    <string name="ui_running_tools">Running tools…</string>
+    <string name="ui_spawned_subagents">Spawned %s subagents</string>
+    <string name="ui_running_of_subagents">Running %s of %s subagents</string>
+    <string name="ui_expand">Expand</string>
+    <string name="ui_collapse">Collapse</string>
+    <string name="ui_expand_activity">Expand activity</string>
+    <string name="ui_collapse_activity">Collapse activity</string>
+    <string name="ui_open_image">Open image</string>
+    <string name="ui_more_lines">%s more lines</string>
+    <string name="ui_file_name_arriving">File arriving…</string>
+    <string name="ui_not_saved">Not saved</string>
+    <string name="ui_awaiting_approval">Awaiting approval</string>
+    <string name="ui_writing">Writing…</string>
+    <string name="ui_editing">Editing…</string>
+    <string name="ui_write">Wrote</string>
+    <string name="ui_edit">Edited</string>
+    <string name="ui_done">Done</string>
+    <string name="ui_failed">Failed</string>
 </resources>

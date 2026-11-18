@@ -22,15 +22,13 @@ class SkillManagerAndImportTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun testDefaultBuiltinSkillsContainsBitWorkspaceShell() {
-        val skill = SkillManager.DEFAULT_BUILTIN_SKILLS.find { it.id == "skill-bit-workspace-shell" }
-        assertNotNull("skill-bit-workspace-shell must be present in default built-ins", skill)
-        assertEquals("bit-workspace-shell", skill!!.name)
-        assertTrue("Must require workspace", skill.requiresWorkspace)
-        assertEquals(SkillType.EXECUTABLE, skill.skillType)
-        assertTrue("Must include workspace_shell tool", skill.tools.contains("workspace_shell"))
-        assertTrue("Instructions must contain sandbox facts", skill.instructions.contains("workspace_shell"))
-        assertTrue("Instructions must contain verify table", skill.instructions.contains("What \"verify\" means"))
+    fun testDefaultBuiltinSkillsContainsAndroidBuild() {
+        val skill = SkillManager.DEFAULT_BUILTIN_SKILLS.find { it.id == "skill-android-build" }
+        assertNotNull("skill-android-build must be present in default built-ins", skill)
+        assertEquals("android-build", skill!!.name)
+        assertEquals(SkillType.INSTRUCTIONAL, skill.skillType)
+        assertTrue("Instructions must contain Gradle", skill.instructions.contains("Gradle", ignoreCase = true))
+        assertTrue("Instructions must contain verification step", skill.instructions.contains("Step-by-Step Procedure") || skill.instructions.contains("verify"))
     }
 
     @Test

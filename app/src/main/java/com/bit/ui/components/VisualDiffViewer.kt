@@ -378,13 +378,14 @@ fun ChatFileDiffSheet(
     LaunchedEffect(change.relPath, workspaceRoot) {
         isLoading = true
         diffText = withContext(Dispatchers.IO) {
-            val root = workspaceRoot ?: return@withContext "Workspace root not found."
+            val root = workspaceRoot ?: return@withContext "Project folder missing (no project bound to chat or folder not found)."
             val diskFile = File(root, change.relPath)
 
-            // Look for snapshot file
-            val bitDir = File(root, ".bit")
-            val snapshotsDir = File(bitDir, "shadow_snapshots")
+            // Look for snapshot in outside ShadowGit storage first, with legacy fallback
+            val shadowDir = com.bit.agent.harness.coding.ShadowGitManager.resolveShadowStorage(root)
+            val snapshotsDir = File(shadowDir, "snapshots")
             val latestSnap = snapshotsDir.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.lastModified() }
+                ?: File(File(root, ".bit"), "shadow_snapshots").listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.lastModified() }
             val snapFile = latestSnap?.let { File(it, change.relPath) }
 
             val oldText = if (snapFile != null && snapFile.exists() && snapFile.isFile) {

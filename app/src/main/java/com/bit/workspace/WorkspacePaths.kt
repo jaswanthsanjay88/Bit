@@ -91,7 +91,7 @@ object WorkspacePaths {
             return resolveFile(ctx.applicationContext.filesDir, path, rootName)
         }
         // Headless / Context-free mode (e.g. unit tests)
-        val clean = path.trim().replace('\\', '/')
+        val clean = path.trim().replace(Regex("""\\+/"""), "/").replace('\\', '/').replace(Regex("""/{2,}"""), "/").trim()
         val f = File(clean)
 
         // Block attempts to escape to system sensitive locations or memory vault
@@ -100,7 +100,7 @@ object WorkspacePaths {
             throw SecurityException("Access denied: path traverses outside workspace root ('$path')")
         }
 
-        if (f.isAbsolute) {
+        if (f.isAbsolute && !clean.startsWith("/workspace") && !clean.startsWith("workspace")) {
             val canonical = try { f.canonicalPath } catch (_: Exception) { f.absolutePath }
             val tmpDir = System.getProperty("java.io.tmpdir")
             val isTempOrWorkspace = (tmpDir != null && canonical.startsWith(File(tmpDir).canonicalPath)) ||
@@ -113,7 +113,8 @@ object WorkspacePaths {
 
         // Relative path: resolve against working workspace directory
         val baseDir = File("workspace").canonicalFile
-        val target = File(baseDir, clean.removePrefix("workspace/").removePrefix("/workspace/").trimStart('/')).canonicalFile
+        val relative = ProjectPaths.normalizeWorkspaceRelativePath(path)
+        val target = if (relative.isEmpty()) baseDir else File(baseDir, relative).canonicalFile
         val basePath = baseDir.canonicalPath
         val targetPath = target.canonicalPath
         if (targetPath != basePath && !targetPath.startsWith(basePath + File.separator)) {
@@ -126,40 +127,20 @@ object WorkspacePaths {
      * Overload for testability and headless environments.
      */
     fun resolveFile(appFilesDir: File, path: String, rootName: String? = null): File {
-        val clean = path.trim().replace('\\', '/')
+        val clean = path.trim().replace(Regex("""\\+/"""), "/").replace('\\', '/').replace(Regex("""/{2,}"""), "/").trim()
         val rootDir = root(appFilesDir, rootName).canonicalFile
         val rootCanonicalPath = rootDir.canonicalPath
 
         // 1. Guard against unauthorized host absolute paths
-        if (clean.startsWith("/")) {
-            val isVirtualWorkspace = clean.startsWith("/workspace/") || clean == "/workspace"
-            if (!isVirtualWorkspace) {
-                val f = File(clean)
-                val canonical = try { f.canonicalPath } catch (_: Exception) { f.absolutePath }
-                if (!canonical.startsWith(rootCanonicalPath)) {
-                    throw SecurityException("Access denied: path traverses outside workspace root ('$path')")
-                }
-            }
+        if (clean.startsWith("/data/data/") || clean.startsWith("/data/user/")) {
+            throw SecurityException("Access denied: host paths are not accepted. Use /workspace relative paths.")
+        }
+        val sensitivePrefixes = listOf("/etc", "/system", "/proc", "/sys", "/dev", "vault", ".ssh")
+        if (sensitivePrefixes.any { clean == it || clean.startsWith("$it/") || clean.contains("/$it/") }) {
+            throw SecurityException("Access denied: path traverses outside workspace root ('$path')")
         }
 
-        // 2. Strip known virtual /workspace prefixes or legacy external paths
-        val relative = when {
-            clean.startsWith("/workspace/") -> clean.removePrefix("/workspace/")
-            clean == "/workspace" -> ""
-            clean.startsWith("workspace/") -> clean.removePrefix("workspace/")
-            clean.contains("/files/workspace/") -> clean.substringAfter("/files/workspace/")
-            clean.startsWith("/") -> {
-                val f = File(clean)
-                val canonical = try { f.canonicalPath } catch (_: Exception) { f.absolutePath }
-                if (canonical.startsWith(rootCanonicalPath)) {
-                    f.canonicalFile.relativeTo(rootDir).path
-                } else {
-                    throw SecurityException("Access denied: path traverses outside workspace root ('$path')")
-                }
-            }
-            else -> clean
-        }
-
+        val relative = ProjectPaths.normalizeWorkspaceRelativePath(path)
         val target = if (relative.isBlank()) rootDir else File(rootDir, relative)
         val canonicalTarget = target.canonicalFile
         val targetCanonicalPath = canonicalTarget.canonicalPath

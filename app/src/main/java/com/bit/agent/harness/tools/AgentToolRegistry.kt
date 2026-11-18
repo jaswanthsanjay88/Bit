@@ -33,7 +33,7 @@ open class AgentToolRegistry {
     val mcpManager: McpManager?
     private val aiMemoryWriter: AiMemoryWriter?
     private val workspaceRepository: com.bit.repo.WorkspaceRepository?
-    private val skillManager: com.bit.skills.SkillManager?
+    val skillManager: com.bit.skills.SkillManager?
     private val discoveryTreeStore: com.bit.agent.rsi.storage.DiscoveryTreeStore?
     private val dreamingOptimizer: com.bit.agent.rsi.engine.DreamingPolicyOptimizer?
     private val logger: HarnessLogger
@@ -107,10 +107,43 @@ open class AgentToolRegistry {
             add(com.bit.agent.rsi.tools.DiscoveryQueryTool(discoveryTreeStore))
             add(com.bit.agent.rsi.tools.OptimizeExplorationPolicyTool(dreamingOptimizer))
             add(AskUserTool(logger))
-            add(TimeInfoTool())
+            add(TimeInfoTool("get_time"))
+            add(TimeInfoTool("get_time_info"))
+            add(WebSearchTool(ctx))
+            add(WebFetchTool(ctx))
+            add(SkillViewTool(ctx, skillManager))
+            add(SkillsListTool(ctx, skillManager))
+            add(SkillManageTool(ctx, skillManager))
             add(ClipboardTool(ctx))
 
-            // 2. Coding Tools (Tier 0 & Tier 1)
+            // 2. Harness Core Tools (Stage 2 Port)
+            add(ReadFileTool(ctx))
+            add(WriteFileTool(ctx))
+            add(EditFileTool(ctx))
+            add(MultiEditTool(ctx))
+            add(ApplyPatchTool(ctx))
+            add(CreateDirTool(ctx))
+            add(MoveFileTool(ctx))
+            add(DeleteFileTool(ctx))
+            add(ListDirTool(ctx))
+            add(SearchFilesTool(ctx))
+            add(GrepTool(ctx))
+            add(FileInfoTool(ctx))
+            add(FileHistoryTool(ctx))
+            add(FileRestoreTool(ctx))
+            val isOffline = com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE
+            if (!isOffline) {
+                add(ShellTool(ctx, workspaceRepository))
+            }
+            add(EnvStatusTool(ctx))
+            add(GitStatusTool(ctx))
+            add(GitDiffTool(ctx))
+            add(GitLogTool(ctx))
+            add(GitShowTool(ctx))
+            add(GitBranchTool(ctx))
+            add(GitCommitTool(ctx))
+
+            // 2b. Coding Tools (Tier 0 & Tier 1)
             add(com.bit.agent.harness.coding.GrepTool(ctx))
             add(com.bit.agent.harness.coding.GlobTool(ctx))
             add(com.bit.agent.harness.coding.ReadSliceTool(ctx))
@@ -127,7 +160,6 @@ open class AgentToolRegistry {
             add(WorkspaceListFilesTool(ctx))
             add(WorkspaceReadPdfTool(ctx))
             add(WorkspaceReadDocumentTool(ctx))
-            val isOffline = com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE
             if (!isOffline) { workspaceRepository?.let { add(WorkspaceShellTool(context = ctx, workspaceRepository = it)) } }
             add(StrReplaceEditorTool(ctx))
             add(CreateFolderTool(ctx))
@@ -189,21 +221,37 @@ open class AgentToolRegistry {
         return tools
     }
 
-    fun get(name: String): AgentTool? = tools().firstOrNull {
-        it.definition.function.name.equals(name, ignoreCase = true)
+    fun get(name: String): AgentTool? {
+        val all = tools()
+        val trimmed = name.trim()
+        val direct = all.firstOrNull { it.definition.function.name.equals(trimmed, ignoreCase = true) }
+        if (direct != null) return direct
+
+        val byAlias = all.firstOrNull { tool ->
+            tool.aliases.any { it.equals(trimmed, ignoreCase = true) }
+        }
+        if (byAlias != null) return byAlias
+
+        val canonical = STATIC_ALIASES[trimmed.lowercase()]
+        if (canonical != null) {
+            return all.firstOrNull { it.definition.function.name.equals(canonical, ignoreCase = true) }
+        }
+        return null
     }
+
+    fun exposedTools(isExpanded: Boolean = false): List<AgentTool> =
+        ToolExposurePolicy.filterExposedTools(tools(), isExpanded)
+
+    fun exposedDefinitions(isExpanded: Boolean = false, isCompact: Boolean = false): List<ToolDefinition> =
+        ToolExposurePolicy.resolveDefinitions(exposedTools(isExpanded), isCompact)
 
     fun definitions(): List<ToolDefinition> = tools().map { it.definition }
 
     fun names(): List<String> = tools().map { it.definition.function.name }
 
     fun toolsForKind(kind: String?): List<AgentTool> {
-        val safeKind = kind?.trim()?.uppercase() ?: "CHAT"
-        if (safeKind != "AGENT") {
-            return tools().filter { tool ->
-                tool.definition.function.name in com.bit.agent.approval.ShellSafetyPolicy.CHAT_ALLOWED_TOOLS
-            }
-        }
+        // Universal policy: every chat has project context and the same tool availability.
+        // Execution safety is governed by project root containment and approval modes, not kind gating.
         return tools()
     }
 
@@ -216,5 +264,67 @@ open class AgentToolRegistry {
 
     fun refresh() {
         cachedTools = null
+    }
+
+    /**
+     * Scopes tool availability to an explicit set of tool names/aliases.
+     * Ported from AndroidHarness (ToolRegistry.restrictedTo).
+     */
+    open fun restrictedTo(allowedNames: Set<String>?): AgentToolRegistry {
+        if (allowedNames == null) return this
+        val filtered = tools().filter { tool ->
+            tool.definition.function.name in allowedNames ||
+            tool.aliases.any { it in allowedNames }
+        }
+        return AgentToolRegistry(filtered).also { it.subagentExecutor = this.subagentExecutor }
+    }
+
+    /**
+     * Appends run-scoped extra tools (e.g. MCP dynamic tools or temporary subagent tools).
+     * Ported from AndroidHarness (ToolRegistry.withExtra).
+     */
+    open fun withExtra(extra: List<AgentTool>): AgentToolRegistry {
+        if (extra.isEmpty()) return this
+        return AgentToolRegistry(tools() + extra).also { it.subagentExecutor = this.subagentExecutor }
+    }
+
+    /**
+     * Excludes specific tools from availability (e.g. state-changing tools during dry runs).
+     * Ported from AndroidHarness (ToolRegistry.without).
+     */
+    open fun without(excludedNames: Set<String>): AgentToolRegistry {
+        if (excludedNames.isEmpty()) return this
+        val filtered = tools().filterNot { tool ->
+            tool.definition.function.name in excludedNames ||
+            tool.aliases.any { it in excludedNames }
+        }
+        return AgentToolRegistry(filtered).also { it.subagentExecutor = this.subagentExecutor }
+    }
+
+    companion object {
+        val STATIC_ALIASES = mapOf(
+            "workspace_read_file" to "read_file",
+            "read_slice" to "read_file",
+            "workspace_write_file" to "write_file",
+            "create_file" to "write_file",
+            "workspace_edit_file" to "edit_file",
+            "str_replace_editor" to "edit_file",
+            "edit_file_slice" to "multi_edit",
+            "batch_edit" to "multi_edit",
+            "patch" to "apply_patch",
+            "create_folder" to "create_dir",
+            "rename_file" to "move_file",
+            "delete_folder" to "delete_file",
+            "remove_file" to "delete_file",
+            "workspace_list_files" to "list_dir",
+            "list_directory" to "list_dir",
+            "glob" to "search_files",
+            "find_files" to "search_files",
+            "search_code" to "grep",
+            "file_stat" to "file_info",
+            "workspace_shell" to "shell",
+            "time_info" to "env_status",
+            "todo" to "todo_write"
+        )
     }
 }

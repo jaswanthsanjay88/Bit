@@ -45,6 +45,34 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val profileJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val appSettingsDataStore = AppSettingsDataStore(application)
+    val appSettings: AppSettingsDataStore = appSettingsDataStore
+
+    val steeringMode: StateFlow<com.bit.data.SteeringMode> = appSettingsDataStore.steeringMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.bit.data.SteeringMode.AFTER_TASK)
+
+    fun setSteeringMode(mode: com.bit.data.SteeringMode) {
+        viewModelScope.launch {
+            appSettingsDataStore.updateSteeringMode(mode)
+        }
+    }
+
+    val approvalMode: StateFlow<com.bit.agent.approval.ApprovalMode> = appSettingsDataStore.approvalMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.bit.agent.approval.ApprovalMode.DEFAULT)
+
+    fun setApprovalMode(mode: com.bit.agent.approval.ApprovalMode) {
+        viewModelScope.launch {
+            appSettingsDataStore.updateApprovalMode(mode)
+        }
+    }
+
+    val maxToolCallsPerRun: StateFlow<Int> = appSettingsDataStore.maxToolCallsPerRun
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 80)
+
+    fun setMaxToolCallsPerRun(max: Int) {
+        viewModelScope.launch {
+            appSettingsDataStore.updateMaxToolCallsPerRun(max)
+        }
+    }
     private val ttsDataStore = TTSDataStore(application)
 
     private val modelRepository = AppContainer.getModelRepository()
@@ -236,6 +264,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val toolCallingBypassEnabled: StateFlow<Boolean> = appSettingsDataStore.toolCallingBypassEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    val showRawModelOutput: StateFlow<Boolean> = appSettingsDataStore.showRawModelOutput
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val imageBlurEnabled: StateFlow<Boolean> = appSettingsDataStore.imageBlurEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
@@ -350,6 +381,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setToolCallingEnabled(enabled: Boolean) {
         viewModelScope.launch { appSettingsDataStore.updateToolCallingEnabled(enabled) }
+    }
+
+    fun setShowRawModelOutput(enabled: Boolean) {
+        viewModelScope.launch {
+            appSettingsDataStore.updateShowRawModelOutput(enabled)
+        }
     }
 
     fun setToolCallingBypassEnabled(enabled: Boolean) {

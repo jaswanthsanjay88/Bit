@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bit.models.state.EmbeddingModelState
 import com.bit.models.table_schema.RagSourceType
 import com.bit.util.DocumentParser
 import com.bit.viewmodel.RagViewModel
@@ -74,15 +75,11 @@ fun SecureRagCreationScreen(
     var showPasswordVisibility by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
 
-    val embeddingStatus by ragViewModel.embeddingStatus.collectAsStateWithLifecycle()
-    val isEmbeddingReady by ragViewModel.isEmbeddingInitialized.collectAsStateWithLifecycle()
-    val isEmbeddingDownloaded by ragViewModel.isEmbeddingModelDownloaded.collectAsStateWithLifecycle()
-    val isEmbeddingDownloading by ragViewModel.isEmbeddingModelDownloading.collectAsStateWithLifecycle()
-    val downloadProgress by ragViewModel.embeddingDownloadProgress.collectAsStateWithLifecycle()
+    val embeddingState by ragViewModel.embeddingState.collectAsStateWithLifecycle()
 
     // Auto-initialize if model is downloaded but not initialized
-    LaunchedEffect(isEmbeddingDownloaded) {
-        if (isEmbeddingDownloaded && !ragViewModel.isEmbeddingReady) {
+    LaunchedEffect(embeddingState) {
+        if (embeddingState is EmbeddingModelState.Downloaded && !ragViewModel.isEmbeddingReady) {
             ragViewModel.initializeEmbeddingFromFiles()
         }
     }
@@ -128,7 +125,7 @@ fun SecureRagCreationScreen(
     }
 
     val canCreate = !state.isCreating && state.name.isNotBlank() &&
-            isEmbeddingReady && when (effectiveSourceType) {
+            embeddingState.isReady && when (effectiveSourceType) {
         RagSourceType.TEXT -> state.content.isNotBlank()
         RagSourceType.FILE -> state.fileUri != null
         RagSourceType.CHAT -> state.chatId != null
@@ -144,13 +141,10 @@ fun SecureRagCreationScreen(
         verticalArrangement = Arrangement.spacedBy(Standards.SpacingMd)
     ) {
         // Embedding model card — shown when model needs download, is downloading, or needs init
-        if (!isEmbeddingReady) {
+        if (!embeddingState.isReady) {
             item {
                 EmbeddingModelCard(
-                    isDownloaded = isEmbeddingDownloaded,
-                    isDownloading = isEmbeddingDownloading,
-                    downloadProgress = downloadProgress,
-                    status = embeddingStatus,
+                    state = embeddingState,
                     onDownload = { ragViewModel.startEmbeddingDownload() },
                     onInitialize = { ragViewModel.initializeEmbeddingFromFiles() }
                 )
@@ -376,7 +370,7 @@ fun SecureRagCreationScreen(
                         canCreate -> "Create RAG"
                         state.name.isBlank() && effectiveSourceType == null -> "Enter name & add content"
                         state.name.isBlank() -> "Enter a name"
-                        !isEmbeddingReady -> "Embedding not ready"
+                        !embeddingState.isReady -> "Embedding not ready"
                         effectiveSourceType == null -> "Add content or pick a file"
                         else -> "Fill required fields"
                     },
@@ -704,22 +698,24 @@ private fun FileDropZone(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun EmbeddingModelCard(
-    isDownloaded: Boolean,
-    isDownloading: Boolean,
-    downloadProgress: Float,
-    status: String,
+    state: EmbeddingModelState,
     onDownload: () -> Unit,
     onInitialize: () -> Unit
 ) {
-    val containerColor = when {
-        isDownloading -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.15f)
-        isDownloaded -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.2f)
+    val isDownloading = state is EmbeddingModelState.Downloading
+    val isDownloaded = state is EmbeddingModelState.Downloaded || state is EmbeddingModelState.Initializing
+
+    val containerColor = when (state) {
+        is EmbeddingModelState.Downloading -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.15f)
+        is EmbeddingModelState.Downloaded, is EmbeddingModelState.Initializing -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.2f)
+        is EmbeddingModelState.Error -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
 
-    val iconTint = when {
-        isDownloading -> MaterialTheme.colorScheme.primary
-        isDownloaded -> MaterialTheme.colorScheme.tertiary
+    val iconTint = when (state) {
+        is EmbeddingModelState.Downloading -> MaterialTheme.colorScheme.primary
+        is EmbeddingModelState.Downloaded, is EmbeddingModelState.Initializing -> MaterialTheme.colorScheme.tertiary
+        is EmbeddingModelState.Error -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
@@ -745,9 +741,10 @@ private fun EmbeddingModelCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
-                        imageVector = when {
-                            isDownloading -> TnIcons.CloudDownload
-                            isDownloaded -> TnIcons.Cpu
+                        imageVector = when (state) {
+                            is EmbeddingModelState.Downloading -> TnIcons.CloudDownload
+                            is EmbeddingModelState.Downloaded, is EmbeddingModelState.Initializing -> TnIcons.Cpu
+                            is EmbeddingModelState.Error -> TnIcons.AlertTriangle
                             else -> TnIcons.CloudDownload
                         },
                         contentDescription = null,
@@ -761,9 +758,11 @@ private fun EmbeddingModelCard(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = when {
-                                isDownloading -> status
-                                isDownloaded -> "Downloaded — tap Initialize"
+                            text = when (state) {
+                                is EmbeddingModelState.Downloading -> state.statusText
+                                is EmbeddingModelState.Downloaded -> "Downloaded — tap Initialize"
+                                is EmbeddingModelState.Initializing -> "Checking models..."
+                                is EmbeddingModelState.Error -> state.statusText
                                 else -> "Required for RAG features"
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -772,14 +771,14 @@ private fun EmbeddingModelCard(
                     }
                 }
 
-                when {
-                    isDownloading -> {
+                when (state) {
+                    is EmbeddingModelState.Downloading, is EmbeddingModelState.Initializing -> {
                         LoadingIndicator(
                             modifier = Modifier.size(24.dp),
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
-                    isDownloaded -> {
+                    is EmbeddingModelState.Downloaded -> {
                         FilledTonalButton(
                             onClick = onInitialize,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
@@ -805,25 +804,27 @@ private fun EmbeddingModelCard(
             }
 
             // Download progress bar
-            if (isDownloading && downloadProgress > 0f) {
-                LinearProgressIndicator(
-                    progress = { downloadProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp)),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                )
-            } else if (isDownloading) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp)),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                )
+            if (state is EmbeddingModelState.Downloading) {
+                if (state.progress > 0f) {
+                    LinearProgressIndicator(
+                        progress = { state.progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                    )
+                }
             }
         }
     }

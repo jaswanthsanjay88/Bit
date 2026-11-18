@@ -8,6 +8,7 @@ import com.bit.models.messages.Messages
 import com.bit.models.messages.RagResultItem
 import com.bit.models.messages.Role
 import com.bit.models.messages.ToolChainStepData
+import com.bit.models.project.ProjectEntity
 import com.bit.models.vault.ChatInfo
 import com.bit.state.AppStateManager
 import com.bit.models.engine_schema.DecodingMetrics
@@ -44,11 +45,39 @@ class ChatManager {
         }
     }
 
-    suspend fun createNewChat(kind: String = "CHAT", workspaceId: String? = null): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun createNewChat(
+        kind: String = "AGENT",
+        workspaceId: String? = null,
+        projectId: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
         withUmsReady {
-            val chatId = chatRepo.createChat(kind = kind, workspaceId = workspaceId)
+            val chatId = chatRepo.createChat(kind = kind, workspaceId = workspaceId, projectId = projectId)
             AppStateManager.chatRefreshed()
             chatId
+        }
+    }
+
+    suspend fun getAllProjects(): Result<List<ProjectEntity>> = withContext(Dispatchers.IO) {
+        withUmsReady {
+            chatRepo.getAllProjects()
+        }
+    }
+
+    suspend fun createProject(project: ProjectEntity): Result<String> = withContext(Dispatchers.IO) {
+        withUmsReady {
+            chatRepo.createProject(project)
+        }
+    }
+
+    suspend fun updateProject(project: ProjectEntity): Result<Boolean> = withContext(Dispatchers.IO) {
+        withUmsReady {
+            chatRepo.updateProject(project)
+        }
+    }
+
+    suspend fun deleteProject(projectId: String): Result<Boolean> = withContext(Dispatchers.IO) {
+        withUmsReady {
+            chatRepo.deleteProject(projectId)
         }
     }
 
@@ -150,17 +179,40 @@ class ChatManager {
             }
         }
 
+    suspend fun upsertMessage(chatId: String, message: Messages): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            withUmsReady {
+                val updated = chatRepo.updateMessage(chatId, message)
+                if (!updated) {
+                    chatRepo.addMessage(chatId, message)
+                }
+                Unit
+            }
+        }
+
     suspend fun deleteMessage(messageId: String): Result<Unit> = withContext(Dispatchers.IO) {
         withUmsReady {
             chatRepo.deleteMessage(messageId)
         }
     }
 
-    suspend fun updateChatTitle(chatId: String, title: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun updateChatTitle(chatId: String, title: String, userRenamed: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
         withUmsReady {
-            chatRepo.updateChatTitle(chatId, title)
+            chatRepo.updateChatTitle(chatId, title, userRenamed)
             Unit
         }
+    }
+
+    suspend fun updateChatProject(chatId: String, projectId: String?): Result<Unit> = withContext(Dispatchers.IO) {
+        withUmsReady {
+            chatRepo.updateChatProject(chatId, projectId)
+            Unit
+        }
+    }
+
+    suspend fun getChatInfo(chatId: String): ChatInfo? = withContext(Dispatchers.IO) {
+        if (!VaultManager.isReady.value) return@withContext null
+        chatRepo.getChatInfo(chatId)
     }
 
     suspend fun deleteChat(chatId: String): Result<Unit> = withContext(Dispatchers.IO) {

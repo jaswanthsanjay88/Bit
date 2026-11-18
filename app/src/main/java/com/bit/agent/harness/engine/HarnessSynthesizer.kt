@@ -44,7 +44,7 @@ class HarnessSynthesizer(
         }
 
         return try {
-            val systemPrompt = if (isDirectAnswer) buildDirectAnswerPrompt() else buildSynthesisPrompt()
+            val systemPrompt = if (isDirectAnswer) buildDirectAnswerPrompt(goal) else buildSynthesisPrompt()
             val userContent = if (isDirectAnswer) buildDirectAnswerInput(goal, plan) else buildSynthesisInput(goal, plan)
             if (userContent.isBlank()) return null
 
@@ -83,13 +83,37 @@ class HarnessSynthesizer(
         }
     }
 
-    private fun buildDirectAnswerPrompt(): String {
+    private fun buildDirectAnswerPrompt(goal: String = ""): String {
         val currentDate = getFormattedCurrentDate()
         return buildString {
             appendLine("You are an expert, direct, and helpful AI assistant.")
             appendLine("CURRENT DATE: $currentDate.")
             appendLine("Provide a thorough, comprehensive, and clear response to the user's question in clean markdown.")
             appendLine("Do NOT mention any steps, plans, tools, subagents, or execution machinery. Speak directly to the user.")
+
+            val isAboutCapabilities = goal.contains("skill", ignoreCase = true) ||
+                    goal.contains("mcp", ignoreCase = true) ||
+                    goal.contains("tool", ignoreCase = true) ||
+                    goal.contains("capabilit", ignoreCase = true)
+
+            if (isAboutCapabilities) {
+                val ctx = com.bit.di.AppContainer.getContext()
+                val app = ctx?.applicationContext as? com.bit.NVApplication
+                val skillMgr = app?.skillManager ?: ctx?.let { com.bit.skills.SkillManager.getInstance(it) }
+                val skillsCatalog = skillMgr?.getSkillCatalogPrompt().orEmpty()
+                if (skillsCatalog.isNotBlank()) {
+                    appendLine()
+                    appendLine("## Installed Skills")
+                    appendLine(skillsCatalog)
+                }
+                val mcpMgr = app?.mcpManager
+                val mcpCatalog = mcpMgr?.getLiveMcpCapabilityPrompt().orEmpty()
+                if (mcpCatalog.isNotBlank()) {
+                    appendLine()
+                    appendLine("## Connected MCP Servers")
+                    appendLine(mcpCatalog)
+                }
+            }
         }
     }
 

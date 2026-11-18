@@ -17,12 +17,12 @@ import java.util.Locale
 /**
  * Tool for retrieving local device date, time, timezone, and calendar info.
  */
-class TimeInfoTool : AgentTool {
+class TimeInfoTool(val toolName: String = "get_time") : AgentTool {
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",
         function = ToolFunction(
-            name = "get_time_info",
-            description = "Get the current local date, time, weekday, timezone, and ISO timestamp from the device.",
+            name = toolName,
+            description = "Get the current local date, time to the minute, weekday, IANA timezone, and UTC offset from the device.",
             parameters = ToolParameters(properties = emptyMap())
         )
     )

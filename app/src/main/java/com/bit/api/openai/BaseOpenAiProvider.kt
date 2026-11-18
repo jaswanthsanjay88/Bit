@@ -1,6 +1,7 @@
 package com.bit.api.openai
 
 import com.bit.api.*
+import com.bit.api.util.CompatHistory
 import com.bit.api.util.StreamingThinkTagParser
 import com.bit.api.util.convertToOpenAiMessages
 import com.bit.api.util.prepareMessages
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -70,11 +72,12 @@ abstract class BaseOpenAiProvider : LlmProvider {
 
         val validatedMessages = prepareMessages(messages, config.maxContextWindow)
 
-        val apiMessages = convertToOpenAiMessages(
+        val rawApiMessages = convertToOpenAiMessages(
             messages = validatedMessages,
             systemPrompt = transformSystemPrompt(config.systemPrompt),
             includeImages = config.includeImages
         )
+        val apiMessages = CompatHistory.normalizeOpenAiMessages(rawApiMessages)
 
         val safeMaxTokens = config.maxTokens?.takeIf { it > 0 }?.coerceAtLeast(1) ?: 4096
         var request = OpenAiChatRequest(
@@ -83,6 +86,7 @@ abstract class BaseOpenAiProvider : LlmProvider {
             stream = true,
             streamOptions = if (name == Constants.PROVIDER_OPENAI || name == Constants.PROVIDER_OPEN_ROUTER) OpenAiStreamOptions(includeUsage = true) else null,
             tools = config.tools,
+            toolChoice = config.toolChoice ?: if (!config.tools.isNullOrEmpty()) "auto" else null,
             temperature = config.temperature,
             maxTokens = safeMaxTokens,
             topP = config.topP,
@@ -128,6 +132,19 @@ abstract class BaseOpenAiProvider : LlmProvider {
                         throw e
                     }
                     try {
+                        if (endpointUrl.contains("kilo", ignoreCase = true)) {
+                            val headerMap = mutableMapOf<String, String>()
+                            for (i in 0 until handle.headers.size) {
+                                headerMap[handle.headers.name(i)] = handle.headers.value(i)
+                            }
+                            com.bit.api.free.KiloRateLimitTracker.recordRequest()
+                            com.bit.api.free.KiloRateLimitTracker.onHeadersReceived(headerMap)
+                            if (handle.code == 429) {
+                                val retryAfter = handle.headers["retry-after"]?.toLongOrNull()
+                                com.bit.api.free.KiloRateLimitTracker.onRateLimitEncountered(retryAfter)
+                            }
+                        }
+
                         if (handle.code == 200) {
                             consumeSuccessfulStream(handle, config, thinkParser) { emit(it) }
                             finished = true
@@ -149,7 +166,9 @@ abstract class BaseOpenAiProvider : LlmProvider {
                                 delay(retryDelayMs)
                                 retryScheduled = true
                             } else {
-                                emit(StreamEvent.Error(buildGenerationError(handle.code, errorRaw, endpointUrls)))
+                                val retryAfterSec = handle.headers["Retry-After"]?.toLongOrNull()
+                                    ?: handle.headers["retry-after"]?.toLongOrNull()
+                                emit(StreamEvent.Error(buildGenerationError(handle.code, errorRaw, endpointUrls, retryAfterSec)))
                                 finished = true
                             }
                         }
@@ -167,7 +186,13 @@ abstract class BaseOpenAiProvider : LlmProvider {
         } catch (e: UnknownHostException) {
             emit(StreamEvent.Error(GenerationError.Network(statusCode = 0, message = e.localizedMessage ?: "Unknown host")))
         } catch (e: Exception) {
-            if (currentCoroutineContext().isActive) {
+            val msg = e.message.orEmpty()
+            if (msg.contains("Software caused connection abort", ignoreCase = true) ||
+                msg.contains("Socket closed", ignoreCase = true) ||
+                msg.contains("Connection reset", ignoreCase = true) ||
+                msg.contains("Canceled", ignoreCase = true)) {
+                // Benign stream cancellation or socket abort, do not emit error
+            } else if (currentCoroutineContext().isActive) {
                 emit(StreamEvent.Error(GenerationError.Unknown(e)))
             }
         }
@@ -179,8 +204,15 @@ abstract class BaseOpenAiProvider : LlmProvider {
         thinkParser: StreamingThinkTagParser,
         emit: suspend (StreamEvent) -> Unit
     ) {
-        val pendingToolCalls = mutableMapOf<Int, PendingToolCall>()
-        val toolParser = com.bit.api.util.StreamingToolParser()
+        val pendingToolCalls = linkedMapOf<String, PendingToolCall>()
+        val indexToId = mutableMapOf<Int, String>()
+        val toolParser = com.bit.api.util.StreamingToolParser(
+            allowedToolNames = config.tools?.map { it.function.name }?.toSet(),
+            modelId = config.modelId,
+            onMalformedToolCall = { raw, err ->
+                emit(StreamEvent.MalformedToolCall(raw, err))
+            }
+        )
 
         val customEmitter: suspend (StreamEvent) -> Unit = { event ->
             if (event is StreamEvent.TextChunk) {
@@ -188,7 +220,7 @@ abstract class BaseOpenAiProvider : LlmProvider {
                     content = event.text,
                     onText = { emit(StreamEvent.TextChunk(it)) },
                     onToolCall = { name, args ->
-                        emit(StreamEvent.ToolCallRequest(java.util.UUID.randomUUID().toString(), name, args))
+                        emit(StreamEvent.ToolCallRequest(com.bit.api.util.HistoryMessageRepairer.generateUniqueToolCallId("call_${name}"), name, args))
                     }
                 )
             } else {
@@ -221,29 +253,15 @@ abstract class BaseOpenAiProvider : LlmProvider {
                 choice?.delta?.let { delta ->
                     parseDeltaContent(delta, config, thinkParser) { customEmitter(it) }
 
-                    delta.toolCalls?.forEach { tc ->
-                        val existing = if (tc.id != null) pendingToolCalls.values.firstOrNull { it.id == tc.id } else null
-                        val pending = if (existing != null) existing else {
-                            val idx = tc.index ?: pendingToolCalls.size
-                            pendingToolCalls.getOrPut(idx) { PendingToolCall() }
-                        }
-                        if (tc.id != null) pending.id = tc.id
-                        tc.function?.name?.let { if (it.isNotEmpty()) pending.name = it }
-                        tc.function?.arguments?.let {
-                            val chunk = if (it is JsonPrimitive) it.content else it.toString()
-                            pending.args.append(chunk)
-                            if (chunk.isNotEmpty()) {
-                                emit(StreamEvent.ToolCallChunk(pending.id, pending.name, chunk))
-                            }
+                    delta.toolCalls?.let { calls ->
+                        for (tc in calls) {
+                            accumulateToolCall(tc, pendingToolCalls, indexToId) { emit(it) }
                         }
                     }
                 }
 
                 if (choice?.finishReason == "tool_calls" && pendingToolCalls.isNotEmpty()) {
-                    val calls = pendingToolCalls.values.filter { it.name.isNotEmpty() }.map {
-                        StreamEvent.ToolCallRequest(it.id, it.name, it.args.toString())
-                    }
-                    pendingToolCalls.clear()
+                    val calls = drainPendingCalls(pendingToolCalls)
                     if (calls.size == 1) emit(calls.first())
                     else if (calls.size > 1) emit(StreamEvent.ToolCallsRequest(calls))
                 }
@@ -269,10 +287,7 @@ abstract class BaseOpenAiProvider : LlmProvider {
 
         // Flush any remaining tool calls if provider finished stream without finishReason == "tool_calls"
         if (pendingToolCalls.isNotEmpty()) {
-            val calls = pendingToolCalls.values.filter { it.name.isNotEmpty() }.map {
-                StreamEvent.ToolCallRequest(it.id, it.name, it.args.toString())
-            }
-            pendingToolCalls.clear()
+            val calls = drainPendingCalls(pendingToolCalls)
             if (calls.size == 1) emit(calls.first())
             else if (calls.size > 1) emit(StreamEvent.ToolCallsRequest(calls))
         }
@@ -283,7 +298,10 @@ abstract class BaseOpenAiProvider : LlmProvider {
         )
         
         toolParser.flush(
-            onText = { emit(StreamEvent.TextChunk(it)) }
+            onText = { emit(StreamEvent.TextChunk(it)) },
+            onToolCall = { name, args ->
+                emit(StreamEvent.ToolCallRequest(com.bit.api.util.HistoryMessageRepairer.generateUniqueToolCallId("call_${name}"), name, args))
+            }
         )
 
         emit(StreamEvent.Finish(finishReason = latestFinishReason, httpStatusCode = handle.code))
@@ -308,7 +326,8 @@ abstract class BaseOpenAiProvider : LlmProvider {
     private fun buildGenerationError(
         statusCode: Int,
         errorRaw: String,
-        endpointUrls: List<String>
+        endpointUrls: List<String>,
+        retryAfterSeconds: Long? = null
     ): GenerationError {
         val endpointHint = if (statusCode == 404 && endpointUrls.size > 1) {
             "\nTried ${endpointUrls.joinToString(" and ")}. OpenAI-compatible servers often require a /v1 Base URL."
@@ -328,13 +347,17 @@ abstract class BaseOpenAiProvider : LlmProvider {
             }
             val codeStr = errObj?.opt("code")?.toString()?.takeIf { it.isNotBlank() } ?: statusCode.toString()
             val typeStr = errObj?.optString("type")?.takeIf { it.isNotBlank() }
-            GenerationError.Api(
-                code = codeStr,
-                type = typeStr,
-                message = displayMsg + endpointHint
-            )
+            if (statusCode == 429) {
+                GenerationError.Network(statusCode = statusCode, message = displayMsg + endpointHint, retryAfterSeconds = retryAfterSeconds)
+            } else {
+                GenerationError.Api(
+                    code = codeStr,
+                    type = typeStr,
+                    message = displayMsg + endpointHint
+                )
+            }
         } catch (_: Exception) {
-            GenerationError.Network(statusCode = statusCode, message = errorRaw + endpointHint)
+            GenerationError.Network(statusCode = statusCode, message = errorRaw + endpointHint, retryAfterSeconds = retryAfterSeconds)
         }
     }
 
@@ -377,6 +400,57 @@ abstract class BaseOpenAiProvider : LlmProvider {
         } catch (e: Exception) {
             Log.e("BitAPI", "Failed to fetch $name models", e)
             emptyList()
+        }
+    }
+
+    companion object {
+        suspend fun accumulateToolCall(
+            tc: OpenAiToolCall,
+            pendingToolCalls: MutableMap<String, PendingToolCall>,
+            indexToId: MutableMap<Int, String>,
+            onChunk: suspend (StreamEvent.ToolCallChunk) -> Unit = {}
+        ) {
+            val index = tc.index ?: 0
+            val newId = tc.id
+            val key = if (!newId.isNullOrBlank()) {
+                indexToId[index] = newId
+                newId
+            } else {
+                indexToId[index] ?: "idx_$index"
+            }
+            val pending = pendingToolCalls.getOrPut(key) {
+                PendingToolCall().apply {
+                    id = newId ?: indexToId[index] ?: "call_${System.nanoTime()}"
+                }
+            }
+            if (!newId.isNullOrBlank() && (pending.id.startsWith("call_") || pending.id.startsWith("idx_"))) {
+                pending.id = newId
+            }
+            tc.function?.name?.let { if (it.isNotEmpty()) pending.name = it }
+            tc.function?.arguments?.let {
+                if (it is kotlinx.serialization.json.JsonPrimitive) {
+                    val chunk = it.content
+                    pending.args.append(chunk)
+                    if (chunk.isNotEmpty()) {
+                        onChunk(StreamEvent.ToolCallChunk(pending.id, pending.name, chunk))
+                    }
+                } else if (it is kotlinx.serialization.json.JsonObject) {
+                    pending.args.setLength(0)
+                    val snapshot = it.toString()
+                    pending.args.append(snapshot)
+                    onChunk(StreamEvent.ToolCallChunk(pending.id, pending.name, snapshot))
+                }
+            }
+        }
+
+        fun drainPendingCalls(
+            pendingToolCalls: MutableMap<String, PendingToolCall>
+        ): List<StreamEvent.ToolCallRequest> {
+            val calls = pendingToolCalls.values.filter { it.name.isNotEmpty() }.map {
+                StreamEvent.ToolCallRequest(it.id, it.name, it.args.toString())
+            }
+            pendingToolCalls.clear()
+            return calls
         }
     }
 }

@@ -237,4 +237,32 @@ class ShellSafetyPolicyTest {
         assertTrue("REQUEST_REVIEW mode must prompt approvalGate", reviewPrompted)
         assertTrue("REQUEST_REVIEW mode must be denied when user rejects", reviewOutcome.isDenied)
     }
+
+    // ── 6. One Path World & Container Toolchains ──
+
+    @Test
+    fun containerToolchains_allowedInsideRootfs() {
+        assertNull(ShellSafetyPolicy.checkOutsideWorkspace("ls /opt/android-sdk", workspaceRoot))
+        assertNull(ShellSafetyPolicy.checkOutsideWorkspace("/opt/android-sdk/cmdline-tools/bin/sdkmanager --list", workspaceRoot))
+        assertNull(ShellSafetyPolicy.checkOutsideWorkspace("/usr/bin/node -v", workspaceRoot))
+        assertNull(ShellSafetyPolicy.checkOutsideWorkspace("cat /etc/os-release", workspaceRoot))
+    }
+
+    @Test
+    fun workspaceRoot_andWorkspacePrefix_allowed() {
+        assertNull(ShellSafetyPolicy.checkOutsideWorkspace("ls /workspace", workspaceRoot))
+        assertNull(ShellSafetyPolicy.checkOutsideWorkspace("cat /workspace/allowed.txt", workspaceRoot))
+        assertNull(ShellSafetyPolicy.checkOutsideWorkspace("cat /workspace/subdir/inner.txt", workspaceRoot))
+    }
+
+    @Test
+    fun hostAppPaths_strictlyBlocked() {
+        val blockedData = ShellSafetyPolicy.checkOutsideWorkspace("cat /data/data/com.bit.agent/files/secrets.json", workspaceRoot)
+        assertNotNull(blockedData)
+        assertTrue(blockedData?.contains("prohibited") == true)
+
+        val blockedUser = ShellSafetyPolicy.checkOutsideWorkspace("ls /data/user/0/com.bit.agent", workspaceRoot)
+        assertNotNull(blockedUser)
+        assertTrue(blockedUser?.contains("prohibited") == true)
+    }
 }

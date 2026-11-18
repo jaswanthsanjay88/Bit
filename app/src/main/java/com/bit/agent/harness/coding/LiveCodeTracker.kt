@@ -98,9 +98,14 @@ class LiveCodeTracker(
                 baseline = null,
                 argumentChars = step.args.length
             ) ?: return null
+            val reason = if (!step.success) {
+                val trimmed = step.result.removePrefix("NOT applied:").removePrefix("Tool ").trim()
+                if (trimmed.length > 80) trimmed.take(77) + "..." else trimmed
+            } else null
             return draft.copy(
                 stage = if (step.success) CodeDraftStage.SAVED else CodeDraftStage.FAILED,
-                workspaceName = workspaceName
+                workspaceName = workspaceName,
+                failureReason = reason
             )
         }
     }

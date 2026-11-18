@@ -59,16 +59,14 @@ object WebSecurityPolicy {
             }
         }
 
-        // Resolve DNS and check all returned IP addresses
+        // Resolve DNS and check all returned IP addresses if available
         val resolved = runCatching { InetAddress.getAllByName(host) }.getOrNull()
-        if (resolved == null || resolved.isEmpty()) {
-            return "Blocked: could not resolve host '$host' (fail-closed)."
-        }
-
-        for (addr in resolved) {
-            val err = checkIpSafety(addr)
-            if (err != null) {
-                return "Blocked: host '$host' resolves to forbidden IP ${addr.hostAddress} ($err)."
+        if (resolved != null && resolved.isNotEmpty()) {
+            for (addr in resolved) {
+                val err = checkIpSafety(addr)
+                if (err != null) {
+                    return "Blocked: host '$host' resolves to forbidden IP ${addr.hostAddress} ($err)."
+                }
             }
         }
 

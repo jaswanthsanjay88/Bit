@@ -88,7 +88,14 @@ class BitAgentService : Service() {
         }
     }
 
+    private var currentChatTitle: String = "Active Chat"
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val title = intent?.getStringExtra("chat_title")
+        if (!title.isNullOrBlank()) {
+            currentChatTitle = title
+            updateOngoingNotification("BIT is working in $currentChatTitle")
+        }
         when (intent?.action) {
             ACTION_STOP_SERVICE -> {
                 releaseWakeLock()
@@ -158,7 +165,7 @@ class BitAgentService : Service() {
         return NotificationCompat.Builder(this, NotificationChannels.AGENT_SERVICE)
             .setContentTitle("BIT Sovereign Agent")
             .setContentText(statusText)
-            .setSmallIcon(R.drawable.user)
+            .setSmallIcon(R.drawable.ic_stat_bit)
             .setContentIntent(contentPendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -176,7 +183,7 @@ class BitAgentService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
         val builder = NotificationCompat.Builder(this, NotificationChannels.AGENT_ALERT)
-            .setSmallIcon(R.drawable.user)
+            .setSmallIcon(R.drawable.ic_stat_bit)
             .setContentTitle(if (alert.isQuestion) "Agent Question" else "Approval Needed")
             .setContentText(alert.headline)
             .setStyle(NotificationCompat.BigTextStyle().bigText("${alert.headline}\n\n${alert.detail.orEmpty()}".trim()))

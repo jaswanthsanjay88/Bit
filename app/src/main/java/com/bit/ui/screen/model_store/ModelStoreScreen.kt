@@ -182,7 +182,7 @@ fun ModelStoreScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 76.dp)
+                    .padding(bottom = 88.dp)
             ) {
                 AnimatedContent(
                     targetState = selectedTab,
@@ -276,10 +276,22 @@ fun ModelStoreScreen(
                             StoreTab.ADVANCED -> "Advanced" to TnIcons.Settings
                         }
 
+                        val tabBg by animateColorAsState(
+                            targetValue = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                            else androidx.compose.ui.graphics.Color.Transparent,
+                            animationSpec = tween(220),
+                            label = "dock_tab_bg"
+                        )
+                        val tabContentColor by animateColorAsState(
+                            targetValue = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            animationSpec = tween(220),
+                            label = "dock_tab_content"
+                        )
+
                         Surface(
                             shape = RoundedCornerShape(24.dp),
-                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                                    else androidx.compose.ui.graphics.Color.Transparent,
+                            color = tabBg,
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(24.dp))
@@ -290,24 +302,22 @@ fun ModelStoreScreen(
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .padding(vertical = 8.dp, horizontal = 2.dp),
+                                    .padding(vertical = 9.dp, horizontal = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
                                 Icon(
                                     imageVector = icon,
                                     contentDescription = title,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                                           else MaterialTheme.colorScheme.onSurfaceVariant
+                                    modifier = Modifier.size(20.dp),
+                                    tint = tabContentColor
                                 )
-                                Spacer(Modifier.width(4.dp))
+                                Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = title,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                                           else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = tabContentColor,
                                     maxLines = 1,
                                     softWrap = false
                                 )

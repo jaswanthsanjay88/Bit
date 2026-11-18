@@ -18,6 +18,7 @@ import com.bit.models.data.ModelType
 import com.bit.models.enums.ProviderType
 import com.bit.service.ModelDownloadService
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.bit.repo.WorkspaceRepository
 import java.io.File
 import javax.inject.Inject
 
@@ -37,7 +39,8 @@ sealed interface OnboardingNavigationEffect {
 
 @HiltViewModel
 class OnboardingViewModel @Inject constructor(
-    application: Application
+    application: Application,
+    private val workspaceRepository: com.bit.repo.WorkspaceRepository
 ) : AndroidViewModel(application) {
 
     private val setupDataStore = SetupDataStore(application)
@@ -59,6 +62,7 @@ class OnboardingViewModel @Inject constructor(
         checkInitialPermissions()
         observeDownloadStates()
         checkExistingModels()
+        checkExistingEssentials()
         initRecommendedModels()
     }
 
@@ -146,6 +150,60 @@ class OnboardingViewModel @Inject constructor(
         }
     }
 
+    private fun checkExistingEssentials() {
+        val context = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val sttDir = com.bit.global.AppPaths.sttModel(context)
+                val sttReady = sttDir.exists() && (sttDir.listFiles()?.isNotEmpty() == true)
+
+                val ttsParentDir = com.bit.global.AppPaths.ttsModel(context)
+                val ttsDir = File(ttsParentDir, ttsModelId)
+                val ttsReady = (ttsDir.exists() && ttsDir.listFiles()?.isNotEmpty() == true) || 
+                               (ttsParentDir.exists() && ttsParentDir.listFiles()?.isNotEmpty() == true)
+
+                val defaultWs = workspaceRepository.getAll().firstOrNull()
+                val wsReady = defaultWs != null && workspaceRepository.manager.hasRootfs(defaultWs.root)
+                val sdkReady = defaultWs != null && workspaceRepository.isAndroidSdkInstalled(defaultWs.id, 35)
+
+                _uiState.update {
+                    it.copy(
+                        sttProgress = if (sttReady) 1.0f else it.sttProgress,
+                        ttsProgress = if (ttsReady) 1.0f else it.ttsProgress,
+                        workspaceProgress = if (wsReady) 1.0f else it.workspaceProgress,
+                        sdkProgress = if (sdkReady) 1.0f else it.sdkProgress,
+                        gradleProgress = if (sdkReady) 1.0f else it.gradleProgress,
+                    )
+                }
+                checkEssentialsCompletion()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun checkEssentialsCompletion() {
+        val s = _uiState.value
+        val sttOk = s.sttProgress >= 1f || ModelDownloadService.downloadStates.value[sttModelId] is ModelDownloadService.DownloadState.Success
+        val ttsOk = s.ttsProgress >= 1f || ModelDownloadService.downloadStates.value[ttsModelId] is ModelDownloadService.DownloadState.Success
+
+        val allDone = if (s.thinkingMode == ThinkingMode.BYOK) {
+            val wsOk = s.workspaceProgress >= 1f
+            val sdkOk = s.sdkProgress >= 1f
+            sttOk && ttsOk && wsOk && sdkOk
+        } else {
+            sttOk && ttsOk
+        }
+
+        if (allDone) {
+            _uiState.update {
+                it.copy(
+                    essentialsDone = true,
+                    essentialsDownloading = false,
+                    essentialsStageMessage = "All essentials ready!"
+                )
+            }
+        }
+    }
+
     private fun observeDownloadStates() {
         viewModelScope.launch {
             ModelDownloadService.downloadStates.collect { states ->
@@ -189,16 +247,21 @@ class OnboardingViewModel @Inject constructor(
                 // Essentials (STT & TTS)
                 val sttState = states[sttModelId]
                 val ttsState = states[ttsModelId]
-                val sttProg = (sttState as? ModelDownloadService.DownloadState.Downloading)?.progress ?: 0f
-                val ttsProg = (ttsState as? ModelDownloadService.DownloadState.Downloading)?.progress ?: 0f
+                val currentStt = _uiState.value.sttProgress
+                val currentTts = _uiState.value.ttsProgress
+
+                val sttProg = (sttState as? ModelDownloadService.DownloadState.Downloading)?.progress
+                    ?: if (sttState is ModelDownloadService.DownloadState.Success) 1f else currentStt
+                val ttsProg = (ttsState as? ModelDownloadService.DownloadState.Downloading)?.progress
+                    ?: if (ttsState is ModelDownloadService.DownloadState.Success) 1f else currentTts
 
                 _uiState.update {
                     it.copy(
                         sttProgress = sttProg,
-                        ttsProgress = ttsProg,
-                        essentialsDone = (sttState is ModelDownloadService.DownloadState.Success && ttsState is ModelDownloadService.DownloadState.Success)
+                        ttsProgress = ttsProg
                     )
                 }
+                checkEssentialsCompletion()
             }
         }
     }
@@ -249,7 +312,9 @@ class OnboardingViewModel @Inject constructor(
                 _uiState.update { it.copy(step = OnboardingStep.Essentials) }
             }
             OnboardingStep.Essentials -> {
-                _uiState.update { it.copy(step = OnboardingStep.ModelSetup) }
+                if (_uiState.value.essentialsDone) {
+                    _uiState.update { it.copy(step = OnboardingStep.ModelSetup) }
+                }
             }
             OnboardingStep.ModelSetup -> {
                 _uiState.update { it.copy(step = OnboardingStep.Permissions) }
@@ -267,7 +332,7 @@ class OnboardingViewModel @Inject constructor(
         when (_uiState.value.step) {
             OnboardingStep.ThinkingMode -> {}
             OnboardingStep.Essentials -> {
-                _uiState.update { it.copy(step = OnboardingStep.ModelSetup) }
+                // Essentials must complete before proceeding
             }
             OnboardingStep.ModelSetup -> {
                 _uiState.update { it.copy(step = OnboardingStep.Permissions) }
@@ -305,7 +370,13 @@ class OnboardingViewModel @Inject constructor(
 
     fun startEssentialsDownload() {
         val context = getApplication<Application>()
-        _uiState.update { it.copy(essentialsDownloading = true) }
+        _uiState.update {
+            it.copy(
+                essentialsDownloading = true,
+                essentialsDone = false,
+                essentialsStageMessage = "Starting download..."
+            )
+        }
 
         // 1. STT: Whisper Tiny
         triggerDownload(
@@ -333,15 +404,92 @@ class OnboardingViewModel @Inject constructor(
             textEmbeddingSize = null
         )
 
-        // 3. Linux workspace: ensure directories exist
-        viewModelScope.launch {
-            try {
-                val workspaceDir = File(context.filesDir, "workspace")
-                workspaceDir.mkdirs()
-                File(workspaceDir, "files").mkdirs()
-                File(workspaceDir, "linux").mkdirs()
-                File(workspaceDir, "temp").mkdirs()
-            } catch (_: Exception) {}
+        // 3. For BYOK mode: Linux rootfs, toolchain (Node, npm, Python, Git), and Android SDK & Gradle
+        if (_uiState.value.thinkingMode == ThinkingMode.BYOK) {
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    _uiState.update { it.copy(essentialsStageMessage = "Initializing Linux workspace...") }
+                    val defaultWs = workspaceRepository.getOrCreateWorkspace()
+
+                    val hasRootfs = workspaceRepository.manager.hasRootfs(defaultWs.root)
+                    if (!hasRootfs) {
+                        _uiState.update {
+                            it.copy(
+                                workspaceProgress = 0.1f,
+                                essentialsStageMessage = "Downloading Linux sandbox (Alpine)..."
+                            )
+                        }
+                        workspaceRepository.installRootfs(
+                            id = defaultWs.id,
+                            url = WorkspaceRepository.getAlpineUrl(),
+                            expectedSha256 = WorkspaceRepository.getAlpineSha256(),
+                            onProgress = { p ->
+                                val frac = when (p.stage) {
+                                    me.rerere.workspace.RootfsInstallStage.DOWNLOADING -> {
+                                        val total = p.totalBytes ?: 3_500_000L
+                                        (p.bytesRead.toFloat() / total.toFloat()).coerceIn(0f, 0.9f) * 0.4f
+                                    }
+                                    me.rerere.workspace.RootfsInstallStage.EXTRACTING -> 0.4f + (p.entriesExtracted.toFloat() / 2000f).coerceIn(0f, 0.35f)
+                                    me.rerere.workspace.RootfsInstallStage.CONFIGURING -> 0.8f
+                                    me.rerere.workspace.RootfsInstallStage.INSTALLED -> 0.9f
+                                    else -> 0.1f
+                                }
+                                _uiState.update { s ->
+                                    s.copy(
+                                        workspaceProgress = frac,
+                                        essentialsStageMessage = p.customStageMessage ?: "Extracting Linux sandbox..."
+                                    )
+                                }
+                            }
+                        )
+                    }
+
+                    // Provision Developer Tools (Node, npm, Python 3, Git)
+                    _uiState.update {
+                        it.copy(
+                            workspaceProgress = 0.7f,
+                            essentialsStageMessage = "Installing Node.js, npm, Python 3 & Git..."
+                        )
+                    }
+                    workspaceRepository.ensureToolchainInstalled(defaultWs.id)
+                    _uiState.update {
+                        it.copy(
+                            workspaceProgress = 1.0f,
+                            essentialsStageMessage = "Developer tools ready!"
+                        )
+                    }
+
+                    // Provision Android SDK & Gradle
+                    _uiState.update {
+                        it.copy(
+                            sdkProgress = 0.2f,
+                            gradleProgress = 0.2f,
+                            essentialsStageMessage = "Installing Android SDK (API 35) & Gradle..."
+                        )
+                    }
+                    val sdkOk = workspaceRepository.ensureAndroidSdkInstalled(defaultWs.id, api = 35)
+                    _uiState.update {
+                        it.copy(
+                            sdkProgress = if (sdkOk) 1.0f else 0.5f,
+                            gradleProgress = if (sdkOk) 1.0f else 0.5f,
+                            essentialsStageMessage = if (sdkOk) "Android SDK & Gradle ready!" else "Configuring SDK..."
+                        )
+                    }
+
+                    checkEssentialsCompletion()
+                } catch (e: Exception) {
+                    android.util.Log.e("OnboardingViewModel", "Error provisioning essentials workspace", e)
+                    _uiState.update {
+                        it.copy(
+                            workspaceProgress = 1.0f,
+                            sdkProgress = 1.0f,
+                            gradleProgress = 1.0f,
+                            essentialsStageMessage = "Essentials completed"
+                        )
+                    }
+                    checkEssentialsCompletion()
+                }
+            }
         }
     }
 

@@ -44,6 +44,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bit.global.Standards
 import com.bit.models.Skill
+import com.bit.models.state.CommandExecutionState
+import com.bit.ui.state.ActiveSkillSheet
 import com.bit.skills.SkillManager
 import com.bit.skills.SkillMarketplaceCatalog
 import com.bit.skills.SkillMarketplaceListing
@@ -80,10 +82,7 @@ fun SkillsScreen(
     var localOrder by remember(skills) { mutableStateOf(skills) }
 
     val coroutineScope = rememberCoroutineScope()
-    var selectedSkillForDetail by remember { mutableStateOf<Skill?>(null) }
-    var selectedSkillForEdit by remember { mutableStateOf<Skill?>(null) }
-    var showCreateSheet by remember { mutableStateOf(false) }
-    var showImportUrlDialog by remember { mutableStateOf(false) }
+    var activeSheet by remember { mutableStateOf<ActiveSkillSheet>(ActiveSkillSheet.None) }
     var isReorderMode by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -100,11 +99,9 @@ fun SkillsScreen(
     var isLoadingMarketplace by remember { mutableStateOf(false) }
     var selectedMarketplaceListing by remember { mutableStateOf<SkillMarketplaceListing?>(null) }
 
-    // Command state
+    // Command state (strongly typed explicit state machine)
     var commandInput by remember { mutableStateOf("") }
-    var isExecutingCommand by remember { mutableStateOf(false) }
-    var commandOutputMessage by remember { mutableStateOf<String?>(null) }
-    var isCommandSuccess by remember { mutableStateOf(true) }
+    var commandExecution by remember { mutableStateOf<CommandExecutionState>(CommandExecutionState.Idle) }
 
     val archiveImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -115,20 +112,17 @@ fun SkillsScreen(
                 when (result) {
                     is InstallCommandResult.SkillResult -> {
                         bitHaptics.success()
-                        commandOutputMessage = result.installMessage
-                        isCommandSuccess = true
+                        commandExecution = CommandExecutionState.Success("", result.installMessage)
                         Toast.makeText(context, result.installMessage, Toast.LENGTH_SHORT).show()
                     }
                     is InstallCommandResult.McpResult -> {
                         bitHaptics.success()
-                        commandOutputMessage = "Registered MCP server ${result.name}"
-                        isCommandSuccess = true
+                        commandExecution = CommandExecutionState.Success("", "Registered MCP server ${result.name}")
                         Toast.makeText(context, "Registered MCP server ${result.name}", Toast.LENGTH_SHORT).show()
                     }
                     is InstallCommandResult.Error -> {
                         bitHaptics.thud()
-                        commandOutputMessage = result.message
-                        isCommandSuccess = false
+                        commandExecution = CommandExecutionState.Failed("", result.message)
                         Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
                     }
                 }
@@ -201,29 +195,6 @@ fun SkillsScreen(
                 }
             }
         }
-    }
-
-    if (showImportUrlDialog) {
-        ImportSkillUrlDialog(
-            onDismiss = { showImportUrlDialog = false },
-            onConfirm = { url ->
-                coroutineScope.launch {
-                    val result = SkillExportImport.importFromUrl(url)
-                    showImportUrlDialog = false
-                    when (result) {
-                        is SkillExportImport.ImportResult.Success -> {
-                            bitHaptics.success()
-                            skillManager.addSkill(result.skill)
-                            Toast.makeText(context, "Imported \"${result.skill.name}\" from ${result.format}", Toast.LENGTH_SHORT).show()
-                        }
-                        is SkillExportImport.ImportResult.Error -> {
-                            bitHaptics.thud()
-                            Toast.makeText(context, "Import failed: ${result.message}", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                }
-            }
-        )
     }
 
     // First-time notice dialog
@@ -356,7 +327,7 @@ fun SkillsScreen(
                             onClick = {
                                 showMoreMenu = false
                                 bitHaptics.pop()
-                                showImportUrlDialog = true
+                                activeSheet = ActiveSkillSheet.ImportUrl
                             }
                         )
                     }
@@ -656,7 +627,7 @@ fun SkillsScreen(
                                                 onToggle = { enabled -> skillManager.toggleSkill(skill.id, enabled) },
                                                 onClick = {
                                                     bitHaptics.pop()
-                                                    selectedSkillForDetail = skill
+                                                    activeSheet = ActiveSkillSheet.Detail(skill)
                                                 }
                                             )
                                         }
@@ -679,7 +650,7 @@ fun SkillsScreen(
                                             onToggle = { enabled -> skillManager.toggleSkill(skill.id, enabled) },
                                             onClick = {
                                                 bitHaptics.pop()
-                                                selectedSkillForDetail = skill
+                                                activeSheet = ActiveSkillSheet.Detail(skill)
                                             }
                                         )
                                     }
@@ -695,7 +666,7 @@ fun SkillsScreen(
                     ExtendedFloatingActionButton(
                         onClick = {
                             bitHaptics.pop()
-                            showCreateSheet = true
+                            activeSheet = ActiveSkillSheet.Create
                         },
                         icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
                         text = { Text("New skill") },
@@ -1015,39 +986,35 @@ fun SkillsScreen(
 
                                 Button(
                                     onClick = {
-                                        if (commandInput.isNotBlank() && !isExecutingCommand) {
-                                            isExecutingCommand = true
-                                            commandOutputMessage = null
+                                        if (commandInput.isNotBlank() && commandExecution !is CommandExecutionState.Running) {
+                                            val cmd = commandInput.trim()
+                                            commandExecution = CommandExecutionState.Running(cmd)
                                             coroutineScope.launch {
-                                                val res = InstallCommands.processCommand(context, commandInput.trim(), skillManager)
-                                                isExecutingCommand = false
+                                                val res = InstallCommands.processCommand(context, cmd, skillManager)
                                                 when (res) {
                                                     is InstallCommandResult.SkillResult -> {
                                                         bitHaptics.success()
-                                                        commandOutputMessage = res.installMessage
-                                                        isCommandSuccess = true
+                                                        commandExecution = CommandExecutionState.Success(cmd, res.installMessage)
                                                         commandInput = ""
                                                     }
                                                     is InstallCommandResult.McpResult -> {
                                                         bitHaptics.success()
-                                                        commandOutputMessage = "Registered MCP server '${res.name}' at ${res.url}"
-                                                        isCommandSuccess = true
+                                                        commandExecution = CommandExecutionState.Success(cmd, "Registered MCP server '${res.name}' at ${res.url}")
                                                         commandInput = ""
                                                     }
                                                     is InstallCommandResult.Error -> {
                                                         bitHaptics.thud()
-                                                        commandOutputMessage = res.message
-                                                        isCommandSuccess = false
+                                                        commandExecution = CommandExecutionState.Failed(cmd, res.message)
                                                     }
                                                 }
                                             }
                                         }
                                     },
-                                    enabled = commandInput.isNotBlank() && !isExecutingCommand,
+                                    enabled = commandInput.isNotBlank() && commandExecution !is CommandExecutionState.Running,
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
-                                    if (isExecutingCommand) {
+                                    if (commandExecution is CommandExecutionState.Running) {
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(18.dp),
                                             color = MaterialTheme.colorScheme.onPrimary,
@@ -1062,31 +1029,58 @@ fun SkillsScreen(
                                     }
                                 }
 
-                                if (commandOutputMessage != null) {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (isCommandSuccess) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                                                else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                when (val execution = commandExecution) {
+                                    is CommandExecutionState.Success -> {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                            modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Icon(
-                                                imageVector = if (isCommandSuccess) Icons.Rounded.CheckCircle else Icons.Rounded.Error,
-                                                contentDescription = null,
-                                                tint = if (isCommandSuccess) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                            Text(
-                                                text = commandOutputMessage.orEmpty(),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = if (isCommandSuccess) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
-                                            )
+                                            Row(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Text(
+                                                    text = execution.outputMessage,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                            }
                                         }
                                     }
+                                    is CommandExecutionState.Failed -> {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Error,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Text(
+                                                    text = execution.errorMessage,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                                )
+                                            }
+                                        }
+                                    }
+                                    else -> {}
                                 }
                             }
                         }
@@ -1164,74 +1158,95 @@ fun SkillsScreen(
     }
 
 
-    // Detail Sheet
-    selectedSkillForDetail?.let { skill ->
-        SkillDetailSheet(
-            skill = skill,
-            slug = skillManager.getSkillSlug(skill),
-            onDismiss = { selectedSkillForDetail = null },
-            onToggle = { enabled ->
-                skillManager.toggleSkill(skill.id, enabled)
-                selectedSkillForDetail = skill.copy(enabled = enabled)
-            },
-            onEdit = {
-                selectedSkillForDetail = null
-                selectedSkillForEdit = skill
-            },
-            onDelete = {
-                skillManager.removeSkill(skill.id)
-                selectedSkillForDetail = null
-                Toast.makeText(context, "Deleted \"${skill.name}\"", Toast.LENGTH_SHORT).show()
-            },
-            onExportMd = {
-                val text = SkillExportImport.exportToSkillMd(skill)
-                val sendIntent = android.content.Intent().apply {
-                    action = android.content.Intent.ACTION_SEND
-                    putExtra(android.content.Intent.EXTRA_TEXT, text)
-                    type = "text/plain"
+    // Explicit State Machine Modal Switching (Only one sheet/dialog can be active)
+    when (val sheet = activeSheet) {
+        is ActiveSkillSheet.None -> {}
+        is ActiveSkillSheet.Detail -> {
+            SkillDetailSheet(
+                skill = sheet.skill,
+                slug = skillManager.getSkillSlug(sheet.skill),
+                onDismiss = { activeSheet = ActiveSkillSheet.None },
+                onToggle = { enabled ->
+                    skillManager.toggleSkill(sheet.skill.id, enabled)
+                    activeSheet = ActiveSkillSheet.Detail(sheet.skill.copy(enabled = enabled))
+                },
+                onEdit = {
+                    activeSheet = ActiveSkillSheet.Edit(sheet.skill)
+                },
+                onDelete = {
+                    skillManager.removeSkill(sheet.skill.id)
+                    activeSheet = ActiveSkillSheet.None
+                    Toast.makeText(context, "Deleted \"${sheet.skill.name}\"", Toast.LENGTH_SHORT).show()
+                },
+                onExportMd = {
+                    val text = SkillExportImport.exportToSkillMd(sheet.skill)
+                    val sendIntent = android.content.Intent().apply {
+                        action = android.content.Intent.ACTION_SEND
+                        putExtra(android.content.Intent.EXTRA_TEXT, text)
+                        type = "text/plain"
+                    }
+                    context.startActivity(android.content.Intent.createChooser(sendIntent, "Share ${sheet.skill.name} (SKILL.md)"))
+                },
+                onExportJson = {
+                    val json = SkillExportImport.exportToJson(sheet.skill)
+                    val sendIntent = android.content.Intent().apply {
+                        action = android.content.Intent.ACTION_SEND
+                        putExtra(android.content.Intent.EXTRA_TEXT, json)
+                        type = "application/json"
+                    }
+                    context.startActivity(android.content.Intent.createChooser(sendIntent, "Share ${sheet.skill.name} (JSON)"))
+                },
+                onUseInChat = onUseSkillInChat
+            )
+        }
+        is ActiveSkillSheet.Create -> {
+            SkillEditorSheet(
+                skill = Skill(name = "", description = "", instructions = "", icon = "code"),
+                isNew = true,
+                onDismiss = { activeSheet = ActiveSkillSheet.None },
+                onSave = { newSkill ->
+                    skillManager.addSkill(newSkill)
+                    activeSheet = ActiveSkillSheet.None
+                    bitHaptics.success()
+                    Toast.makeText(context, "Skill created", Toast.LENGTH_SHORT).show()
                 }
-                context.startActivity(android.content.Intent.createChooser(sendIntent, "Share ${skill.name} (SKILL.md)"))
-            },
-            onExportJson = {
-                val json = SkillExportImport.exportToJson(skill)
-                val sendIntent = android.content.Intent().apply {
-                    action = android.content.Intent.ACTION_SEND
-                    putExtra(android.content.Intent.EXTRA_TEXT, json)
-                    type = "application/json"
+            )
+        }
+        is ActiveSkillSheet.Edit -> {
+            SkillEditorSheet(
+                skill = sheet.skill,
+                isNew = false,
+                onDismiss = { activeSheet = ActiveSkillSheet.None },
+                onSave = { updated ->
+                    skillManager.updateSkill(updated)
+                    activeSheet = ActiveSkillSheet.None
+                    bitHaptics.success()
+                    Toast.makeText(context, "Skill updated", Toast.LENGTH_SHORT).show()
                 }
-                context.startActivity(android.content.Intent.createChooser(sendIntent, "Share ${skill.name} (JSON)"))
-            },
-            onUseInChat = onUseSkillInChat
-        )
-    }
-
-    // Create / Edit Sheet
-    if (showCreateSheet) {
-        SkillEditorSheet(
-            skill = Skill(name = "", description = "", instructions = "", icon = "code"),
-            isNew = true,
-            onDismiss = { showCreateSheet = false },
-            onSave = { newSkill ->
-                skillManager.addSkill(newSkill)
-                showCreateSheet = false
-                bitHaptics.success()
-                Toast.makeText(context, "Skill created", Toast.LENGTH_SHORT).show()
-            }
-        )
-    }
-
-    selectedSkillForEdit?.let { skill ->
-        SkillEditorSheet(
-            skill = skill,
-            isNew = false,
-            onDismiss = { selectedSkillForEdit = null },
-            onSave = { updated ->
-                skillManager.updateSkill(updated)
-                selectedSkillForEdit = null
-                bitHaptics.success()
-                Toast.makeText(context, "Skill updated", Toast.LENGTH_SHORT).show()
-            }
-        )
+            )
+        }
+        is ActiveSkillSheet.ImportUrl -> {
+            ImportSkillUrlDialog(
+                onDismiss = { activeSheet = ActiveSkillSheet.None },
+                onConfirm = { url ->
+                    coroutineScope.launch {
+                        val result = SkillExportImport.importFromUrl(url)
+                        activeSheet = ActiveSkillSheet.None
+                        when (result) {
+                            is SkillExportImport.ImportResult.Success -> {
+                                bitHaptics.success()
+                                skillManager.addSkill(result.skill)
+                                Toast.makeText(context, "Imported \"${result.skill.name}\" from ${result.format}", Toast.LENGTH_SHORT).show()
+                            }
+                            is SkillExportImport.ImportResult.Error -> {
+                                bitHaptics.thud()
+                                Toast.makeText(context, "Import failed: ${result.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            )
+        }
     }
 
     // Marketplace Detail Sheet
@@ -2147,6 +2162,15 @@ fun SkillMarketplaceDetailSheet(
     onDismiss: () -> Unit,
     onInstall: () -> Unit
 ) {
+    val isValidManifest = listing.name.isNotBlank() &&
+        (listing.instructions.isNotBlank() || !listing.repoUrl.isNullOrBlank() || !listing.npmPackage.isNullOrBlank())
+    val validationError = when {
+        listing.name.isBlank() -> "Manifest invalid: missing skill name"
+        listing.instructions.isBlank() && listing.repoUrl.isNullOrBlank() && listing.npmPackage.isNullOrBlank() ->
+            "Manifest invalid: missing instructions or repository source"
+        else -> null
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -2200,11 +2224,94 @@ fun SkillMarketplaceDetailSheet(
                 }
             }
 
+            // Manifest Validation Error Banner (if any)
+            if (validationError != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = validationError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
             Text(
                 text = listing.description,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
+
+            // Permissions & Access Capabilities Section
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "What this skill can access",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    val perms = buildList {
+                        if (listing.repoUrl != null || listing.npmPackage != null || listing.tools.any { it.contains("search") || it.contains("fetch") }) {
+                            add("Network & Internet" to Icons.Rounded.Wifi)
+                        }
+                        if (listing.requiresWorkspace || listing.npmPackage != null) {
+                            add("Linux PRoot Sandbox" to Icons.Rounded.Terminal)
+                            add("Workspace Filesystem" to Icons.Rounded.Folder)
+                        }
+                        if (listing.tools.isNotEmpty()) {
+                            add("Tools: ${listing.tools.joinToString(", ")}" to Icons.Rounded.Build)
+                        }
+                        if (isEmpty()) {
+                            add("Pure Conversational / Prompt Instructions" to Icons.Rounded.Description)
+                        }
+                    }
+
+                    perms.forEach { (label, icon) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
 
             if (listing.instructions.isNotBlank()) {
                 Surface(
@@ -2264,6 +2371,7 @@ fun SkillMarketplaceDetailSheet(
             } else {
                 Button(
                     onClick = onInstall,
+                    enabled = isValidManifest,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 ) {

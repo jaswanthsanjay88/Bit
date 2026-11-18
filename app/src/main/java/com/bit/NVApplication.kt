@@ -31,17 +31,24 @@ class NVApplication : Application() {
     }
 
     @javax.inject.Inject
-    lateinit var mcpManager: com.bit.mcp.McpManager
+    lateinit var mcpManagerLazy: dagger.Lazy<com.bit.mcp.McpManager>
 
     @javax.inject.Inject
-    lateinit var skillManager: com.bit.skills.SkillManager
+    lateinit var skillManagerLazy: dagger.Lazy<com.bit.skills.SkillManager>
 
     @javax.inject.Inject
-    lateinit var workspaceRepository: com.bit.repo.WorkspaceRepository
+    lateinit var workspaceRepositoryLazy: dagger.Lazy<com.bit.repo.WorkspaceRepository>
+
+    val mcpManager: com.bit.mcp.McpManager get() = mcpManagerLazy.get()
+    val skillManager: com.bit.skills.SkillManager get() = skillManagerLazy.get()
+    val workspaceRepository: com.bit.repo.WorkspaceRepository get() = workspaceRepositoryLazy.get()
 
     override fun onCreate() {
         super.onCreate()
+        val headMarker = if (BuildConfig.IS_HEAD_COMMIT) "HEAD" else "DIRTY/NON-HEAD"
+        Log.i(TAG, "=== BIT BUILD IDENTITY: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) | Commit: ${BuildConfig.GIT_COMMIT_HASH} ($headMarker) | Built: ${BuildConfig.BUILD_TIME_ISO} | Type: ${BuildConfig.BUILD_TYPE_NAME} | Process: ${if (isMainProcess()) "main" else "secondary"} ===")
         Log.d(TAG, "Application onCreate (process: ${if (isMainProcess()) "main" else "secondary"})")
+        com.bit.agent.harness.event.AgentDebugEventLogger.init(filesDir)
 
         // Load native libraries globally in background so main thread isn't blocked on startup
         appScope.launch {
@@ -67,19 +74,29 @@ class NVApplication : Application() {
         // Initialize app container first
         AppContainer.init(applicationContext, this)
 
-        // Register plugins
-        PluginManager.registerPlugin(WebSearchPlugin(applicationContext))
-        PluginManager.registerPlugin(SystemInfoPlugin(applicationContext))
-        PluginManager.registerPlugin(com.bit.plugins.MemoryPlugin(applicationContext))
-        PluginManager.registerPlugin(com.bit.plugins.McpPlugin(applicationContext, mcpManager))
-        PluginManager.registerPlugin(com.bit.plugins.SkillPlugin(applicationContext, skillManager, workspaceRepository))
-        PluginManager.registerPlugin(com.bit.plugins.WorkspacePlugin(applicationContext, workspaceRepository))
-        PluginManager.registerPlugin(com.bit.plugins.BrowserPlugin(applicationContext, workspaceRepository))
-        Log.d(TAG, "Plugins registered: ${PluginManager.registeredPlugins.value.size} plugins")
+        // Register plugins lazily in background so first frame is not blocked
+        appScope.launch(Dispatchers.IO) {
+            PluginManager.registerPlugin(WebSearchPlugin(applicationContext))
+            PluginManager.registerPlugin(SystemInfoPlugin(applicationContext))
+            PluginManager.registerPlugin(com.bit.plugins.MemoryPlugin(applicationContext))
+            PluginManager.registerPlugin(com.bit.plugins.McpPlugin(applicationContext, mcpManager))
+            PluginManager.registerPlugin(com.bit.plugins.SkillPlugin(applicationContext, skillManager, workspaceRepository))
+            PluginManager.registerPlugin(com.bit.plugins.WorkspacePlugin(applicationContext, workspaceRepository))
+            PluginManager.registerPlugin(com.bit.plugins.BrowserPlugin(applicationContext, workspaceRepository))
+            Log.d(TAG, "Plugins registered lazily: ${PluginManager.registeredPlugins.value.size} plugins")
 
-        // Initialize TTS Manager without auto-loading (loading controlled by settings)
-        TTSManager.init(applicationContext, autoLoad = false)
-        Log.d(TAG, "TTSManager initialized")
+            // Initialize TTS Manager without auto-loading (loading controlled by settings)
+            TTSManager.init(applicationContext, autoLoad = false)
+            Log.d(TAG, "TTSManager initialized")
+        }
+
+        // Initialize FreeModelCatalog disk cache and sync in background
+        appScope.launch(Dispatchers.IO) {
+            runCatching {
+                com.bit.api.free.FreeModelCatalog.init(applicationContext)
+                com.bit.api.free.FreeModelCatalog.syncRemoteFreeModels(applicationContext)
+            }
+        }
 
         // Reset TURBO mode to DEFAULT on application restart per safety invariants
         appScope.launch(Dispatchers.IO) {

@@ -17,14 +17,24 @@ object MarkdownPreprocessor {
     fun toRenderableMarkdownText(raw: String): String {
         if (raw.isBlank()) return raw
 
+        // Step 0: Ensure raw tool-call blocks are never rendered as user markdown
+        val clean = stripRawToolCallTags(raw)
+        if (clean.isBlank()) return ""
+
         // Step 1: Extract code blocks to avoid mutating contents inside ``` or `
-        val (textWithoutCode, codePlaceholders) = extractCodeBlocks(raw)
+        val (textWithoutCode, codePlaceholders) = extractCodeBlocks(clean)
 
         // Step 2: Protect literal angle-bracket tags (<widget>, <T>) so they aren't lost
         val textWithProtectedTags = protectLiteralAngleBracketTags(textWithoutCode)
 
         // Step 3: Restore original code blocks untouched
         return restoreCodeBlocks(textWithProtectedTags, codePlaceholders)
+    }
+
+    fun stripRawToolCallTags(text: String): String {
+        if (text.isBlank()) return text
+        // Single Source of Truth: uses model-family tool parser registry to extract prose and strip all tool markup
+        return com.bit.api.toolparse.parsers.CompositeToolParser().extract(text).text
     }
 
     /**

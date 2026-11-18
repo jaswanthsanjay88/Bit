@@ -120,4 +120,37 @@ class CapabilityIntentRouterTest {
             )
         }
     }
+
+    @Test
+    fun testResolveTierWithoutProjectStillAllowsTools() {
+        val complexQuery = "build a complete authentication system with JWT"
+        val tierNoProject = CapabilityIntentRouter.resolveTier(complexQuery, isProjectOpen = false)
+        org.junit.Assert.assertEquals(CapabilityIntentRouter.IntentTier.TIER_2_PLAN_AND_SUBAGENTS, tierNoProject)
+
+        val tierWithProject = CapabilityIntentRouter.resolveTier(complexQuery, isProjectOpen = true)
+        org.junit.Assert.assertEquals(CapabilityIntentRouter.IntentTier.TIER_2_PLAN_AND_SUBAGENTS, tierWithProject)
+
+        val simpleQuery = "read file main.py"
+        val tierSimpleWithProject = CapabilityIntentRouter.resolveTier(simpleQuery, isProjectOpen = true)
+        org.junit.Assert.assertEquals(CapabilityIntentRouter.IntentTier.TIER_1_SINGLE_TOOL, tierSimpleWithProject)
+    }
+
+    @Test
+    fun testCapabilityResponseHasNoChatOnlyMode() {
+        val responseNoProject = CapabilityIntentRouter.buildCapabilityResponse(
+            mcpManager = null,
+            toolRegistry = null,
+            skillManager = null,
+            isProjectOpen = false
+        )
+        assertFalse(responseNoProject.contains("Chat-Only mode"))
+
+        val responseWithProject = CapabilityIntentRouter.buildCapabilityResponse(
+            mcpManager = null,
+            toolRegistry = null,
+            skillManager = null,
+            isProjectOpen = true
+        )
+        assertFalse(responseWithProject.contains("Chat-Only mode"))
+    }
 }

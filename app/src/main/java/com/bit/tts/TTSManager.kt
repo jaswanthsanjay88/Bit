@@ -5,6 +5,7 @@ import android.content.Context
 import android.util.Log
 import com.bit.di.AppContainer
 import com.bit.global.AppPaths
+import com.bit.models.state.TtsPlaybackState
 import com.bit.service.AudioPlaybackManager
 import com.dark.ai_sherpa.OfflineTts
 import com.dark.ai_sherpa.OfflineTtsConfig
@@ -42,6 +43,10 @@ object TTSManager {
     private val playbackManager = AudioPlaybackManager()
     private var speakJob: Job? = null
 
+    // Explicit State Machine (single source of truth for all playback/synthesis state)
+    private val _playbackState = MutableStateFlow<TtsPlaybackState>(TtsPlaybackState.Uninitialized)
+    val playbackState: StateFlow<TtsPlaybackState> = _playbackState.asStateFlow()
+
     private val _isModelLoaded = MutableStateFlow(false)
     val isModelLoaded: StateFlow<Boolean> = _isModelLoaded.asStateFlow()
 
@@ -61,6 +66,46 @@ object TTSManager {
 
     private val _availableVoices = MutableStateFlow<List<String>>(emptyList())
     val availableVoices: StateFlow<List<String>> = _availableVoices.asStateFlow()
+
+    private fun updatePlaybackState(newState: TtsPlaybackState) {
+        _playbackState.value = newState
+        when (newState) {
+            is TtsPlaybackState.Uninitialized -> {
+                _isModelLoaded.value = false
+                _isPlaying.value = false
+                _isSynthesizing.value = false
+                _currentPlayingMsgId.value = null
+                _synthProgress.value = 0f
+            }
+            is TtsPlaybackState.Idle -> {
+                _isModelLoaded.value = true
+                _isPlaying.value = false
+                _isSynthesizing.value = false
+                _currentPlayingMsgId.value = null
+                _synthProgress.value = 0f
+            }
+            is TtsPlaybackState.Synthesizing -> {
+                _isModelLoaded.value = true
+                _isPlaying.value = true
+                _isSynthesizing.value = true
+                _currentPlayingMsgId.value = newState.messageId
+                _synthProgress.value = newState.progress
+            }
+            is TtsPlaybackState.Playing -> {
+                _isModelLoaded.value = true
+                _isPlaying.value = true
+                _isSynthesizing.value = newState.isSynthesizingRemaining
+                _currentPlayingMsgId.value = newState.messageId
+                _synthProgress.value = newState.progress
+            }
+            is TtsPlaybackState.Error -> {
+                _isPlaying.value = false
+                _isSynthesizing.value = false
+                _currentPlayingMsgId.value = null
+                _synthProgress.value = 0f
+            }
+        }
+    }
 
     @JvmStatic
     private external fun loadLibraryGlobal(libPath: String): Boolean
@@ -137,7 +182,7 @@ object TTSManager {
                 Log.e(TAG, "Error releasing old OfflineTts instance", e)
             }
             tts = null
-            _isModelLoaded.value = false
+            updatePlaybackState(TtsPlaybackState.Uninitialized)
         }
 
         return try {
@@ -234,12 +279,12 @@ object TTSManager {
                 newTts.numSpeakers
             }
             _availableVoices.value = (0 until numSpeakers).map { it.toString() }
-            _isModelLoaded.value = true
+            updatePlaybackState(TtsPlaybackState.Idle)
             Log.d(TAG, "TTS model loaded from $modelDir with $numSpeakers speakers")
             true
         } catch (e: Exception) {
             Log.e(TAG, "Error loading TTS model", e)
-            _isModelLoaded.value = false
+            updatePlaybackState(TtsPlaybackState.Error(e.message ?: "Failed to load TTS model"))
             false
         }
     }
@@ -273,10 +318,7 @@ object TTSManager {
 
         stopPlayback()
 
-        _currentPlayingMsgId.value = msgId
-        _isPlaying.value = true
-        _isSynthesizing.value = true
-        _synthProgress.value = 0f
+        updatePlaybackState(TtsPlaybackState.Synthesizing(messageId = msgId, progress = 0f))
 
         val cleaned = sanitize(text)
 
@@ -317,9 +359,7 @@ object TTSManager {
         }
 
         if (sentences.isEmpty()) {
-            _isPlaying.value = false
-            _currentPlayingMsgId.value = null
-            _isSynthesizing.value = false
+            updatePlaybackState(TtsPlaybackState.Idle)
             return
         }
 
@@ -365,13 +405,25 @@ object TTSManager {
                         val pcm = floatToPcm(audio.samples)
                         chunkChannel.send(PlaybackChunk(pcm, audio.sampleRate))
                         
-                        _synthProgress.value = (index + 1).toFloat() / sentences.size
+                        val prog = (index + 1).toFloat() / sentences.size
+                        updatePlaybackState(
+                            TtsPlaybackState.Playing(
+                                messageId = msgId,
+                                progress = prog,
+                                isSynthesizingRemaining = index < sentences.size - 1
+                            )
+                        )
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Error during synthesis", e)
                 } finally {
                     chunkChannel.close()
-                    _isSynthesizing.value = false
+                    val curr = _playbackState.value
+                    if (curr is TtsPlaybackState.Playing) {
+                        updatePlaybackState(curr.copy(isSynthesizingRemaining = false))
+                    } else if (_isPlaying.value) {
+                        updatePlaybackState(TtsPlaybackState.Playing(messageId = msgId, progress = _synthProgress.value, isSynthesizingRemaining = false))
+                    }
                 }
             }
 
@@ -385,9 +437,7 @@ object TTSManager {
                 Log.e(TAG, "Error during playback", e)
             } finally {
                 producer.join()
-                _isPlaying.value = false
-                _currentPlayingMsgId.value = null
-                _isSynthesizing.value = false
+                updatePlaybackState(TtsPlaybackState.Idle)
             }
         }
 
@@ -398,10 +448,7 @@ object TTSManager {
         speakJob?.cancel()
         speakJob = null
         playbackManager.stop()
-        _isPlaying.value = false
-        _currentPlayingMsgId.value = null
-        _isSynthesizing.value = false
-        _synthProgress.value = 0f
+        updatePlaybackState(if (_isModelLoaded.value) TtsPlaybackState.Idle else TtsPlaybackState.Uninitialized)
     }
 
     suspend fun getModelDirectory(): String? = withContext(Dispatchers.IO) {

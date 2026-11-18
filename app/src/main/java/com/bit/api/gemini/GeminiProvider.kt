@@ -157,7 +157,8 @@ class GeminiProvider : LlmProvider {
         val baseUrl = config.baseUrl?.trimEnd('/') ?: defaultBaseUrl
         val cleanModelName = config.modelId.removePrefix("models/")
         
-        val validatedPath = prepareMessages(messages, config.maxContextWindow)
+        val repairedMessages = com.bit.api.util.HistoryMessageRepairer.repairChatMessageHistory(messages)
+        val validatedPath = prepareMessages(repairedMessages, config.maxContextWindow)
 
         val apiContents = validatedPath.flatMap { msg ->
             val entries = mutableListOf<ApiRequestContent>()
@@ -492,7 +493,13 @@ class GeminiProvider : LlmProvider {
         } catch (e: java.net.UnknownHostException) {
             emit(StreamEvent.Error(GenerationError.Network(statusCode = 0, message = e.localizedMessage ?: "Unknown host")))
         } catch (e: Exception) {
-            if (currentCoroutineContext().isActive) {
+            val msg = e.message.orEmpty()
+            if (msg.contains("Software caused connection abort", ignoreCase = true) ||
+                msg.contains("Socket closed", ignoreCase = true) ||
+                msg.contains("Connection reset", ignoreCase = true) ||
+                msg.contains("Canceled", ignoreCase = true)) {
+                // Benign stream cancellation or socket abort, do not emit error
+            } else if (currentCoroutineContext().isActive) {
                 emit(StreamEvent.Error(GenerationError.Unknown(e)))
             }
         }

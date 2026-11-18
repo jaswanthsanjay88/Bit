@@ -106,16 +106,15 @@ class WorkspaceWriteFileTool(private val context: Context) : AgentTool {
             val file = resolveFile(context, path)
             if (file.exists() && !overwrite) {
                 return ToolObservation.warning(
-                    summary = "File exists and overwrite is false: $path",
+                    summary = "NOT applied: File exists and overwrite is false: $path",
                     recoveryHint = "Set overwrite=true or choose a different filename."
                 )
             }
 
             val existed = file.exists()
             val oldText = if (existed) runCatching { file.readText() }.getOrDefault("") else ""
-            file.parentFile?.mkdirs()
-            file.writeText(content)
-            check(file.exists() && file.length() > 0) { "Write could not be verified" }
+            AtomicFileWriter.writeText(file, content)
+            check(file.exists() && (content.isEmpty() || file.length() > 0)) { "Write could not be verified" }
             com.bit.agent.harness.coding.FileReadTracker.recordRead(file)
 
             val (added, removed) = if (!existed) {
@@ -133,17 +132,18 @@ class WorkspaceWriteFileTool(private val context: Context) : AgentTool {
 
             val sizeStr = com.bit.workspace.WorkspacePaths.humanSize(file.length())
             val terminalPath = com.bit.workspace.WorkspacePaths.terminalPath(context, file)
+            val resultMsg = "Edited $terminalPath: +$added -$removed"
 
             ToolObservation.success(
-                summary = "Saved ${file.name} ($sizeStr)",
-                payload = "File saved successfully at $terminalPath ($sizeStr)",
+                summary = resultMsg,
+                payload = resultMsg,
                 artifacts = listOf(file.absolutePath),
                 executionTimeMs = System.currentTimeMillis() - startTime
             )
         } catch (e: Exception) {
             Log.e(TAG, "workspace_write_file error: ${e.message}", e)
             ToolObservation.error(
-                summary = "Failed to write file: ${e.message}",
+                summary = "NOT applied: ${e.message}",
                 recoveryHint = "Ensure parent directory exists using list_dir or check path format.",
                 executionTimeMs = System.currentTimeMillis() - startTime
             )
@@ -191,7 +191,7 @@ class WorkspaceEditFileTool(private val context: Context) : AgentTool {
 
             if (targetChunk.isEmpty()) {
                 return ToolObservation.error(
-                    summary = "target_chunk cannot be empty",
+                    summary = "NOT applied: target_chunk cannot be empty",
                     recoveryHint = "Provide the exact code block or string to replace.",
                     executionTimeMs = System.currentTimeMillis() - startTime
                 )
@@ -199,18 +199,18 @@ class WorkspaceEditFileTool(private val context: Context) : AgentTool {
 
             val file = resolveFile(context, path)
             if (!file.exists()) {
-                return ToolObservation.error("File not found: $path", "Verify file exists before editing.")
+                return ToolObservation.error("NOT applied: File not found: $path", "Verify file exists before editing.")
             }
 
             if (!com.bit.agent.harness.coding.FileReadTracker.hasRead(file)) {
                 return ToolObservation.error(
-                    summary = "File '${file.name}' must be read before editing.",
+                    summary = "NOT applied: File '${file.name}' must be read before editing.",
                     recoveryHint = "Call workspace_read_file on '$path' to inspect the latest content before making edits."
                 )
             }
             if (com.bit.agent.harness.coding.FileReadTracker.hasChangedSinceRead(file)) {
                 return ToolObservation.error(
-                    summary = "File '${file.name}' was modified on disk since it was last read.",
+                    summary = "NOT applied: File '${file.name}' was modified on disk since it was last read.",
                     recoveryHint = "Call workspace_read_file on '$path' to inspect the updated content before making edits."
                 )
             }
@@ -218,7 +218,7 @@ class WorkspaceEditFileTool(private val context: Context) : AgentTool {
             val text = file.readText()
             when (val r = FuzzyEdit.replace(text, targetChunk, replacementChunk, replaceAll)) {
                 is FuzzyEdit.Result.Ok -> {
-                    file.writeText(r.newText)
+                    AtomicFileWriter.writeText(file, r.newText)
                     com.bit.agent.harness.coding.FileReadTracker.recordRead(file)
                     val (added, removed) = com.bit.agent.harness.coding.Diff.lineCounts(text, r.newText)
                     com.bit.agent.harness.coding.SessionChangesTracker.recordToolChange(
@@ -231,23 +231,25 @@ class WorkspaceEditFileTool(private val context: Context) : AgentTool {
                     val note = if (r.level != FuzzyEdit.Level.EXACT) {
                         " (matched with ${r.level.name.lowercase().replace('_', ' ')} tolerance)"
                     } else ""
+                    val terminalPath = com.bit.workspace.WorkspacePaths.terminalPath(context, file)
+                    val resultMsg = "Edited $terminalPath: +$added -$removed$note"
                     ToolObservation.success(
-                        summary = "Successfully edited ${file.name} (${r.count} replacement${if (r.count > 1) "s" else ""})$note",
-                        payload = "Replaced chunk in ${file.absolutePath}",
+                        summary = resultMsg,
+                        payload = resultMsg,
                         artifacts = listOf(file.absolutePath),
                         executionTimeMs = System.currentTimeMillis() - startTime
                     )
                 }
                 is FuzzyEdit.Result.Ambiguous -> {
                     ToolObservation.error(
-                        summary = "target_chunk appears ${r.count} times in ${file.name}; make it more specific or set replace_all = true.",
+                        summary = "NOT applied: target_chunk appears ${r.count} times in ${file.name}; make it more specific or set replace_all = true.",
                         recoveryHint = "Include more surrounding context lines in target_chunk to ensure a unique match, or pass replace_all=true if you intend to replace all occurrences.",
                         executionTimeMs = System.currentTimeMillis() - startTime
                     )
                 }
                 is FuzzyEdit.Result.NotFound -> {
                     ToolObservation.error(
-                        summary = "target_chunk was not found in ${file.name}",
+                        summary = "NOT applied: target_chunk was not found in ${file.name}",
                         recoveryHint = r.detail,
                         executionTimeMs = System.currentTimeMillis() - startTime
                     )
@@ -256,7 +258,7 @@ class WorkspaceEditFileTool(private val context: Context) : AgentTool {
         } catch (e: Exception) {
             Log.e(TAG, "workspace_edit_file error: ${e.message}", e)
             ToolObservation.error(
-                summary = "Failed to edit file: ${e.message}",
+                summary = "NOT applied: Failed to edit file: ${e.message}",
                 recoveryHint = "Ensure target_chunk exists and file is writeable.",
                 executionTimeMs = System.currentTimeMillis() - startTime
             )
@@ -293,10 +295,16 @@ class WorkspaceListFilesTool(private val context: Context) : AgentTool {
             val filter = args.optString("filter", "").trim().lowercase()
 
             val dir = resolveFile(context, path.ifBlank { "" })
-            if (!dir.exists()) {
+            if (!dir.exists() || !dir.isDirectory) {
+                val rootDir = resolveFile(context, "")
+                val rootItems = rootDir.listFiles()?.filter { f ->
+                    val n = f.name
+                    !n.startsWith(".git") && !n.startsWith(".bit") && n != "node_modules"
+                }?.take(15)?.map { (if (it.isDirectory) "[DIR] " else "") + it.name } ?: emptyList()
+                val topLevelListing = if (rootItems.isEmpty()) "(empty)" else rootItems.joinToString(", ")
                 return ToolObservation.error(
-                    summary = "Directory not found: $path",
-                    recoveryHint = "Specify a valid directory path inside the workspace."
+                    summary = "Directory not found: $path. Workspace root is /workspace. It contains: $topLevelListing.",
+                    recoveryHint = "Specify a valid directory path inside the workspace. Call workspace_list_files with path='' or '.' to see root."
                 )
             }
 
@@ -493,11 +501,17 @@ class WorkspaceShellTool(
             if (workspaceRepository != null) {
                 val workspaces = workspaceRepository.getAll()
                 if (workspaces.isNotEmpty()) {
-                    val activeWorkspace = workspaces.maxByOrNull { it.updatedAt } ?: workspaces.first()
+                    val targetId = WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()
+                    val projectRel = WorkspaceToolContext.activeProjectRelativePathProvider?.invoke().orEmpty()
+                    val activeWorkspace = if (!targetId.isNullOrBlank()) {
+                        workspaces.firstOrNull { it.id == targetId } ?: workspaces.first()
+                    } else {
+                        workspaces.maxByOrNull { it.updatedAt } ?: workspaces.first()
+                    }
                     val result = workspaceRepository.executeCommand(
                         id = activeWorkspace.id,
                         command = adaptedCmd,
-                        cwd = "",
+                        cwd = projectRel,
                         timeoutMillis = 30000L
                     )
                     val combinedOutput = (result.stdout + if (result.stderr.isNotBlank()) "\n${result.stderr}" else "").trim()
@@ -600,8 +614,33 @@ class WorkspaceShellTool(
     }
 }
 
+object WorkspaceToolContext {
+    @Volatile
+    var activeWorkspaceIdProvider: (() -> String?)? = null
+
+    @Volatile
+    var activeProjectIdProvider: (() -> String?)? = null
+
+    @Volatile
+    var activeProjectRootProvider: (() -> java.io.File?)? = null
+
+    @Volatile
+    var activeProjectRelativePathProvider: (() -> String?)? = null
+
+    @Volatile
+    var activeChatKindProvider: (() -> String?)? = null
+
+    @Volatile
+    var appFilesDirProvider: (() -> java.io.File?)? = null
+}
+
 private fun resolveFile(context: Context?, path: String): File {
-    return com.bit.workspace.WorkspacePaths.resolveFile(context, path)
+    val projRoot = WorkspaceToolContext.activeProjectRootProvider?.invoke()
+    if (projRoot != null) {
+        return com.bit.workspace.ProjectPaths.resolveProjectFile(projRoot, path)
+    }
+    val rootName = WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()
+    return com.bit.workspace.WorkspacePaths.resolveFile(context, path, rootName)
 }
 
 /**
@@ -760,8 +799,7 @@ class StrReplaceEditorTool(private val context: Context? = null) : AgentTool {
             )
         }
         val fileText = args.optString("file_text", "")
-        target.parentFile?.mkdirs()
-        target.writeText(fileText)
+        AtomicFileWriter.writeText(target, fileText)
         check(target.exists()) { "Write could not be verified" }
         com.bit.agent.harness.coding.FileReadTracker.recordRead(target)
         val addedLines = if (fileText.isEmpty()) 0 else com.bit.agent.harness.coding.splitLines(fileText).size
@@ -785,17 +823,17 @@ class StrReplaceEditorTool(private val context: Context? = null) : AgentTool {
 
     private fun handleStrReplace(target: File, args: JSONObject, startTime: Long): ToolObservation {
         if (!target.exists()) {
-            return ToolObservation.error("File does not exist: ${target.path}", "Use 'create' to create a new file.")
+            return ToolObservation.error("NOT applied: File does not exist: ${target.path}", "Use 'create' to create a new file.")
         }
         if (!com.bit.agent.harness.coding.FileReadTracker.hasRead(target)) {
             return ToolObservation.error(
-                summary = "File '${target.name}' must be read before editing.",
+                summary = "NOT applied: File '${target.name}' must be read before editing.",
                 recoveryHint = "Use 'view' command on '${target.name}' to inspect current contents before editing."
             )
         }
         if (com.bit.agent.harness.coding.FileReadTracker.hasChangedSinceRead(target)) {
             return ToolObservation.error(
-                summary = "File '${target.name}' was modified on disk since it was last viewed.",
+                summary = "NOT applied: File '${target.name}' was modified on disk since it was last viewed.",
                 recoveryHint = "Use 'view' command on '${target.name}' to inspect latest content before editing."
             )
         }
@@ -803,21 +841,29 @@ class StrReplaceEditorTool(private val context: Context? = null) : AgentTool {
         val currentVersion = computeFileVersion(target)
         if (expectedVersion.isNotEmpty() && expectedVersion != currentVersion) {
             return ToolObservation.error(
-                summary = "Version conflict on ${target.name}: file was modified (expected $expectedVersion, current $currentVersion).",
+                summary = "NOT applied: Version conflict on ${target.name}: file was modified (expected $expectedVersion, current $currentVersion).",
                 recoveryHint = "View the file again to refresh lines and version before applying edits."
             )
         }
 
-        val oldStr = args.optString("old_str", "")
-        if (oldStr.isEmpty()) {
-            return ToolObservation.error("Parameter 'old_str' cannot be empty for 'str_replace'.", "Provide exact text to replace.")
+        val oldStr = args.optString("old_str", "").ifEmpty {
+            args.optString("old_string", "").ifEmpty {
+                args.optString("target_chunk", "")
+            }
         }
-        val newStr = args.optString("new_str", "")
+        if (oldStr.isEmpty()) {
+            return ToolObservation.error("NOT applied: Parameter 'old_str' cannot be empty for 'str_replace'.", "Provide exact text to replace.")
+        }
+        val newStr = args.optString("new_str", "").ifEmpty {
+            args.optString("new_string", "").ifEmpty {
+                args.optString("replacement_chunk", "")
+            }
+        }
         val content = target.readText()
 
         when (val r = FuzzyEdit.replace(content, oldStr, newStr, replaceAll = false)) {
             is FuzzyEdit.Result.Ok -> {
-                target.writeText(r.newText)
+                AtomicFileWriter.writeText(target, r.newText)
                 com.bit.agent.harness.coding.FileReadTracker.recordRead(target)
                 val (added, removed) = com.bit.agent.harness.coding.Diff.lineCounts(content, r.newText)
                 com.bit.agent.harness.coding.SessionChangesTracker.recordToolChange(
@@ -831,23 +877,25 @@ class StrReplaceEditorTool(private val context: Context? = null) : AgentTool {
                 val note = if (r.level != FuzzyEdit.Level.EXACT) {
                     " (matched with ${r.level.name.lowercase().replace('_', ' ')} tolerance)"
                 } else ""
+                val terminalPath = context?.let { com.bit.workspace.WorkspacePaths.terminalPath(it, target) } ?: target.name
+                val resultMsg = "Edited $terminalPath: +$added -$removed$note"
                 return ToolObservation.success(
-                    summary = "The file ${target.name} has been edited successfully [version=$newVersion]$note.",
-                    payload = "Replaced unique block in ${target.absolutePath}",
+                    summary = resultMsg,
+                    payload = resultMsg,
                     artifacts = listOf(target.absolutePath),
                     executionTimeMs = System.currentTimeMillis() - startTime
                 )
             }
             is FuzzyEdit.Result.Ambiguous -> {
                 return ToolObservation.error(
-                    summary = "No replacement was performed. Multiple occurrences of old_str (${r.count}) in ${target.name}. Please ensure it is unique.",
+                    summary = "NOT applied: Multiple occurrences of old_str (${r.count}) in ${target.name}; make it more specific or set replace_all = true.",
                     recoveryHint = "Include more surrounding context lines in old_str to make it unique.",
                     executionTimeMs = System.currentTimeMillis() - startTime
                 )
             }
             is FuzzyEdit.Result.NotFound -> {
                 return ToolObservation.error(
-                    summary = "No replacement was performed, old_str did not match in ${target.name}.",
+                    summary = "NOT applied: old_str was not found in ${target.name}",
                     recoveryHint = r.detail,
                     executionTimeMs = System.currentTimeMillis() - startTime
                 )
@@ -895,7 +943,7 @@ class StrReplaceEditorTool(private val context: Context? = null) : AgentTool {
         val oldText = lines.joinToString("\n")
         lines.addAll(insertLine, insertLines)
         val newText = lines.joinToString("\n")
-        target.writeText(newText)
+        AtomicFileWriter.writeText(target, newText)
         com.bit.agent.harness.coding.FileReadTracker.recordRead(target)
         val (added, removed) = com.bit.agent.harness.coding.Diff.lineCounts(oldText, newText)
         com.bit.agent.harness.coding.SessionChangesTracker.recordToolChange(

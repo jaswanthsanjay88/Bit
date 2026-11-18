@@ -332,6 +332,7 @@ object ToolResultPresenter {
             .replace(Regex("\\[truncated for context budget\\]", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\(0 results found; try one reworded query[^)]*\\)", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\(Note: already executed with identical arguments[^)]*\\)", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""/data/(?:data|user/\d+)/com\.bit\.agent/files/workspaces/[^/\s"'\n\)]+"""), "/workspace")
             .trim()
     }
 }

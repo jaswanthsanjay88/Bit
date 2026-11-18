@@ -334,9 +334,15 @@ fun OnboardingContent(
 
             // --- 4. Buttons (Primary Full Width + Secondary Text) ---
             Spacer(Modifier.height(16.dp))
+            val compositeEssentialsProgress = if (uiState.thinkingMode == ThinkingMode.BYOK) {
+                ((uiState.sttProgress + uiState.ttsProgress + uiState.workspaceProgress + uiState.sdkProgress) / 4f)
+            } else {
+                ((uiState.sttProgress + uiState.ttsProgress) / 2f)
+            }.coerceIn(0f, 1f)
+
             val primaryText = when (uiState.step) {
                 OnboardingStep.ThinkingMode -> "Continue"
-                OnboardingStep.Essentials -> "Continue in background"
+                OnboardingStep.Essentials -> if (uiState.essentialsDone) "Continue" else "Installing essentials (${(compositeEssentialsProgress * 100).toInt()}%)..."
                 OnboardingStep.ModelSetup -> when (uiState.modelState) {
                     is ModelSetupState.Downloading -> "Continue in background"
                     is ModelSetupState.Ready -> "Continue"
@@ -345,6 +351,11 @@ fun OnboardingContent(
                 }
                 OnboardingStep.Permissions -> "Continue"
                 OnboardingStep.Done -> "Start chatting"
+            }
+
+            val primaryEnabled = when (uiState.step) {
+                OnboardingStep.Essentials -> uiState.essentialsDone
+                else -> true
             }
 
             val secondaryText = when (uiState.step) {
@@ -361,6 +372,7 @@ fun OnboardingContent(
                     haptics.action()
                     onEvent(OnboardingEvent.PrimaryAction)
                 },
+                enabled = primaryEnabled,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -544,7 +556,7 @@ private fun Screen2Essentials(uiState: OnboardingUiState) {
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "One-time download in the background. You can continue right away.",
+            text = if (uiState.essentialsDone) "All components are installed and ready." else "Downloading and installing required agent components. Please wait...",
             fontFamily = ManropeFontFamily,
             fontSize = 14.sp,
             color = CarbonTextSecondary,
@@ -565,23 +577,39 @@ private fun Screen2Essentials(uiState: OnboardingUiState) {
                 EssentialItemRow(
                     title = "Voice Input (STT)",
                     desc = "Fast, private offline speech-to-text",
-                    isReady = uiState.sttProgress >= 1f
+                    isReady = uiState.sttProgress >= 1f,
+                    progress = uiState.sttProgress
                 )
                 EssentialItemRow(
                     title = "Voice Output (TTS)",
                     desc = "Natural offline speech synthesis",
-                    isReady = uiState.ttsProgress >= 1f
+                    isReady = uiState.ttsProgress >= 1f,
+                    progress = uiState.ttsProgress
                 )
-                EssentialItemRow(
-                    title = "Linux Workspace",
-                    desc = "PRoot environment with Python bundled",
-                    isReady = true
-                )
+                if (uiState.thinkingMode == ThinkingMode.BYOK) {
+                    EssentialItemRow(
+                        title = "Linux Workspace & Tools",
+                        desc = "Python 3, Git, Node.js & npm runtime",
+                        isReady = uiState.workspaceProgress >= 1f,
+                        progress = uiState.workspaceProgress
+                    )
+                    EssentialItemRow(
+                        title = "Android SDK & Gradle",
+                        desc = "API 35 android.jar & build toolchain",
+                        isReady = uiState.sdkProgress >= 1f,
+                        progress = uiState.sdkProgress
+                    )
+                }
 
                 Spacer(Modifier.height(4.dp))
-                val avgProgress = ((uiState.sttProgress + uiState.ttsProgress) / 2f).coerceIn(0.1f, 1f)
+                val compositeProgress = if (uiState.thinkingMode == ThinkingMode.BYOK) {
+                    ((uiState.sttProgress + uiState.ttsProgress + uiState.workspaceProgress + uiState.sdkProgress) / 4f)
+                } else {
+                    ((uiState.sttProgress + uiState.ttsProgress) / 2f)
+                }.coerceIn(0f, 1f)
+
                 LinearProgressIndicator(
-                    progress = { avgProgress },
+                    progress = { compositeProgress },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(4.dp)
@@ -591,16 +619,21 @@ private fun Screen2Essentials(uiState: OnboardingUiState) {
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (uiState.essentialsDone) "Ready" else "Downloading in background...",
+                        text = if (uiState.essentialsDone) "All essentials installed" else uiState.essentialsStageMessage.ifBlank { "Downloading & installing..." },
                         fontFamily = ManropeFontFamily,
                         fontSize = 12.sp,
-                        color = CarbonTextSecondary
+                        color = CarbonTextSecondary,
+                        modifier = Modifier.weight(1f, fill = false),
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "${(avgProgress * 100).toInt()}%",
+                        text = "${(compositeProgress * 100).toInt()}%",
                         fontFamily = ManropeFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 12.sp,
@@ -616,7 +649,8 @@ private fun Screen2Essentials(uiState: OnboardingUiState) {
 private fun EssentialItemRow(
     title: String,
     desc: String,
-    isReady: Boolean
+    isReady: Boolean,
+    progress: Float = 0f
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -646,10 +680,10 @@ private fun EssentialItemRow(
                 .padding(horizontal = 10.dp, vertical = 4.dp)
         ) {
             Text(
-                text = if (isReady) "Ready" else "Queued",
+                text = if (isReady) "Ready" else if (progress > 0f) "${(progress * 100).toInt()}%" else "Queued",
                 fontFamily = ManropeFontFamily,
-                fontWeight = FontWeight.SemiBold,
                 fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = if (isReady) Color.White else CarbonTextSecondary
             )
         }
