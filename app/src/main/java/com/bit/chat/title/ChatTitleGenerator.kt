@@ -50,6 +50,20 @@ object ChatTitleGenerator {
         RegexOption.IGNORE_CASE
     )
 
+    private val SYSTEM_OR_RESUME_PREFIXES = listOf(
+        "resume the interrupted task",
+        "resumed after connection lost",
+        "resumed task",
+        "continue exactly where",
+        "internal-continuation-"
+    )
+
+    fun isSystemOrResumePrompt(text: String): Boolean {
+        val trimmed = text.trim().lowercase()
+        if (trimmed.isBlank()) return false
+        return SYSTEM_OR_RESUME_PREFIXES.any { trimmed.startsWith(it) }
+    }
+
     fun isGreeting(text: String): Boolean {
         val trimmed = text.trim()
         if (trimmed.length < 2) return true
@@ -89,6 +103,7 @@ object ChatTitleGenerator {
         }
 
         if (text.isBlank()) return null
+        if (isSystemOrResumePrompt(text)) return null
 
         val lower = text.lowercase()
 
@@ -115,7 +130,7 @@ object ChatTitleGenerator {
     }
 
     fun extractFallbackTitle(userMessage: String): String? {
-        if (isGreeting(userMessage)) return null
+        if (isGreeting(userMessage) || isSystemOrResumePrompt(userMessage)) return null
         val clean = userMessage.trim()
             .replace(Regex("[\"\'“”«»*`#_~]"), "")
             .replace(Regex("^(can\\s+you|could\\s+you|please|help\\s+me\\s+to)\\s+", RegexOption.IGNORE_CASE), "")

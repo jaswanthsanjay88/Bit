@@ -238,4 +238,12 @@ class RunUiMapperTest {
         assertTrue(state.resumed)
         assertFalse(state.hasSnapshot)
     }
+
+    @Test
+    fun `system and resume prompts are rejected as chat titles`() {
+        assertTrue(com.bit.chat.title.ChatTitleGenerator.isSystemOrResumePrompt("Resume the interrupted task from saved progress."))
+        assertNull(com.bit.chat.title.ChatTitleGenerator.extractFallbackTitle("Resume the interrupted task from saved progress."))
+        assertNull(com.bit.chat.title.ChatTitleGenerator.cleanAndValidateTitle("Resumed after connection lost"))
+        assertEquals("Build a sudoku game", com.bit.chat.title.ChatTitleGenerator.extractFallbackTitle("Build a sudoku game"))
+    }
 }
