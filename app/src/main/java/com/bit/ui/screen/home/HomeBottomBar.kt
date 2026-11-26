@@ -1184,7 +1184,7 @@ internal fun BottomBar(
                         ) {
                             IconButton(
                                 onClick = { showAttachmentSheet = true },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = TnIcons.Plus,
@@ -1197,7 +1197,7 @@ internal fun BottomBar(
                             FilledIconButton(
                                 onClick = handleSendMessage,
                                 enabled = canSend && !chatState.isGenerating,
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(48.dp),
                                 colors = IconButtonDefaults.filledIconButtonColors(
                                     containerColor = MaterialTheme.colorScheme.secondary,
                                     contentColor = MaterialTheme.colorScheme.onSecondary
@@ -1310,7 +1310,7 @@ internal fun BottomBar(
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             ComposerIconButton(TnIcons.Plus, "Add attachment") { showAttachmentSheet = true }
-                            ComposerIconButton(TnIcons.Shield, "Permission") { showPermissionPicker = true }
+                            ComposerIconButton(TnIcons.Shield, "Permission (${approvalMode.shortLabel})") { showPermissionPicker = true }
                             ComposerIconButton(TnIcons.Sparkles, "Skills and tools") { showAttachmentSheet = true }
                             if (value.lines().size > 1 || value.length > 50) {
                                 ComposerIconButton(TnIcons.Maximize, "Expand composer") { isInputExpanded = true }
@@ -1331,15 +1331,18 @@ internal fun BottomBar(
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     if (isGenerating) {
-                                        IconButton(
+                                        FilledIconButton(
                                             onClick = { chatViewModel.stop() },
-                                            modifier = Modifier.size(38.dp)
+                                            modifier = Modifier.size(48.dp),
+                                            colors = IconButtonDefaults.filledIconButtonColors(
+                                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                                contentColor = MaterialTheme.colorScheme.error
+                                            )
                                         ) {
                                             Icon(
                                                 imageVector = TnIcons.PlayerStop,
                                                 contentDescription = "Stop generation",
-                                                modifier = Modifier.size(20.dp),
-                                                tint = MaterialTheme.colorScheme.onSurface
+                                                modifier = Modifier.size(20.dp)
                                             )
                                         }
                                     } else if (!hasInput) {
@@ -1359,7 +1362,7 @@ internal fun BottomBar(
                                                     micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                                 }
                                             },
-                                            modifier = Modifier.size(38.dp)
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
                                                 imageVector = TnIcons.Microphone,
@@ -1385,7 +1388,7 @@ internal fun BottomBar(
                                                     micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                                 }
                                             },
-                                            modifier = Modifier.size(38.dp)
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
                                                 imageVector = TnIcons.LiveWaveform,
@@ -1399,7 +1402,7 @@ internal fun BottomBar(
                                     if (hasInput) {
                                         FilledIconButton(
                                             onClick = handleSendMessage,
-                                            modifier = Modifier.size(38.dp),
+                                            modifier = Modifier.size(48.dp),
                                             colors = IconButtonDefaults.filledIconButtonColors(
                                                 containerColor = MaterialTheme.colorScheme.primary,
                                                 contentColor = MaterialTheme.colorScheme.onPrimary
@@ -1467,31 +1470,44 @@ internal fun BottomBar(
 
                             Spacer(modifier = Modifier.weight(1f))
 
-                            Row(
+                            Box(
                                 modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (noModelsInstalled) MaterialTheme.colorScheme.surfaceContainerHighest else Color(0xFF9BCF6B))
                                     .clickable {
                                         if (noModelsInstalled) onOpenModelStore() else chatViewModel.showModelList()
                                     }
-                                    .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(vertical = 4.dp),
+                                contentAlignment = Alignment.CenterEnd
                             ) {
-                                Text(
-                                    text = if (noModelsInstalled) "Add model" else currentModelName,
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                                    color = if (noModelsInstalled) MaterialTheme.colorScheme.onSurface else Color(0xFF12200A),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 130.dp)
-                                )
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Icon(
-                                    imageVector = if (noModelsInstalled) TnIcons.Plus else TnIcons.ChevronDown,
-                                    contentDescription = if (noModelsInstalled) "Add model" else "Choose model",
-                                    tint = if (noModelsInstalled) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF12200A),
-                                    modifier = Modifier.size(14.dp)
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (noModelsInstalled) MaterialTheme.colorScheme.surfaceContainerHighest
+                                            else MaterialTheme.colorScheme.secondaryContainer
+                                        )
+                                        .padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (noModelsInstalled) "Add model" else currentModelName,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                        color = if (noModelsInstalled) MaterialTheme.colorScheme.onSurface
+                                        else MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 130.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Icon(
+                                        imageVector = if (noModelsInstalled) TnIcons.Plus else TnIcons.ChevronDown,
+                                        contentDescription = if (noModelsInstalled) "Add model" else "Choose model",
+                                        tint = if (noModelsInstalled) MaterialTheme.colorScheme.onSurfaceVariant
+                                        else MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1552,7 +1568,7 @@ private fun ComposerIconButton(
     contentDescription: String,
     onClick: () -> Unit
 ) {
-    IconButton(onClick = onClick, modifier = Modifier.size(34.dp)) {
+    IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
@@ -1718,8 +1734,8 @@ fun AddAttachmentBottomSheet(
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).padding(bottom = 32.dp)) {
                 // Header row: X + centered title
                 Box(Modifier.fillMaxWidth()) {
-                    androidx.compose.material3.IconButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterStart)) {
-                        Icon(TnIcons.X, null, tint = androidx.compose.material3.MaterialTheme.colorScheme.onSurface)
+                    androidx.compose.material3.IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp).align(Alignment.CenterStart)) {
+                        Icon(TnIcons.X, "Close attachments sheet", tint = androidx.compose.material3.MaterialTheme.colorScheme.onSurface)
                     }
                     Text("Add to chat", modifier = Modifier.align(Alignment.Center), style = androidx.compose.material3.MaterialTheme.typography.titleMedium, color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface)
                 }
@@ -2021,8 +2037,8 @@ fun ActivityStatusLine(
         fadeIn(animationSpec = tween(200)) togetherWith fadeOut(animationSpec = tween(200))
     }
 
-    val isDelayed = activityState.runStatus is com.bit.viewmodel.AgentRunStatus.Delayed
-    val isStalled = activityState.showSwitchModel || (isDelayed && (activityState.runStatus as com.bit.viewmodel.AgentRunStatus.Delayed).waitSec >= 18L)
+    val delayedStatus = activityState.runStatus as? com.bit.viewmodel.AgentRunStatus.Delayed
+    val isStalled = activityState.showSwitchModel || (delayedStatus != null && delayedStatus.waitSec >= 18L)
     val labelColor = when {
         isWaitingApproval -> com.bit.ui.theme.AppleTokens.warning
         isStalled -> MaterialTheme.colorScheme.error

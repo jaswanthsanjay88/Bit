@@ -262,7 +262,7 @@ private fun QuestionCardBody(
                             IconButton(
                                 onClick = { writtenAnswer = ""; writing = false },
                                 enabled = !submitted,
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = TnIcons.X,
@@ -296,8 +296,8 @@ private fun QuestionCardBody(
                         writing = true
                     },
                     enabled = !submitted,
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                    modifier = Modifier.heightIn(min = 44.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(imageVector = TnIcons.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))

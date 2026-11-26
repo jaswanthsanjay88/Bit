@@ -120,8 +120,8 @@ internal fun TopBar(
                         onMenuClick()
                     },
                     modifier = Modifier
-                        .size(44.dp)
-                        .padding(start = 6.dp)
+                        .size(48.dp)
+                        .padding(start = 4.dp)
                 ) {
                     Icon(
                         imageVector = TnIcons.Menu,
@@ -151,7 +151,7 @@ internal fun TopBar(
                         haptics.pop()
                         onOpenFiles()
                     },
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = TnIcons.Folder,
@@ -180,8 +180,8 @@ internal fun TopBar(
                             menuExpanded = true
                         },
                         modifier = Modifier
-                            .size(44.dp)
-                            .padding(end = 6.dp)
+                            .size(48.dp)
+                            .padding(end = 4.dp)
                     ) {
                         Icon(
                             imageVector = TnIcons.DotsHorizontal,
@@ -196,6 +196,36 @@ internal fun TopBar(
                         onDismissRequest = { menuExpanded = false },
                         modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("New Conversation") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = TnIcons.Edit,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                haptics.pop()
+                                onNewChatClick()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Changes") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = TnIcons.Undo,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                haptics.pop()
+                                onOpenChanges()
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("Permission · ${approvalMode.shortLabel}") },
                             leadingIcon = {
@@ -218,42 +248,11 @@ internal fun TopBar(
                                 showPermissionPicker = true
                             }
                         )
-                            DropdownMenuItem(
-                                text = { Text("Terminal") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = TnIcons.Terminal,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    haptics.pop()
-                                    onOpenTerminal()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Changes") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = TnIcons.Undo,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    haptics.pop()
-                                    onOpenChanges()
-                                }
-                            )
-                        if (appMode != com.bit.data.AppMode.OFFLINE) {
                         DropdownMenuItem(
-                            text = { Text("Web Browser & Preview") },
+                            text = { Text("Terminal") },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = TnIcons.World,
+                                    imageVector = TnIcons.Terminal,
                                     contentDescription = null,
                                     modifier = Modifier.size(20.dp)
                                 )
@@ -261,9 +260,25 @@ internal fun TopBar(
                             onClick = {
                                 menuExpanded = false
                                 haptics.pop()
-                                onOpenBrowser()
+                                onOpenTerminal()
                             }
                         )
+                        if (appMode != com.bit.data.AppMode.OFFLINE) {
+                            DropdownMenuItem(
+                                text = { Text("Web Browser & Preview") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = TnIcons.World,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    haptics.pop()
+                                    onOpenBrowser()
+                                }
+                            )
                         }
                         DropdownMenuItem(
                             text = { Text("Model Store") },
@@ -295,6 +310,7 @@ internal fun TopBar(
                                 onMemoryClick()
                             }
                         )
+                        androidx.compose.material3.HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("Settings") },
                             leadingIcon = {
@@ -310,51 +326,39 @@ internal fun TopBar(
                                 onSettingsClick()
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text("New Conversation") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = TnIcons.Edit,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                onNewChatClick()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Replay run (Original)") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = TnIcons.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                chatViewModel?.replayRun(fastMode = false)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Replay run (Fast)") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = TnIcons.Bolt,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                chatViewModel?.replayRun(fastMode = true)
-                            }
-                        )
+                        if (com.bit.BuildConfig.DEBUG) {
+                            androidx.compose.material3.HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Replay run (Original)") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = TnIcons.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    haptics.pop()
+                                    chatViewModel?.replayRun(fastMode = false)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Replay run (Fast)") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = TnIcons.Bolt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    haptics.pop()
+                                    chatViewModel?.replayRun(fastMode = true)
+                                }
+                            )
+                        }
                     }
                 }
             }

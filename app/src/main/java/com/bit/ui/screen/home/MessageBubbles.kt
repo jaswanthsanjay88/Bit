@@ -59,6 +59,7 @@ import androidx.compose.ui.text.PlaceholderVerticalAlign
 
 private val userImageBitmapCache = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(50)
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun UserMessageBubble(
     message: Messages,
@@ -96,8 +97,21 @@ internal fun UserMessageBubble(
         val bubbleShape = RoundedCornerShape(12.dp, 12.dp, 4.dp, 12.dp)
         val bubbleColor = MaterialTheme.colorScheme.surfaceContainerHigh
 
+        val haptics = com.bit.ui.theme.LocalBitHaptics.current
         Surface(
-            modifier = Modifier.widthIn(min = 40.dp, max = bubbleMaxWidth),
+            modifier = Modifier
+                .widthIn(min = 40.dp, max = bubbleMaxWidth)
+                .then(
+                    if (onLongClick != null) {
+                        Modifier.combinedClickable(
+                            onClick = {},
+                            onLongClick = {
+                                haptics.selection()
+                                onLongClick(message)
+                            }
+                        )
+                    } else Modifier
+                ),
             shape = bubbleShape,
             color = bubbleColor,
             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -111,7 +125,7 @@ internal fun UserMessageBubble(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 240.dp)
-                            .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)),
+                            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
                         contentScale = ContentScale.Crop
                     )
                 }

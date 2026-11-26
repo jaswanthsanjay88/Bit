@@ -169,11 +169,12 @@ fun TurnEditedFilesCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .clickable {
                         haptics.selection()
                         expanded = !expanded
                     }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Icon(
                     imageVector = TnIcons.FileText,
@@ -222,61 +223,75 @@ fun TurnEditedFilesCard(
                 }
 
                 if (fileChanges.isNotEmpty()) {
-                    Surface(
-                        onClick = {
-                            haptics.selection()
-                            diffSheetTarget = fileChanges.first()
-                        },
-                        shape = RoundedCornerShape(6.dp),
-                        color = scheme.primaryContainer.copy(alpha = 0.5f),
-                        modifier = Modifier.padding(horizontal = 2.dp)
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                haptics.selection()
+                                diffSheetTarget = fileChanges.first()
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = scheme.primaryContainer.copy(alpha = 0.5f),
+                            modifier = Modifier.padding(horizontal = 2.dp)
                         ) {
-                            Icon(
-                                imageVector = TnIcons.Eye,
-                                contentDescription = "Review",
-                                tint = scheme.primary,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(Modifier.width(3.dp))
-                            Text(
-                                text = "Review",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                color = scheme.primary
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = TnIcons.Eye,
+                                    contentDescription = "Review",
+                                    tint = scheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = "Review",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                    color = scheme.primary
+                                )
+                            }
                         }
                     }
                 }
 
                 if (onUndoAll != null) {
-                    Surface(
-                        onClick = {
-                            haptics.pop()
-                            showUndoAllConfirm = true
-                        },
-                        shape = RoundedCornerShape(6.dp),
-                        color = scheme.errorContainer.copy(alpha = 0.35f),
-                        modifier = Modifier.padding(horizontal = 2.dp)
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                haptics.pop()
+                                showUndoAllConfirm = true
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = scheme.errorContainer.copy(alpha = 0.35f),
+                            modifier = Modifier.padding(horizontal = 2.dp)
                         ) {
-                            Icon(
-                                imageVector = TnIcons.Undo,
-                                contentDescription = "Undo all",
-                                tint = scheme.error,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(Modifier.width(3.dp))
-                            Text(
-                                text = "Undo all",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                color = scheme.error
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = TnIcons.Undo,
+                                    contentDescription = "Undo all",
+                                    tint = scheme.error,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = "Undo all",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                    color = scheme.error
+                                )
+                            }
                         }
                     }
                 }
@@ -499,8 +514,8 @@ private fun FileEditRow(
                     haptics.selection()
                     onOpenFile(item.relPath)
                 },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.height(28.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text(
                     text = "Open",
@@ -515,13 +530,13 @@ private fun FileEditRow(
                 haptics.pop()
                 onUndoFile(item)
             },
-            modifier = Modifier.size(28.dp)
+            modifier = Modifier.size(48.dp)
         ) {
             Icon(
                 imageVector = TnIcons.Undo,
                 contentDescription = "Undo ${item.fileName}",
                 tint = scheme.onSurfaceVariant,
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier.size(16.dp)
             )
         }
     }

@@ -278,16 +278,27 @@ fun AgentApprovalCard(
         }
     }
 
+    val canAlways = remember(toolName, commandPreview, toolArguments) {
+        com.bit.agent.approval.ShellSafetyPolicy.canAlwaysAllow(toolName, commandPreview ?: toolArguments)
+    }
+    val isHighRisk = commandPreview != null && !canAlways
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = Standards.SpacingMd, vertical = Standards.SpacingXs),
         shape = RoundedCornerShape(Standards.RadiusMd),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
+        color = when {
+            isHighRisk -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
+        },
         border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            if (isBrowser) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
-            else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            if (isHighRisk) 1.5.dp else 1.dp,
+            when {
+                isHighRisk -> MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+                isBrowser -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+                else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            }
         )
     ) {
         Column(
@@ -302,24 +313,45 @@ fun AgentApprovalCard(
             ) {
                 Icon(
                     imageVector = when {
+                        isHighRisk -> TnIcons.AlertTriangle
                         isBrowser -> TnIcons.Globe
                         commandPreview != null -> TnIcons.Terminal
                         else -> Icons.Filled.CheckCircle
                     },
                     contentDescription = null,
-                    tint = if (isBrowser) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                    tint = when {
+                        isHighRisk -> MaterialTheme.colorScheme.error
+                        isBrowser -> MaterialTheme.colorScheme.tertiary
+                        else -> MaterialTheme.colorScheme.primary
+                    },
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
                     text = when {
+                        isHighRisk -> "High-Risk Command Approval"
                         isBrowser -> "Browser Action Request"
                         commandPreview != null -> "Terminal Command Approval"
                         else -> "Approval Required"
                     },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = if (isHighRisk) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
+                if (isHighRisk) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "CAUTION",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
 
             Text(
@@ -438,25 +470,23 @@ fun AgentApprovalCard(
                 }
             }
 
-            val canAlways = remember(toolName, commandPreview, toolArguments) {
-                com.bit.agent.approval.ShellSafetyPolicy.canAlwaysAllow(toolName, commandPreview ?: toolArguments)
-            }
-
-            // 3-button approval row: Deny / Always (if safe) / Allow
-            Row(
+            // Responsive wrapping 3-button approval row: Deny / Always (if safe) / Allow
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
                     onClick = {
                         haptics.reject()
                         onDeny()
                     },
+                    modifier = Modifier.heightIn(min = 48.dp),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                 ) {
                     Text("Deny", fontWeight = FontWeight.Medium)
                 }
@@ -467,8 +497,9 @@ fun AgentApprovalCard(
                             haptics.success()
                             onApprove(true)
                         },
+                        modifier = Modifier.heightIn(min = 48.dp),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         Text("Always", fontWeight = FontWeight.SemiBold)
                     }
@@ -479,13 +510,18 @@ fun AgentApprovalCard(
                         haptics.success()
                         onApprove(false)
                     },
+                    modifier = Modifier.heightIn(min = 48.dp),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)
+                    colors = if (isHighRisk) ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ) else ButtonDefaults.buttonColors(),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
                 ) {
                     Text(
                         text = when {
                             isBrowser -> "Allow"
-                            commandPreview != null -> "Run"
+                            commandPreview != null -> if (isHighRisk) "Run anyway" else "Run"
                             else -> "Allow"
                         },
                         fontWeight = FontWeight.SemiBold
@@ -617,7 +653,7 @@ private fun HarnessStepRow(
 
     val (iconTint, statusBadge) = when {
         step.status == com.bit.agent.harness.state.StepStatus.PASSED ->
-            Color(0xFF4CAF50) to "PASSED"
+            com.bit.ui.theme.AppleTokens.success to "PASSED"
         step.status == com.bit.agent.harness.state.StepStatus.RUNNING ->
             MaterialTheme.colorScheme.primary to "RUNNING"
         step.status == com.bit.agent.harness.state.StepStatus.FAILED ->

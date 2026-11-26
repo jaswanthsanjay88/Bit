@@ -628,6 +628,7 @@ fun BodyContent(
     var wasGenerating by remember { mutableStateOf(chatState.isGenerating) }
     var userScrolledUp by remember { mutableStateOf(false) }
     var showContextUsageDialog by remember { mutableStateOf(false) }
+    var selectedMessageForSheet by remember { mutableStateOf<Messages?>(null) }
     val currentCid = chatState.currentChatId ?: "default"
     val taskRecord by com.bit.agent.run.AgentRunManager.getInstance(context).runState(currentCid).collectAsStateWithLifecycle()
 
@@ -852,7 +853,9 @@ fun BodyContent(
                         SystemNoticeRow(text = "Resumed task from saved progress")
                     } else if (msg.role == Role.User) {
                         UserMessageBubble(
-                            message = msg
+                            message = msg,
+                            editable = !chatState.isGenerating,
+                            onLongClick = { if (!chatState.isGenerating) selectedMessageForSheet = it }
                         )
                     } else {
                         AssistantMessageRow(
@@ -1487,7 +1490,7 @@ fun BodyContent(
                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
                 shadowElevation = 2.dp,
-                modifier = Modifier.size(28.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -1522,6 +1525,15 @@ fun BodyContent(
         }
 
 
+
+        selectedMessageForSheet?.let { sheetMsg ->
+            MessageActionBottomSheet(
+                message = sheetMsg,
+                show = true,
+                onDismiss = { selectedMessageForSheet = null },
+                onEditRequest = { chatViewModel.startEditingPrompt(it) }
+            )
+        }
 
         promptEditState?.let { state ->
             EditMessageDialog(
