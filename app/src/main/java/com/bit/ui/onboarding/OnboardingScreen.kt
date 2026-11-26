@@ -50,6 +50,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -224,7 +225,7 @@ fun OnboardingContent(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(BitInk)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.TopCenter
@@ -255,7 +256,7 @@ fun OnboardingContent(
                 BitBot(
                     expression = mascotExpression,
                     hand = false,
-                    bodyColor = Color.White,
+                    bodyColor = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.size(150.dp)
                 )
             }
@@ -415,7 +416,7 @@ private fun Screen1ThinkingMode(
             fontFamily = ManropeFontFamily,
             fontWeight = FontWeight.Bold,
             fontSize = 26.sp,
-            color = CarbonTextPrimary,
+            color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(8.dp))
@@ -423,7 +424,7 @@ private fun Screen1ThinkingMode(
             text = "Pick the mode that suits you best. You can change this anytime.",
             fontFamily = ManropeFontFamily,
             fontSize = 14.sp,
-            color = CarbonTextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
             lineHeight = 20.sp
         )
@@ -463,10 +464,14 @@ private fun ThinkingModeCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(if (isSelected) CarbonSurfaceHigh else CarbonSurface)
+            .background(
+                if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh
+                else MaterialTheme.colorScheme.surfaceContainerLow
+            )
             .border(
                 width = if (isSelected) 1.5.dp else 1.dp,
-                color = if (isSelected) Color.White else CarbonSurfaceHigh,
+                color = if (isSelected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                 shape = RoundedCornerShape(18.dp)
             )
             .clickable(onClick = onClick)
@@ -484,14 +489,17 @@ private fun ThinkingModeCard(
                         fontFamily = ManropeFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp,
-                        color = CarbonTextPrimary
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     if (badge != null) {
                         Spacer(Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.15f))
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerHighest
+                                )
                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
                             Text(
@@ -499,7 +507,8 @@ private fun ThinkingModeCard(
                                 fontFamily = ManropeFontFamily,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 11.sp,
-                                color = Color.White
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -509,7 +518,7 @@ private fun ThinkingModeCard(
                     text = subtitle,
                     fontFamily = ManropeFontFamily,
                     fontSize = 13.sp,
-                    color = CarbonTextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 18.sp
                 )
             }
@@ -520,7 +529,8 @@ private fun ThinkingModeCard(
                     .clip(CircleShape)
                     .border(
                         1.5.dp,
-                        if (isSelected) Color.White else CarbonTextDisabled,
+                        if (isSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outline,
                         CircleShape
                     ),
                 contentAlignment = Alignment.Center
@@ -530,7 +540,7 @@ private fun ThinkingModeCard(
                         modifier = Modifier
                             .size(10.dp)
                             .clip(CircleShape)
-                            .background(Color.White)
+                            .background(MaterialTheme.colorScheme.primary)
                     )
                 }
             }
@@ -553,7 +563,7 @@ private fun Screen2Essentials(uiState: OnboardingUiState) {
             fontFamily = ManropeFontFamily,
             fontWeight = FontWeight.Bold,
             fontSize = 26.sp,
-            color = CarbonTextPrimary,
+            color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(8.dp))
@@ -561,7 +571,7 @@ private fun Screen2Essentials(uiState: OnboardingUiState) {
             text = if (uiState.essentialsDone) "All components are installed and ready." else "Downloading and installing required agent components. Please wait...",
             fontFamily = ManropeFontFamily,
             fontSize = 14.sp,
-            color = CarbonTextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
             lineHeight = 20.sp
         )
@@ -571,8 +581,8 @@ private fun Screen2Essentials(uiState: OnboardingUiState) {
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
-                .background(CarbonSurface)
-                .border(1.dp, CarbonSurfaceHigh, RoundedCornerShape(20.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
                 .padding(20.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -616,8 +626,8 @@ private fun Screen2Essentials(uiState: OnboardingUiState) {
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(CircleShape),
-                    color = Color.White,
-                    trackColor = CarbonSurfaceHigh
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -628,7 +638,7 @@ private fun Screen2Essentials(uiState: OnboardingUiState) {
                         text = if (uiState.essentialsDone) "All essentials installed" else uiState.essentialsStageMessage.ifBlank { "Downloading & installing..." },
                         fontFamily = ManropeFontFamily,
                         fontSize = 12.sp,
-                        color = CarbonTextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f, fill = false),
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
@@ -639,7 +649,7 @@ private fun Screen2Essentials(uiState: OnboardingUiState) {
                         fontFamily = ManropeFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 12.sp,
-                        color = CarbonTextPrimary
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
@@ -665,20 +675,20 @@ private fun EssentialItemRow(
                 fontFamily = ManropeFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp,
-                color = CarbonTextPrimary
+                color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(Modifier.height(2.dp))
             Text(
                 text = desc,
                 fontFamily = ManropeFontFamily,
                 fontSize = 12.sp,
-                color = CarbonTextDisabled
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         Box(
             modifier = Modifier
                 .clip(CircleShape)
-                .background(if (isReady) Color.White.copy(alpha = 0.12f) else CarbonSurfaceHigh)
+                .background(if (isReady) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
                 .padding(horizontal = 10.dp, vertical = 4.dp)
         ) {
             Text(
@@ -686,7 +696,7 @@ private fun EssentialItemRow(
                 fontFamily = ManropeFontFamily,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (isReady) Color.White else CarbonTextSecondary
+                color = if (isReady) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -714,7 +724,7 @@ private fun Screen3ModelSetup(
             fontFamily = ManropeFontFamily,
             fontWeight = FontWeight.Bold,
             fontSize = 26.sp,
-            color = CarbonTextPrimary,
+            color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(8.dp))
@@ -725,7 +735,7 @@ private fun Screen3ModelSetup(
             },
             fontFamily = ManropeFontFamily,
             fontSize = 14.sp,
-            color = CarbonTextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
             lineHeight = 20.sp
         )
@@ -765,7 +775,7 @@ private fun Screen3ModelSetup(
                 fontFamily = ManropeFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 13.sp,
-                color = CarbonTextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 8.dp)
             )
             uiState.offlineModels.firstOrNull()?.let { model ->
@@ -794,10 +804,10 @@ private fun OfflineModelCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(if (isSelected) CarbonSurfaceHigh else CarbonSurface)
+            .background(if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow)
             .border(
                 width = if (isSelected) 1.5.dp else 1.dp,
-                color = if (isSelected) Color.White else CarbonSurfaceHigh,
+                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                 shape = RoundedCornerShape(18.dp)
             )
             .clickable(onClick = onSelect)
@@ -815,21 +825,21 @@ private fun OfflineModelCard(
                         fontFamily = ManropeFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
-                        color = CarbonTextPrimary
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = model.desc,
                         fontFamily = ManropeFontFamily,
                         fontSize = 12.sp,
-                        color = CarbonTextDisabled
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Spacer(Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.12f))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Text(
@@ -837,7 +847,7 @@ private fun OfflineModelCard(
                         fontFamily = ManropeFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
-                        color = Color.White
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
@@ -851,8 +861,8 @@ private fun OfflineModelCard(
                                 .fillMaxWidth()
                                 .height(4.dp)
                                 .clip(CircleShape),
-                            color = Color.White,
-                            trackColor = CarbonSurface
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerLow
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -862,14 +872,14 @@ private fun OfflineModelCard(
                                 text = "${(modelState.progress * 100).toInt()}%",
                                 fontFamily = ManropeFontFamily,
                                 fontSize = 11.sp,
-                                color = CarbonTextSecondary
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (modelState.speedText.isNotBlank()) {
                                 Text(
                                     text = modelState.speedText,
                                     fontFamily = ManropeFontFamily,
                                     fontSize = 11.sp,
-                                    color = CarbonTextDisabled
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -880,23 +890,25 @@ private fun OfflineModelCard(
                             fontFamily = ManropeFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
-                            color = Color(0xFF22C55E)
+                            color = com.bit.ui.theme.AppleTokens.success
                         )
                     }
                     is ModelSetupState.NotStarted -> {
                         Box(
                             modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
                                 .clip(CircleShape)
-                                .background(Color.White)
+                                .background(MaterialTheme.colorScheme.primary)
                                 .clickable(onClick = onDownload)
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "Download",
                                 fontFamily = ManropeFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp,
-                                color = BitInk
+                                color = MaterialTheme.colorScheme.onPrimary
                             )
                         }
                     }
@@ -905,7 +917,7 @@ private fun OfflineModelCard(
                             text = modelState.reason,
                             fontFamily = ManropeFontFamily,
                             fontSize = 11.sp,
-                            color = MonoError
+                            color = MaterialTheme.colorScheme.error
                         )
                     }
                 }
@@ -925,8 +937,8 @@ private fun CloudProviderCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(CarbonSurface)
-            .border(1.dp, CarbonSurfaceHigh, RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
             .padding(16.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -940,12 +952,13 @@ private fun CloudProviderCard(
                     fontFamily = ManropeFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp,
-                    color = CarbonTextPrimary
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (isActive) Color.White.copy(alpha = 0.15f) else CarbonSurfaceHigh)
+                        .background(if (isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Text(
@@ -953,7 +966,7 @@ private fun CloudProviderCard(
                         fontFamily = ManropeFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
-                        color = if (isActive) Color.White else CarbonTextSecondary
+                        color = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -961,7 +974,7 @@ private fun CloudProviderCard(
                 text = desc,
                 fontFamily = ManropeFontFamily,
                 fontSize = 12.sp,
-                color = CarbonTextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 18.sp
             )
         }
@@ -989,7 +1002,7 @@ private fun Screen4Permissions(
             fontFamily = ManropeFontFamily,
             fontWeight = FontWeight.Bold,
             fontSize = 26.sp,
-            color = CarbonTextPrimary,
+            color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(8.dp))
@@ -997,7 +1010,7 @@ private fun Screen4Permissions(
             text = "All permissions are optional. You can change them anytime in Settings.",
             fontFamily = ManropeFontFamily,
             fontSize = 14.sp,
-            color = CarbonTextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
             lineHeight = 20.sp
         )
@@ -1054,8 +1067,8 @@ private fun PermissionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(CarbonSurface)
-            .border(1.dp, CarbonSurfaceHigh, RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
             .padding(16.dp)
     ) {
         Row(
@@ -1069,14 +1082,14 @@ private fun PermissionRow(
                     fontFamily = ManropeFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp,
-                    color = CarbonTextPrimary
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = reason,
                     fontFamily = ManropeFontFamily,
                     fontSize = 12.sp,
-                    color = CarbonTextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 17.sp
                 )
             }
@@ -1089,7 +1102,7 @@ private fun PermissionRow(
                         modifier = Modifier
                             .defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.12f))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1098,7 +1111,7 @@ private fun PermissionRow(
                             fontFamily = ManropeFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
-                            color = CarbonTextPrimary
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
                 }
@@ -1107,7 +1120,7 @@ private fun PermissionRow(
                         modifier = Modifier
                             .defaultMinSize(minWidth = 72.dp, minHeight = 48.dp)
                             .clip(CircleShape)
-                            .background(CarbonSurfaceHigh)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                             .clickable(onClick = onOpenSettings)
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center
@@ -1117,7 +1130,7 @@ private fun PermissionRow(
                             fontFamily = ManropeFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
-                            color = CarbonTextPrimary
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -1126,7 +1139,7 @@ private fun PermissionRow(
                         modifier = Modifier
                             .defaultMinSize(minWidth = 72.dp, minHeight = 48.dp)
                             .clip(CircleShape)
-                            .background(Color.White)
+                            .background(MaterialTheme.colorScheme.primary)
                             .clickable(onClick = onRequest)
                             .padding(horizontal = 16.dp, vertical = 10.dp)
                             .semantics {
@@ -1140,7 +1153,7 @@ private fun PermissionRow(
                             fontFamily = ManropeFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
-                            color = BitInk
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
                     }
                 }
@@ -1164,7 +1177,7 @@ private fun Screen5Done(uiState: OnboardingUiState) {
             fontFamily = ManropeFontFamily,
             fontWeight = FontWeight.Bold,
             fontSize = 28.sp,
-            color = CarbonTextPrimary,
+            color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(10.dp))
@@ -1175,7 +1188,7 @@ private fun Screen5Done(uiState: OnboardingUiState) {
             },
             fontFamily = ManropeFontFamily,
             fontSize = 15.sp,
-            color = CarbonTextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
             lineHeight = 22.sp
         )
@@ -1205,7 +1218,7 @@ fun OnboardingStepDots(
                 label = "step_dot_w"
             )
             val color by animateColorAsState(
-                targetValue = if (isActive) CarbonTextPrimary else CarbonSurfaceHigh,
+                targetValue = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
                 animationSpec = tween(MotionDuration.stateChange),
                 label = "step_dot_color"
             )
@@ -1232,10 +1245,11 @@ fun OnboardingPrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
+    val reduceMotion = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.98f else 1f,
+        targetValue = if (isPressed && !reduceMotion) 0.98f else 1f,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
         label = "btn_press"
     )
@@ -1243,9 +1257,9 @@ fun OnboardingPrimaryButton(
     Box(
         modifier = modifier
             .height(56.dp)
-            .scale(scale)
+            .scale(if (reduceMotion) 1f else scale)
             .clip(CircleShape)
-            .background(if (enabled) Color.White else CarbonSurfaceHigh)
+            .background(if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -1260,7 +1274,7 @@ fun OnboardingPrimaryButton(
     ) {
         AnimatedContent(
             targetState = text,
-            transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(120)) },
+            transitionSpec = { fadeIn(tween(if (reduceMotion) 0 else 120)) togetherWith fadeOut(tween(if (reduceMotion) 0 else 120)) },
             label = "btn_text"
         ) { targetText ->
             Text(
@@ -1268,7 +1282,7 @@ fun OnboardingPrimaryButton(
                 fontFamily = ManropeFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 16.sp,
-                color = if (enabled) BitInk else CarbonTextDisabled
+                color = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -1282,7 +1296,7 @@ fun OnboardingSecondaryButton(
 ) {
     Box(
         modifier = modifier
-            .height(44.dp)
+            .heightIn(min = 48.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick)
             .semantics {
@@ -1296,7 +1310,7 @@ fun OnboardingSecondaryButton(
             fontFamily = ManropeFontFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = 14.sp,
-            color = CarbonTextSecondary
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
