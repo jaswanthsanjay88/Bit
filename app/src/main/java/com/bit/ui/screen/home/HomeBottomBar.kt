@@ -209,7 +209,6 @@ internal fun BottomBar(
 ) {
     val context = LocalContext.current
     var showSttDownloadDialog by remember { mutableStateOf(false) }
-    var showProjectPickerSheet by remember { mutableStateOf(false) }
     var value by remember { mutableStateOf("") }
     var attachedSkill by remember { mutableStateOf<com.bit.models.Skill?>(null) }
     var isInputExpanded by remember { mutableStateOf(false) }
@@ -545,16 +544,6 @@ internal fun BottomBar(
                         modifier = Modifier.padding(bottom = Standards.SpacingSm)
                     )
                 }
-
-                // Floating Task List (Agent chats only - read-only, agent-only)
-                if (isAgentMode && currentTodos.isNotEmpty()) {
-                    com.bit.ui.components.TodoChecklistCard(
-                        todos = currentTodos,
-                        modifier = Modifier.padding(bottom = Standards.SpacingSm)
-                    )
-                }
-
-
 
                 AnimatedVisibility(visible = isSttTranscribing) {
                     Row(
@@ -1344,11 +1333,7 @@ internal fun BottomBar(
 
                             Spacer(modifier = Modifier.weight(1f))
 
-                            val roundActionMode = when {
-                                canSend -> "send"
-                                isRunActive -> "stop"
-                                else -> "voice"
-                            }
+                            val roundActionMode = if (canSend) "send" else "voice"
                             AnimatedContent(
                                 targetState = roundActionMode,
                                 transitionSpec = {
@@ -1374,22 +1359,6 @@ internal fun BottomBar(
                                                 Icon(
                                                     imageVector = TnIcons.ArrowUp,
                                                     contentDescription = if (isRunActive) "Queue follow-up" else "Send message",
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
-                                        }
-                                        "stop" -> {
-                                            FilledIconButton(
-                                                onClick = { chatViewModel.stop() },
-                                                modifier = Modifier.size(48.dp),
-                                                colors = IconButtonDefaults.filledIconButtonColors(
-                                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                                    contentColor = MaterialTheme.colorScheme.error
-                                                )
-                                            ) {
-                                                Icon(
-                                                    imageVector = TnIcons.PlayerStop,
-                                                    contentDescription = "Stop run",
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             }
@@ -1454,51 +1423,11 @@ internal fun BottomBar(
 
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        // Bottom meta row: interactive project switcher on the left, model chip on the right.
+                        // Bottom meta row: workspace lives in header subtitle only; model chip on the right.
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { showProjectPickerSheet = true }
-                                    .padding(vertical = 4.dp),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = TnIcons.Folder,
-                                        contentDescription = "Switch project",
-                                        tint = if (projectName != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = projectName ?: "No project",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 140.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = TnIcons.ChevronDown,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            }
-
                             Spacer(modifier = Modifier.weight(1f))
 
                             Box(
@@ -1542,26 +1471,6 @@ internal fun BottomBar(
                             }
                         }
                     }
-                }
-
-                if (showProjectPickerSheet) {
-                    ProjectPickerBottomSheet(
-                        currentProjectId = currentProjectId,
-                        isGenerating = chatState.isGenerating,
-                        onSelectProject = { proj ->
-                            chatViewModel.selectProject(proj.id, proj.workspaceId)
-                            showProjectPickerSheet = false
-                        },
-                        onClearProject = {
-                            chatViewModel.clearActiveProject()
-                            showProjectPickerSheet = false
-                        },
-                        onOpenWorkspaces = {
-                            showProjectPickerSheet = false
-                            onWorkspaceClick()
-                        },
-                        onDismiss = { showProjectPickerSheet = false }
-                    )
                 }
 
                 if (showSttDownloadDialog) {
@@ -2190,7 +2099,7 @@ fun ActivityStatusLine(
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun ProjectPickerBottomSheet(
+internal fun ProjectPickerBottomSheet(
     currentProjectId: String?,
     isGenerating: Boolean,
     onSelectProject: (com.bit.models.project.ProjectEntity) -> Unit,

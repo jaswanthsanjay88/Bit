@@ -239,37 +239,6 @@ internal fun EmptyMessagesState(
             color = colorScheme.onSurfaceVariant
         )
 
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Active workspace recognition badge
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = if (hasProject) colorScheme.primaryContainer.copy(alpha = 0.45f) else colorScheme.surfaceContainerHighest,
-            border = BorderStroke(
-                1.dp,
-                if (hasProject) colorScheme.primary.copy(alpha = 0.35f) else colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = TnIcons.Folder,
-                    contentDescription = null,
-                    tint = if (hasProject) colorScheme.primary else colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(15.dp)
-                )
-                Text(
-                    text = boundProjectName?.let { "Workspace · $it" }
-                        ?: "No project bound · tap project chip below",
-                    style = typography.labelMedium,
-                    color = colorScheme.onSurface
-                )
-            }
-        }
-
         Spacer(modifier = Modifier.height(22.dp))
 
         // Prompt chips: quiet outlined pills, >=48dp touch height

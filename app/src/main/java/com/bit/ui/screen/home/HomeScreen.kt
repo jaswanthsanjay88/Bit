@@ -75,6 +75,7 @@ fun HomeScreen(
     val liquidState = rememberLiquidState()
     var showLiveVoiceMode by remember { mutableStateOf(false) }
     var showChangesSheet by remember { mutableStateOf(false) }
+    var showProjectPickerSheet by remember { mutableStateOf(false) }
     var showWebPreview by remember { mutableStateOf(false) }
     var webPreviewTarget by remember { mutableStateOf<String?>(null) }
     val openBrowser: (String?) -> Unit = { target ->
@@ -304,6 +305,7 @@ fun HomeScreen(
                             onOpenFiles = { onWorkspaceClick(chatViewModel.currentWorkspaceId.value) },
                             onOpenTerminal = { onWorkspaceClick(chatViewModel.currentWorkspaceId.value) },
                             onOpenChanges = { showChangesSheet = true },
+                            onOpenProjectPicker = { showProjectPickerSheet = true },
                             chatViewModel = chatViewModel,
                             llmModelViewModel = llmModelViewModel,
                             bit = bit
@@ -398,6 +400,28 @@ fun HomeScreen(
                             onBack = { editorFilePath = null }
                         )
                     }
+                }
+
+                // ── Workspace Changes Sheet ──
+                if (showProjectPickerSheet) {
+                    val currentProjId by chatViewModel.currentProjectId.collectAsStateWithLifecycle()
+                    ProjectPickerBottomSheet(
+                        currentProjectId = currentProjId,
+                        isGenerating = isGenerating,
+                        onSelectProject = { proj ->
+                            chatViewModel.selectProject(proj.id, proj.workspaceId)
+                            showProjectPickerSheet = false
+                        },
+                        onClearProject = {
+                            chatViewModel.clearActiveProject()
+                            showProjectPickerSheet = false
+                        },
+                        onOpenWorkspaces = {
+                            showProjectPickerSheet = false
+                            onWorkspaceClick(chatViewModel.currentWorkspaceId.value)
+                        },
+                        onDismiss = { showProjectPickerSheet = false }
+                    )
                 }
 
                 // ── Workspace Changes Sheet ──

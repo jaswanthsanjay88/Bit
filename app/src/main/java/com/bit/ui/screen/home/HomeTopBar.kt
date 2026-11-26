@@ -55,7 +55,9 @@ import com.bit.ui.icons.TnIcons
 import com.bit.ui.theme.LocalBitHaptics
 import com.bit.viewmodel.ChatViewModel
 import com.bit.viewmodel.LLMModelViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 
 // ── TopBar ──────────────────────────────────────────────────────────────────────
 
@@ -74,16 +76,31 @@ internal fun TopBar(
     onOpenFiles: () -> Unit = {},
     onOpenTerminal: () -> Unit = {},
     onOpenChanges: () -> Unit = {},
+    onOpenProjectPicker: () -> Unit = {},
     chatViewModel: ChatViewModel? = null,
     llmModelViewModel: LLMModelViewModel? = null,
     bit: com.bit.ui.bitbot.BitController? = null
 ) {
     val haptics = LocalBitHaptics.current
+    val context = LocalContext.current
     val bg = MaterialTheme.colorScheme.background
 
     val appMode by (llmModelViewModel?.appMode ?: kotlinx.coroutines.flow.MutableStateFlow(com.bit.data.AppMode.BOTH)).collectAsStateWithLifecycle(initialValue = com.bit.data.AppMode.BOTH)
     val approvalMode by (chatViewModel?.approvalMode ?: MutableStateFlow(com.bit.agent.approval.ApprovalMode.DEFAULT)).collectAsStateWithLifecycle()
     val rawChatTitle by (chatViewModel?.currentChatTitle ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
+    val currentProjectId by (chatViewModel?.currentProjectId ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
+    val currentWorkspaceId by (chatViewModel?.currentWorkspaceId ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
+    var workspaceSubtitle by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(currentProjectId, currentWorkspaceId) {
+        workspaceSubtitle = currentProjectId?.let { pid ->
+            withContext(Dispatchers.IO) { com.bit.data.VaultManager.chatRepo?.getProject(pid)?.name }
+        } ?: currentWorkspaceId?.takeIf { it.isNotBlank() }?.let { wsId ->
+            val resolvedName = withContext(Dispatchers.IO) {
+                (context.applicationContext as? com.bit.NVApplication)?.workspaceRepository?.getById(wsId)?.name
+            }
+            resolvedName?.takeIf { it.isNotBlank() } ?: if (wsId == "default") "Main Workspace" else wsId
+        }
+    }
     val chatMessages = chatViewModel?.messages
     val displayTitle = remember(rawChatTitle, chatMessages?.size) {
         val t = rawChatTitle?.trim().orEmpty()
@@ -139,9 +156,10 @@ internal fun TopBar(
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
                     title = displayTitle,
+                    subtitle = workspaceSubtitle ?: "No workspace",
                     onClick = {
                         haptics.pop()
-                        onMenuClick()
+                        onOpenProjectPicker()
                     }
                 )
             },
@@ -195,6 +213,21 @@ internal fun TopBar(
                                 menuExpanded = false
                                 haptics.pop()
                                 onNewChatClick()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Switch project") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = TnIcons.Folder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                haptics.pop()
+                                onOpenProjectPicker()
                             }
                         )
                         DropdownMenuItem(
@@ -373,6 +406,7 @@ private fun SessionTitleHeader(
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
     title: String?,
+    subtitle: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -386,7 +420,7 @@ private fun SessionTitleHeader(
                 )
                 .padding(horizontal = 2.dp)
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
@@ -396,7 +430,7 @@ private fun SessionTitleHeader(
                         onClick = onClick
                     )
                     .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.Center
             ) {
                 Text(
                     text = title?.takeIf { it.isNotBlank() } ?: "New session",
@@ -410,12 +444,13 @@ private fun SessionTitleHeader(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 240.dp)
                 )
-                Spacer(modifier = Modifier.width(4.dp))
-                Icon(
-                    imageVector = TnIcons.ChevronDown,
-                    contentDescription = "Open sessions",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 240.dp)
                 )
             }
         }
