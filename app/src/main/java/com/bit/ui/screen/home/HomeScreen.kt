@@ -74,6 +74,7 @@ fun HomeScreen(
          .collectAsStateWithLifecycle(initialValue = true)
     val liquidState = rememberLiquidState()
     var showLiveVoiceMode by remember { mutableStateOf(false) }
+    var showChangesSheet by remember { mutableStateOf(false) }
     var showWebPreview by remember { mutableStateOf(false) }
     var webPreviewTarget by remember { mutableStateOf<String?>(null) }
     val openBrowser: (String?) -> Unit = { target ->
@@ -89,13 +90,21 @@ fun HomeScreen(
     val bit = com.bit.ui.bitbot.rememberBitController()
     var currentStepText by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        com.bit.browser.BitBrowserEngine.activeUrl.collect { url ->
-            if (!url.isNullOrBlank() && com.bit.browser.BitBrowserEngine.isAgentBrowsing.value) {
-                openBrowser(url)
+    val isGenerating by chatViewModel.isGenerating.collectAsStateWithLifecycle()
+    val activity = context as? android.app.Activity
+    LaunchedEffect(isGenerating) {
+        if (activity != null) {
+            if (isGenerating) {
+                com.bit.util.StreamingFrameMetricsTracker.startTracking(activity)
+            } else {
+                com.bit.util.StreamingFrameMetricsTracker.stopTracking(activity)
             }
         }
     }
+
+    // Keep agent browser inspection strictly headless in BitBrowserEngine so the agent can verify
+    // workspace HTML/JS apps in background without interrupting the chat screen with a modal sheet.
+    // The user opens WebPreviewSheet manually via preview buttons or explicit links.
 
     LaunchedEffect(chatViewModel) {
         chatViewModel.bitAgentEvents.collect { event ->
@@ -294,7 +303,7 @@ fun HomeScreen(
                             onOpenBrowser = { openBrowser(null) },
                             onOpenFiles = { onWorkspaceClick(chatViewModel.currentWorkspaceId.value) },
                             onOpenTerminal = { onWorkspaceClick(chatViewModel.currentWorkspaceId.value) },
-                            onOpenChanges = { /* changes viewer / dialog */ },
+                            onOpenChanges = { showChangesSheet = true },
                             chatViewModel = chatViewModel,
                             llmModelViewModel = llmModelViewModel,
                             bit = bit
@@ -306,8 +315,10 @@ fun HomeScreen(
                             llmModelViewModel = llmModelViewModel,
                             toolCallingEnabled = toolCallingEnabled,
                             onModelSelectedNavigate = onModelSelectedNavigate,
+                            onOpenModelStore = { onStoreButtonClicked("models") },
                             onLiveVoiceClick = { showLiveVoiceMode = true },
                             onSettingsClick = onSettingsClick,
+                            onWorkspaceClick = { onWorkspaceClick(chatViewModel.currentWorkspaceId.value) },
                             liquidState = liquidState
                         )
                     }) { paddingValues ->
@@ -385,6 +396,35 @@ fun HomeScreen(
                             area = me.rerere.workspace.WorkspaceStorageArea.FILES,
                             path = editorFilePath!!,
                             onBack = { editorFilePath = null }
+                        )
+                    }
+                }
+
+                // ── Workspace Changes Sheet ──
+                if (showChangesSheet) {
+                    val activeWsId = chatViewModel.currentWorkspaceId.value ?: "default"
+                    val wsRepo = remember {
+                        (context.applicationContext as? com.bit.NVApplication)?.workspaceRepository
+                    }
+                    val workspaceEntity by androidx.compose.runtime.produceState<com.bit.models.table_schema.WorkspaceEntity?>(
+                        initialValue = null,
+                        key1 = activeWsId,
+                        key2 = showChangesSheet
+                    ) {
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            wsRepo?.getById(activeWsId) ?: wsRepo?.getAll()?.firstOrNull()
+                        }
+                    }
+                    val resolvedWs = workspaceEntity
+                    if (resolvedWs != null) {
+                        com.bit.ui.screen.workspace.WorkspaceChangesSheet(
+                            workspaceId = resolvedWs.id,
+                            workspace = resolvedWs,
+                            onDismiss = { showChangesSheet = false },
+                            onOpenFile = { entry ->
+                                showChangesSheet = false
+                                openEditor(entry.path)
+                            }
                         )
                     }
                 }

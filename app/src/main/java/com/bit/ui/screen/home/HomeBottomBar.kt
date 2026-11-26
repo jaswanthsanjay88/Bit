@@ -22,6 +22,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -203,10 +204,12 @@ internal fun BottomBar(
     onOpenModelStore: () -> Unit = {},
     onLiveVoiceClick: () -> Unit = {},
     onSettingsClick: () -> Unit = {},
+    onWorkspaceClick: () -> Unit = {},
     liquidState: LiquidState? = null
 ) {
     val context = LocalContext.current
     var showSttDownloadDialog by remember { mutableStateOf(false) }
+    var showProjectPickerSheet by remember { mutableStateOf(false) }
     var value by remember { mutableStateOf("") }
     var attachedSkill by remember { mutableStateOf<com.bit.models.Skill?>(null) }
     var isInputExpanded by remember { mutableStateOf(false) }
@@ -935,6 +938,17 @@ internal fun BottomBar(
                     }
                 }
 
+                // ── Open-in-Project Suggestion Card ──
+                val openInProjectSuggestion by chatViewModel.openInProjectSuggestion.collectAsStateWithLifecycle()
+                openInProjectSuggestion?.let { suggestion ->
+                    OpenInProjectSuggestionCard(
+                        suggestion = suggestion,
+                        onConfirm = { chatViewModel.confirmOpenInProject() },
+                        onDismiss = { chatViewModel.dismissOpenInProjectSuggestion() },
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+
                 // ── Activity Status Line above composer (AndroidHarness Parity) ──
                 val activityState by chatViewModel.activityState.collectAsStateWithLifecycle()
                 val pendingApprovalState by chatViewModel.pendingApproval.collectAsStateWithLifecycle()
@@ -1406,33 +1420,49 @@ internal fun BottomBar(
 
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        // Bottom meta row: project on the left, green model chip on the right.
+                        // Bottom meta row: interactive project switcher on the left, model chip on the right.
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
+                            Box(
                                 modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .clickable { showProjectPickerSheet = true }
+                                    .padding(vertical = 4.dp),
+                                contentAlignment = Alignment.CenterStart
                             ) {
-                                Icon(
-                                    imageVector = TnIcons.Folder,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = projectName ?: "No project",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 150.dp)
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = TnIcons.Folder,
+                                        contentDescription = "Switch project",
+                                        tint = if (projectName != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = projectName ?: "No project",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 140.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = TnIcons.ChevronDown,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
                             }
 
                             Spacer(modifier = Modifier.weight(1f))
@@ -1465,6 +1495,26 @@ internal fun BottomBar(
                             }
                         }
                     }
+                }
+
+                if (showProjectPickerSheet) {
+                    ProjectPickerBottomSheet(
+                        currentProjectId = currentProjectId,
+                        isGenerating = chatState.isGenerating,
+                        onSelectProject = { proj ->
+                            chatViewModel.selectProject(proj.id, proj.workspaceId)
+                            showProjectPickerSheet = false
+                        },
+                        onClearProject = {
+                            chatViewModel.clearActiveProject()
+                            showProjectPickerSheet = false
+                        },
+                        onOpenWorkspaces = {
+                            showProjectPickerSheet = false
+                            onWorkspaceClick()
+                        },
+                        onDismiss = { showProjectPickerSheet = false }
+                    )
                 }
 
                 if (showSttDownloadDialog) {
@@ -2085,6 +2135,208 @@ fun ActivityStatusLine(
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.error
                     )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun ProjectPickerBottomSheet(
+    currentProjectId: String?,
+    isGenerating: Boolean,
+    onSelectProject: (com.bit.models.project.ProjectEntity) -> Unit,
+    onClearProject: () -> Unit,
+    onOpenWorkspaces: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var projects by remember { mutableStateOf<List<com.bit.models.project.ProjectEntity>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        projects = withContext(Dispatchers.IO) {
+            runCatching { com.bit.data.VaultManager.chatRepo?.getAllProjects().orEmpty() }.getOrDefault(emptyList())
+        }
+        isLoading = false
+    }
+
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(
+                        text = "Active Project",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Choose which workspace folder the agent edits",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(
+                    onClick = onOpenWorkspaces,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Workspaces")
+                }
+            }
+
+            if (isGenerating) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Text(
+                        text = "Project switching is locked while the agent run is active.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            // Unbind option ("No project")
+            val noProjectSelected = currentProjectId.isNullOrBlank()
+            Surface(
+                onClick = { if (!isGenerating) onClearProject() },
+                enabled = !isGenerating,
+                shape = RoundedCornerShape(12.dp),
+                color = if (noProjectSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                else MaterialTheme.colorScheme.surfaceContainerHigh
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = TnIcons.Message,
+                        contentDescription = null,
+                        tint = if (noProjectSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "No project (Chat only)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (noProjectSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "General conversation without folder binding",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (noProjectSelected) {
+                        Icon(
+                            imageVector = TnIcons.Check,
+                            contentDescription = "Selected",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            if (isLoading) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                }
+            } else if (projects.isEmpty()) {
+                Text(
+                    text = "No projects yet. Open Workspaces to create or clone one.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(projects, key = { it.id }) { proj ->
+                        val isSelected = proj.id == currentProjectId
+                        Surface(
+                            onClick = { if (!isGenerating) onSelectProject(proj) },
+                            enabled = !isGenerating,
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = TnIcons.Folder,
+                                    contentDescription = null,
+                                    tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = proj.name.ifBlank { proj.relativePath },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (proj.relativePath.isNotBlank()) {
+                                        Text(
+                                            text = proj.relativePath,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = TnIcons.Check,
+                                        contentDescription = "Active",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

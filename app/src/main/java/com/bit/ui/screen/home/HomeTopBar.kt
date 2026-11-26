@@ -3,15 +3,17 @@ package com.bit.ui.screen.home
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,7 +21,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.Surface
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -33,6 +34,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,22 +44,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.bit.models.state.AppState
-import com.bit.service.ModelDownloadService
-import com.bit.state.AppStateManager
-import com.bit.ui.components.ContextUsageState
-import com.bit.ui.components.TopContextIndicator
-import com.bit.ui.components.getShortModelLabel
 import com.bit.ui.icons.TnIcons
 import com.bit.ui.theme.LocalBitHaptics
 import com.bit.viewmodel.ChatViewModel
 import com.bit.viewmodel.LLMModelViewModel
-import com.bit.worker.ActiveModelSession
 import kotlinx.coroutines.flow.MutableStateFlow
 
 // ── TopBar ──────────────────────────────────────────────────────────────────────
@@ -84,43 +80,30 @@ internal fun TopBar(
     val haptics = LocalBitHaptics.current
     val bg = MaterialTheme.colorScheme.background
 
-    val appState by AppStateManager.appState.collectAsStateWithLifecycle()
-    val downloadStates by ModelDownloadService.downloadStates.collectAsStateWithLifecycle()
-    val activeDownload = remember(downloadStates) {
-        downloadStates.values.firstOrNull {
-            it is ModelDownloadService.DownloadState.Downloading ||
-            it is ModelDownloadService.DownloadState.Extracting ||
-            it is ModelDownloadService.DownloadState.Processing ||
-            it is ModelDownloadService.DownloadState.Verifying
+    val appMode by (llmModelViewModel?.appMode ?: kotlinx.coroutines.flow.MutableStateFlow(com.bit.data.AppMode.BOTH)).collectAsStateWithLifecycle(initialValue = com.bit.data.AppMode.BOTH)
+    val approvalMode by (chatViewModel?.approvalMode ?: MutableStateFlow(com.bit.agent.approval.ApprovalMode.DEFAULT)).collectAsStateWithLifecycle()
+    val chatTitle by (chatViewModel?.currentChatTitle ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
+    val currentProjectId by (chatViewModel?.currentProjectId ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
+    val currentWorkspaceId by (chatViewModel?.currentWorkspaceId ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var boundWorkspaceName by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(currentProjectId, currentWorkspaceId) {
+        boundWorkspaceName = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            currentProjectId?.let { pid ->
+                com.bit.data.VaultManager.chatRepo?.getProject(pid)?.name
+            } ?: currentWorkspaceId?.takeIf { it.isNotBlank() }?.let { wsId ->
+                val resolved = (context.applicationContext as? com.bit.NVApplication)
+                    ?.workspaceRepository?.getById(wsId)?.name
+                resolved?.takeIf { it.isNotBlank() } ?: if (wsId == "default") "Main Workspace" else wsId
+            }
         }
     }
-
-    val appMode by (llmModelViewModel?.appMode ?: kotlinx.coroutines.flow.MutableStateFlow(com.bit.data.AppMode.BOTH)).collectAsStateWithLifecycle(initialValue = com.bit.data.AppMode.BOTH)
-    val currentModelID by (llmModelViewModel?.currentModelID ?: MutableStateFlow("")).collectAsStateWithLifecycle()
-    val installedModels by (llmModelViewModel?.installedModels ?: MutableStateFlow(emptyList())).collectAsStateWithLifecycle(initialValue = emptyList())
-    val activeSessionModelId by ActiveModelSession.currentModelId.collectAsStateWithLifecycle()
-
-    val rawModelName = remember(currentModelID, activeSessionModelId, installedModels) {
-        val id = activeSessionModelId.ifBlank { currentModelID }
-        installedModels.firstOrNull { it.id == id }?.modelName ?: id.ifBlank { null }
-    }
-
-    val contextUsageState by (chatViewModel?.contextUsageState ?: MutableStateFlow(ContextUsageState())).collectAsStateWithLifecycle()
-    val approvalMode by (chatViewModel?.approvalMode ?: MutableStateFlow(com.bit.agent.approval.ApprovalMode.DEFAULT)).collectAsStateWithLifecycle()
-    val isAgentMode by (chatViewModel?.isAgentMode ?: MutableStateFlow(true)).collectAsStateWithLifecycle()
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0.0f to bg,
-                    0.75f to bg,
-                    0.92f to bg.copy(alpha = 0.85f),
-                    1.0f to Color.Transparent
-                )
-            )
-            .padding(bottom = 6.dp)
+            .background(bg)
+            .padding(bottom = 4.dp)
     ) {
         TopAppBar(
             modifier = Modifier
@@ -149,21 +132,18 @@ internal fun TopBar(
                 }
             },
             title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    GoogleStyleModelSelector(
-                        sharedTransitionScope = sharedTransitionScope,
-                        animatedVisibilityScope = animatedVisibilityScope,
-                        rawModelName = rawModelName,
-                        activeDownload = activeDownload,
-                        contextUsageState = contextUsageState,
-                        isLoading = appState is AppState.LoadingModel,
-                        bit = bit,
-                        onClick = {
-                            haptics.pop()
-                            showDynamicWindow()
-                        }
-                    )
-                }
+                val activityState by (chatViewModel?.activityState ?: MutableStateFlow(com.bit.viewmodel.AgentActivityState())).collectAsStateWithLifecycle()
+                SessionTitleHeader(
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    title = chatTitle,
+                    projectName = boundWorkspaceName,
+                    runStatus = activityState.runStatus,
+                    onClick = {
+                        haptics.pop()
+                        onMenuClick()
+                    }
+                )
             },
             actions = {
                 IconButton(
@@ -181,23 +161,7 @@ internal fun TopBar(
                     )
                 }
 
-                IconButton(
-                    onClick = {
-                        haptics.pop()
-                        onNewChatClick()
-                    },
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Icon(
-                        imageVector = TnIcons.Edit,
-                        contentDescription = "New chat",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-
-                Box {
-                    var menuExpanded by remember { mutableStateOf(false) }
+                Box {                    var menuExpanded by remember { mutableStateOf(false) }
                     var showPermissionPicker by remember { mutableStateOf(false) }
 
                     if (showPermissionPicker) {
@@ -395,44 +359,25 @@ internal fun TopBar(
                 }
             }
         )
-
-        // Thin red line indicator under the header while TURBO mode is active
-        if (approvalMode == com.bit.agent.approval.ApprovalMode.TURBO) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(MaterialTheme.colorScheme.error)
-            )
-        }
     }
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-private fun GoogleStyleModelSelector(
+private fun SessionTitleHeader(
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
-    rawModelName: String?,
-    activeDownload: ModelDownloadService.DownloadState?,
-    contextUsageState: ContextUsageState,
-    isLoading: Boolean = false,
-    bit: com.bit.ui.bitbot.BitController? = null,
+    title: String?,
+    projectName: String? = null,
+    runStatus: com.bit.viewmodel.AgentRunStatus = com.bit.viewmodel.AgentRunStatus.Idle,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val modelLabel = remember(rawModelName, activeDownload) {
-        if (activeDownload != null) {
-            val pct = (activeDownload as? ModelDownloadService.DownloadState.Downloading)?.let {
-                (it.progress * 100).toInt()
-            }
-            if (pct != null) "Downloading $pct%" else "Downloading"
-        } else if (!rawModelName.isNullOrBlank()) {
-            getShortModelLabel(rawModelName)
-        } else {
-            ""
-        }
+    val dotColor = when (runStatus) {
+        is com.bit.viewmodel.AgentRunStatus.Delayed -> MaterialTheme.colorScheme.error
+        is com.bit.viewmodel.AgentRunStatus.Tool,
+        is com.bit.viewmodel.AgentRunStatus.Thinking -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
     }
 
     with(sharedTransitionScope) {
@@ -443,88 +388,68 @@ private fun GoogleStyleModelSelector(
                     sharedTransitionScope.rememberSharedContentState(key = "chat_header"),
                     animatedVisibilityScope = animatedVisibilityScope
                 )
-                .padding(horizontal = 4.dp, vertical = 2.dp)
+                .padding(horizontal = 2.dp)
         ) {
-            // Interactive Bit Mascot: reflects real agent state (Searching, Browsing, Thinking, Working, Replying, Error, Done)
-            // plus full touch physics: tap startles into sad/angry, rubbing pets cute with wink, drag tracks gaze!
-            val activeExpr = bit?.phase?.mood?.expression ?: com.bit.ui.bitbot.BitExpression.Neutral
-            val activeTint = bit?.phase?.mood?.tint
-            com.bit.ui.bitbot.InteractiveBitBot(
-                expression = activeExpr,
-                tint = activeTint,
+            Column(
                 modifier = Modifier
-                    .size(36.dp)
-                    .padding(end = 6.dp),
-                bodyColor = MaterialTheme.colorScheme.onSurface
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = ripple(bounded = true)
-                    ) {
-                        onClick()
-                    }
-                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                        indication = ripple(bounded = true),
+                        onClick = onClick
+                    )
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.Center
             ) {
-                Text(
-                    text = "BIT",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 20.sp,
-                        letterSpacing = (-0.2).sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1
-                )
-
-                if (modelLabel.isNotBlank()) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    ) {
-                        Text(
-                            text = modelLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .widthIn(max = 140.dp)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(dotColor)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = title?.takeIf { it.isNotBlank() } ?: "New session",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 15.sp,
+                            letterSpacing = (-0.2).sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 220.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = TnIcons.ChevronDown,
+                        contentDescription = "Open sessions",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
-
-                Spacer(modifier = Modifier.width(6.dp))
-
-                if (activeDownload == null) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                    } else if (contextUsageState.totalUsedTokens > 0) {
-                        TopContextIndicator(
-                            contextUsageState = contextUsageState
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(start = 14.dp, top = 1.dp)
+                ) {
+                    Icon(
+                        imageVector = TnIcons.Folder,
+                        contentDescription = null,
+                        tint = if (projectName != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = projectName ?: "No project",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (projectName != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 200.dp)
+                    )
                 }
-
-                Icon(
-                    imageVector = TnIcons.ChevronDown,
-                    contentDescription = "Select Model",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
             }
         }
     }
