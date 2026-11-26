@@ -284,19 +284,20 @@ fun LiveCodeCard(
                                                     ?: onOpenInEditor?.invoke(file.path)
                                                     ?: openEditorLocal.invoke(file.path)
                                             },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                         ) {
                                             Icon(
                                                 imageVector = TnIcons.Code,
                                                 contentDescription = null,
-                                                modifier = Modifier.size(14.dp),
-                                                tint = AppleTokens.categoryTint("file")
+                                                modifier = Modifier.size(16.dp),
+                                                tint = MaterialTheme.colorScheme.primary
                                             )
                                             Spacer(Modifier.width(6.dp))
                                             Text(
                                                 text = "Open file",
                                                 style = AppleTokens.Typography.rowDetail.copy(fontWeight = FontWeight.SemiBold),
-                                                color = AppleTokens.categoryTint("file")
+                                                color = MaterialTheme.colorScheme.primary
                                             )
                                         }
                                     }
@@ -352,8 +353,9 @@ private fun AnimatedLineCount(count: Int, sign: Char, color: Color) {
 @Composable
 private fun CodePreviewLine(line: LiveCodeLine, path: String) {
     val scheme = MaterialTheme.colorScheme
+    val addedColor = AppleTokens.success
     val tint = when (line.sign) {
-        '+' -> Color(0xFF10B981)
+        '+' -> addedColor
         '-' -> scheme.error
         else -> scheme.onSurface
     }
@@ -376,7 +378,7 @@ private fun CodePreviewLine(line: LiveCodeLine, path: String) {
     }
 
     val backgroundTint = when (line.sign) {
-        '+' -> Color(0xFF10B981).copy(alpha = 0.08f)
+        '+' -> addedColor.copy(alpha = 0.08f)
         '-' -> scheme.error.copy(alpha = 0.08f)
         else -> Color.Transparent
     }

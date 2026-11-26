@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import com.bit.ui.motion.LocalBitMotionPolicy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -224,11 +226,14 @@ fun BitStatusRow(
     modifier: Modifier = Modifier,
     detail: String? = null,
 ) {
-    val smooth by animateFloatAsState(level, tween(120), label = "level")
-    val pulse by rememberInfiniteTransition(label = "status").animateFloat(
-        initialValue = 0.55f, targetValue = 1f,
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+    val animatedLevel by animateFloatAsState(level, tween(120), label = "level")
+    val smooth = if (reduceMotion) level else animatedLevel
+    val animatedPulse by rememberInfiniteTransition(label = "status").animateFloat(
+        initialValue = 0.65f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulse",
     )
+    val pulse = if (reduceMotion || !phase.isBusy) 1f else animatedPulse
     val textToDisplay = detail ?: phase.label
 
     Row(
@@ -241,14 +246,19 @@ fun BitStatusRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         BitStage(phase.mood, Modifier.size(36.dp), audioLevel = smooth, showBadge = false)
-        Crossfade(targetState = textToDisplay, label = "status-text", animationSpec = tween(150)) { text ->
+        Crossfade(
+            targetState = textToDisplay,
+            label = "status-text",
+            animationSpec = tween(if (reduceMotion) 0 else 150)
+        ) { text ->
             Text(
                 text = text,
-                color = Color(0xFFB8B8BD),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.alpha(if (phase.isBusy) pulse else 1f),
+                modifier = Modifier.alpha(pulse),
             )
         }
     }

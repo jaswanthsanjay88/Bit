@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -261,12 +262,13 @@ internal fun FloatingTtsPlayer(
 
     // Playback state colors and icons
     val iconVector = if (isPlaying) TnIcons.PlayerPause else TnIcons.PlayerPlay
+    val reduceMotion = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
 
     Surface(
         modifier = modifier
             .padding(horizontal = Standards.SpacingLg)
             .fillMaxWidth()
-            .height(54.dp)
+            .heightIn(min = 54.dp)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f), RoundedCornerShape(27.dp)),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -275,36 +277,43 @@ internal fun FloatingTtsPlayer(
     ) {
         Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 14.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left: Play/Pause button
+            // Left: Play/Pause button (48dp touch target around 34dp visual pill)
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
-                    .clickable { onPlayPauseToggle() },
+                    .clickable(onClick = onPlayPauseToggle),
                 contentAlignment = Alignment.Center
             ) {
-                if (isSynthesizing) {
-                    androidx.compose.material3.CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                } else {
-                    Icon(
-                        imageVector = iconVector,
-                        contentDescription = "Play or Pause",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSynthesizing) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = iconVector,
+                            contentDescription = if (isPlaying) "Pause speech" else "Play speech",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
 
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(4.dp))
 
             // Time indicator
             Text(
@@ -319,21 +328,21 @@ internal fun FloatingTtsPlayer(
             Spacer(Modifier.width(4.dp))
 
             // Spacer divider line or dots
-            Text(text = " • ", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), fontSize = 12.sp)
+            Text(text = " • ", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
 
             Spacer(Modifier.width(4.dp))
 
-            // Middle: Pulsing dancing waveform
+            // Middle: Pulsing dancing waveform (respects reduceMotion)
             Row(
                 modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val durations = remember { listOf(600, 750, 500, 800, 650, 700, 550, 720, 620, 810) }
+                val transition = rememberInfiniteTransition(label = "waveform")
                 repeat(18) { index ->
-                    val transition = rememberInfiniteTransition(label = "waveform")
                     val baseHeight = remember { 3.dp + (index % 4 * 3).dp + (index % 3 * 3).dp }
-                    val animatedHeight by if (isPlaying) {
+                    val animatedHeight by if (isPlaying && !reduceMotion) {
                         transition.animateFloat(
                             initialValue = 0.2f,
                             targetValue = 1.3f,
@@ -356,19 +365,20 @@ internal fun FloatingTtsPlayer(
                 }
             }
 
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(4.dp))
 
-            // Right: Close button
-            Icon(
-                imageVector = TnIcons.X,
-                contentDescription = "Close Player",
-                tint = Color(0x8EFFFFFF),
-                modifier = Modifier
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .clickable { onClose() }
-                    .padding(2.dp)
-            )
+            // Right: Close button (48dp touch target, theme-aware contrast)
+            androidx.compose.material3.IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = TnIcons.X,
+                    contentDescription = "Close audio player",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

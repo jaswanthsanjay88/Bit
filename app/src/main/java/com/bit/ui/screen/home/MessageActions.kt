@@ -168,7 +168,7 @@ internal fun SmallActionButton(
 
     val iconColor by androidx.compose.animation.animateColorAsState(
         targetValue = if (!enabled) {
-            Glass.TextMuted.copy(alpha = 0.4f)
+            Glass.TextMuted.copy(alpha = 0.55f)
         } else if (isActive) {
             MaterialTheme.colorScheme.primary
         } else {
@@ -179,9 +179,8 @@ internal fun SmallActionButton(
 
     Box(
         modifier = Modifier
-            .size(32.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(CircleShape)
-            .background(backgroundColor)
             .clickable(
                 interactionSource = interactionSource,
                 indication = androidx.compose.material3.ripple(),
@@ -190,12 +189,20 @@ internal fun SmallActionButton(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = iconColor,
-            modifier = Modifier.size(16.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(backgroundColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = iconColor,
+                modifier = Modifier.size(16.dp)
+            )
+        }
     }
 }
 
@@ -243,7 +250,7 @@ internal fun MessageActionRow(
                 showCopied = true
             },
             contentDescription = "Copy",
-            tint = if (showCopied) Color.White else Glass.TextMuted
+            tint = if (showCopied) MaterialTheme.colorScheme.primary else Glass.TextMuted
         )
 
         // 2. Speaker (TTS) Action
@@ -257,7 +264,7 @@ internal fun MessageActionRow(
                 }
             },
             contentDescription = "Speak",
-            tint = if (isPlaying || isSynthesizing) Color.White else Glass.TextMuted
+            tint = if (isPlaying || isSynthesizing) MaterialTheme.colorScheme.primary else Glass.TextMuted
         )
 
         // 3. Regenerate Action

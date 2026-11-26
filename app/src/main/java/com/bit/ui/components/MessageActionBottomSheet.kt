@@ -35,7 +35,7 @@ fun MessageActionBottomSheet(
         ModalBottomSheet(
             onDismissRequest = onDismiss,
             sheetState = sheetState,
-            containerColor = BitColors.Surface.copy(alpha = 0.92f),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             dragHandle = {
                 Box(
                     Modifier
@@ -105,17 +105,18 @@ private fun ActionItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.05f))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable { onClick() }
-            .padding(16.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
             text = text,

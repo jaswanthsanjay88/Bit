@@ -59,7 +59,7 @@ fun resolveFontFamily(builtinFont: BuiltinFont, customFontPath: String?): FontFa
  * matching BIT's rounded geometric logo.
  */
 fun createBitTypography(fontFamily: FontFamily = ManropeFontFamily, scale: Float = 1.0f): Typography {
-    val s = scale.coerceIn(0.8f, 1.4f)
+    val s = scale.coerceIn(0.8f, 2.0f)
     val base = Typography()
     return base.copy(
         displayLarge = base.displayLarge.copy(fontFamily = fontFamily, fontWeight = FontWeight.SemiBold, fontSize = (57 * s).sp, lineHeight = (64 * s).sp),

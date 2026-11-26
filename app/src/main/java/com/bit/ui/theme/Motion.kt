@@ -290,19 +290,21 @@ fun Modifier.bouncyClick(
     enabled: Boolean = true,
     onClick: () -> Unit
 ): Modifier = composed {
+    val reduceMotion = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    
+
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) scaleDown else 1f,
+        targetValue = if (isPressed && enabled && !reduceMotion) scaleDown else 1f,
         animationSpec = Motion.interactive(),
         label = "bouncyClickScale"
     )
+    val effectiveScale = if (reduceMotion) 1f else scale
 
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
 
     this
-        .scale(scale)
+        .scale(effectiveScale)
         .clickable(
             interactionSource = interactionSource,
             indication = LocalIndication.current,
