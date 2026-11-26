@@ -949,29 +949,19 @@ internal fun BottomBar(
                     )
                 }
 
-                // ── Activity Status Line above composer (AndroidHarness Parity) ──
+                // ── Status belongs exclusively to the inline Run Card in BodyContent ──
                 val activityState by chatViewModel.activityState.collectAsStateWithLifecycle()
                 val pendingApprovalState by chatViewModel.pendingApproval.collectAsStateWithLifecycle()
-                val isActivityVisible = chatState.isGenerating || activityState.isRunning || pendingApprovalState != null
+                val harnessState by chatViewModel.harnessState.collectAsStateWithLifecycle()
+                val isWaitingForUser = pendingApprovalState != null ||
+                    harnessState is com.bit.agent.harness.state.AgentHarnessState.AwaitingApproval
+                val isRunActive = chatState.isGenerating || activityState.isRunning || isWaitingForUser
                 val activeProviderType by com.bit.worker.ActiveModelSession.currentModelType.collectAsStateWithLifecycle()
                 // No local model and no active remote API provider: the chip sends the user to the store.
                 val noModelsInstalled = installedModels.isEmpty() &&
                     activeProviderType != com.bit.models.enums.ProviderType.API &&
                     activityState.modelName.isBlank() &&
                     (currentModelID.isBlank() || currentModelID.contains("auto", ignoreCase = true))
-
-                if (isActivityVisible && activityState.statusText.isNotBlank()) {
-                    ActivityStatusLine(
-                        activityState = activityState,
-                        isWaitingApproval = pendingApprovalState != null,
-                        onSwitchModel = {
-                            if (noModelsInstalled) onOpenModelStore() else chatViewModel.showModelList()
-                        },
-                        onRetry = { chatViewModel.regenerateLastMessage() },
-                        onStop = { chatViewModel.stop() },
-                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 4.dp)
-                    )
-                }
 
                 // ── M3 Composer (Expanded vs Collapsed Pill) ──
                 if (isSttRecording || isSttTranscribing) {
@@ -1158,8 +1148,7 @@ internal fun BottomBar(
                                     Box(contentAlignment = Alignment.TopStart) {
                                         if (value.isEmpty()) {
                                             val expandedPlaceholder = when {
-                                                chatState.isGenerating && steeringMode == com.bit.data.SteeringMode.AH_AUTO -> "Steer running agent or enter / for skills..."
-                                                chatState.isGenerating -> "Queue message or enter / for skills..."
+                                                isRunActive -> "Queue a follow-up..."
                                                 attachedSkill != null -> "Enter instructions for ${attachedSkill!!.name}..."
                                                 else -> "Instruct agent or enter / for skills..."
                                             }
@@ -1196,7 +1185,7 @@ internal fun BottomBar(
 
                             FilledIconButton(
                                 onClick = handleSendMessage,
-                                enabled = canSend && !chatState.isGenerating,
+                                enabled = canSend,
                                 modifier = Modifier.size(48.dp),
                                 colors = IconButtonDefaults.filledIconButtonColors(
                                     containerColor = MaterialTheme.colorScheme.secondary,
@@ -1205,7 +1194,7 @@ internal fun BottomBar(
                             ) {
                                 Icon(
                                     imageVector = TnIcons.ArrowUp,
-                                    contentDescription = "Send message",
+                                    contentDescription = if (isRunActive) "Queue follow-up" else "Send message",
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -1284,8 +1273,7 @@ internal fun BottomBar(
                                 Box(contentAlignment = Alignment.TopStart) {
                                     if (value.isEmpty()) {
                                         val placeholder = when {
-                                            chatState.isGenerating && steeringMode == com.bit.data.SteeringMode.AH_AUTO -> "Steer the running agent…"
-                                            chatState.isGenerating -> "Queue a follow-up…"
+                                            isRunActive -> "Queue a follow-up..."
                                             attachedSkill != null -> "Instructions for ${attachedSkill!!.name}"
                                             isImageModelLoaded && !isTextModelLoaded -> "Describe the image"
                                             isImageModelLoaded && chatState.generationType == ModelType.IMAGE_GENERATION -> "Describe the image"
@@ -1310,7 +1298,45 @@ internal fun BottomBar(
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             ComposerIconButton(TnIcons.Plus, "Add attachment") { showAttachmentSheet = true }
-                            ComposerIconButton(TnIcons.Shield, "Permission (${approvalMode.shortLabel})") { showPermissionPicker = true }
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showPermissionPicker = true }
+                                    .padding(vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (approvalMode == com.bit.agent.approval.ApprovalMode.TURBO)
+                                                MaterialTheme.colorScheme.errorContainer
+                                            else MaterialTheme.colorScheme.surfaceContainerHighest
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = TnIcons.Shield,
+                                        contentDescription = "Approval mode: ${approvalMode.shortLabel}",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = if (approvalMode == com.bit.agent.approval.ApprovalMode.TURBO)
+                                            MaterialTheme.colorScheme.error
+                                        else MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = approvalMode.shortLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (approvalMode == com.bit.agent.approval.ApprovalMode.TURBO)
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                             ComposerIconButton(TnIcons.Sparkles, "Skills and tools") { showAttachmentSheet = true }
                             if (value.lines().size > 1 || value.length > 50) {
                                 ComposerIconButton(TnIcons.Maximize, "Expand composer") { isInputExpanded = true }
@@ -1318,103 +1344,108 @@ internal fun BottomBar(
 
                             Spacer(modifier = Modifier.weight(1f))
 
+                            val roundActionMode = when {
+                                canSend -> "send"
+                                isRunActive -> "stop"
+                                else -> "voice"
+                            }
                             AnimatedContent(
-                                targetState = Pair(canSend, chatState.isGenerating),
+                                targetState = roundActionMode,
                                 transitionSpec = {
                                     (scaleIn(initialScale = 0.75f, animationSpec = androidx.compose.animation.core.spring(dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy, stiffness = androidx.compose.animation.core.Spring.StiffnessMedium)) + fadeIn(androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing))) togetherWith
                                     (scaleOut(targetScale = 0.75f, animationSpec = androidx.compose.animation.core.tween(150, easing = androidx.compose.animation.core.FastOutSlowInEasing)) + fadeOut(androidx.compose.animation.core.tween(120)))
                                 },
                                 label = "trailing_buttons_motion"
-                            ) { (hasInput, isGenerating) ->
+                            ) { mode ->
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    if (isGenerating) {
-                                        FilledIconButton(
-                                            onClick = { chatViewModel.stop() },
-                                            modifier = Modifier.size(48.dp),
-                                            colors = IconButtonDefaults.filledIconButtonColors(
-                                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                                contentColor = MaterialTheme.colorScheme.error
-                                            )
-                                        ) {
-                                            Icon(
-                                                imageVector = TnIcons.PlayerStop,
-                                                contentDescription = "Stop generation",
-                                                modifier = Modifier.size(20.dp)
-                                            )
+                                    when (mode) {
+                                        "send" -> {
+                                            FilledIconButton(
+                                                onClick = handleSendMessage,
+                                                modifier = Modifier.size(48.dp),
+                                                colors = IconButtonDefaults.filledIconButtonColors(
+                                                    containerColor = MaterialTheme.colorScheme.primary,
+                                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            ) {
+                                                Icon(
+                                                    imageVector = TnIcons.ArrowUp,
+                                                    contentDescription = if (isRunActive) "Queue follow-up" else "Send message",
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
                                         }
-                                    } else if (!hasInput) {
-                                        IconButton(
-                                            onClick = {
-                                                val hasPermission = ContextCompat.checkSelfPermission(
-                                                    context,
-                                                    Manifest.permission.RECORD_AUDIO
-                                                ) == PackageManager.PERMISSION_GRANTED
-                                                if (hasPermission) {
-                                                    if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context)) {
-                                                        showSttDownloadDialog = true
+                                        "stop" -> {
+                                            FilledIconButton(
+                                                onClick = { chatViewModel.stop() },
+                                                modifier = Modifier.size(48.dp),
+                                                colors = IconButtonDefaults.filledIconButtonColors(
+                                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                                    contentColor = MaterialTheme.colorScheme.error
+                                                )
+                                            ) {
+                                                Icon(
+                                                    imageVector = TnIcons.PlayerStop,
+                                                    contentDescription = "Stop run",
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+                                        else -> {
+                                            IconButton(
+                                                onClick = {
+                                                    val hasPermission = ContextCompat.checkSelfPermission(
+                                                        context,
+                                                        Manifest.permission.RECORD_AUDIO
+                                                    ) == PackageManager.PERMISSION_GRANTED
+                                                    if (hasPermission) {
+                                                        if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context)) {
+                                                            showSttDownloadDialog = true
+                                                        } else {
+                                                            chatViewModel.startSttRecording()
+                                                        }
                                                     } else {
-                                                        chatViewModel.startSttRecording()
+                                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                                     }
-                                                } else {
-                                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                                }
-                                            },
-                                            modifier = Modifier.size(48.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = TnIcons.Microphone,
-                                                contentDescription = "Voice typing",
-                                                modifier = Modifier.size(20.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
+                                                },
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = TnIcons.Microphone,
+                                                    contentDescription = "Voice typing",
+                                                    modifier = Modifier.size(20.dp),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
 
-                                        IconButton(
-                                            onClick = {
-                                                val hasPermission = ContextCompat.checkSelfPermission(
-                                                    context,
-                                                    Manifest.permission.RECORD_AUDIO
-                                                ) == PackageManager.PERMISSION_GRANTED
-                                                if (hasPermission) {
-                                                    if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context) && !android.speech.SpeechRecognizer.isRecognitionAvailable(context)) {
-                                                        showSttDownloadDialog = true
+                                            IconButton(
+                                                onClick = {
+                                                    val hasPermission = ContextCompat.checkSelfPermission(
+                                                        context,
+                                                        Manifest.permission.RECORD_AUDIO
+                                                    ) == PackageManager.PERMISSION_GRANTED
+                                                    if (hasPermission) {
+                                                        if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context) && !android.speech.SpeechRecognizer.isRecognitionAvailable(context)) {
+                                                            showSttDownloadDialog = true
+                                                        } else {
+                                                            onLiveVoiceClick()
+                                                        }
                                                     } else {
-                                                        onLiveVoiceClick()
+                                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                                     }
-                                                } else {
-                                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                                }
-                                            },
-                                            modifier = Modifier.size(48.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = TnIcons.LiveWaveform,
-                                                contentDescription = "Live Voice Mode",
-                                                modifier = Modifier.size(20.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-
-                                    if (hasInput) {
-                                        FilledIconButton(
-                                            onClick = handleSendMessage,
-                                            modifier = Modifier.size(48.dp),
-                                            colors = IconButtonDefaults.filledIconButtonColors(
-                                                containerColor = MaterialTheme.colorScheme.primary,
-                                                contentColor = MaterialTheme.colorScheme.onPrimary
-                                            )
-                                        ) {
-                                            Icon(
-                                                imageVector = TnIcons.ArrowUp,
-                                                contentDescription = if (isGenerating) {
-                                                    if (steeringMode == com.bit.data.SteeringMode.AH_AUTO) "Steer agent" else "Queue message"
-                                                } else "Send message",
-                                                modifier = Modifier.size(20.dp)
-                                            )
+                                                },
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = TnIcons.LiveWaveform,
+                                                    contentDescription = "Live Voice Mode",
+                                                    modifier = Modifier.size(20.dp),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 }

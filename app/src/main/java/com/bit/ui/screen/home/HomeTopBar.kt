@@ -1,5 +1,6 @@
 package com.bit.ui.screen.home
 
+import com.bit.models.messages.isInternal
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -82,19 +83,21 @@ internal fun TopBar(
 
     val appMode by (llmModelViewModel?.appMode ?: kotlinx.coroutines.flow.MutableStateFlow(com.bit.data.AppMode.BOTH)).collectAsStateWithLifecycle(initialValue = com.bit.data.AppMode.BOTH)
     val approvalMode by (chatViewModel?.approvalMode ?: MutableStateFlow(com.bit.agent.approval.ApprovalMode.DEFAULT)).collectAsStateWithLifecycle()
-    val chatTitle by (chatViewModel?.currentChatTitle ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
-    val currentProjectId by (chatViewModel?.currentProjectId ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
-    val currentWorkspaceId by (chatViewModel?.currentWorkspaceId ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    var boundWorkspaceName by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(currentProjectId, currentWorkspaceId) {
-        boundWorkspaceName = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            currentProjectId?.let { pid ->
-                com.bit.data.VaultManager.chatRepo?.getProject(pid)?.name
-            } ?: currentWorkspaceId?.takeIf { it.isNotBlank() }?.let { wsId ->
-                val resolved = (context.applicationContext as? com.bit.NVApplication)
-                    ?.workspaceRepository?.getById(wsId)?.name
-                resolved?.takeIf { it.isNotBlank() } ?: if (wsId == "default") "Main Workspace" else wsId
+    val rawChatTitle by (chatViewModel?.currentChatTitle ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
+    val chatMessages = chatViewModel?.messages
+    val displayTitle = remember(rawChatTitle, chatMessages?.size) {
+        val t = rawChatTitle?.trim().orEmpty()
+        if (t.isNotBlank() && !com.bit.chat.title.ChatTitleGenerator.isSystemOrResumePrompt(t)) {
+            t
+        } else {
+            val firstReal = chatMessages
+                ?.firstOrNull {
+                    it.role == com.bit.models.messages.Role.User &&
+                        !it.isInternal &&
+                        !com.bit.chat.title.ChatTitleGenerator.isSystemOrResumePrompt(it.content.content)
+                }?.content?.content
+            firstReal?.let {
+                com.bit.chat.title.ChatTitleGenerator.extractFallbackTitle(it) ?: it.take(45).trim()
             }
         }
     }
@@ -132,13 +135,10 @@ internal fun TopBar(
                 }
             },
             title = {
-                val activityState by (chatViewModel?.activityState ?: MutableStateFlow(com.bit.viewmodel.AgentActivityState())).collectAsStateWithLifecycle()
                 SessionTitleHeader(
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
-                    title = chatTitle,
-                    projectName = boundWorkspaceName,
-                    runStatus = activityState.runStatus,
+                    title = displayTitle,
                     onClick = {
                         haptics.pop()
                         onMenuClick()
@@ -146,22 +146,8 @@ internal fun TopBar(
                 )
             },
             actions = {
-                IconButton(
-                    onClick = {
-                        haptics.pop()
-                        onOpenFiles()
-                    },
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = TnIcons.Folder,
-                        contentDescription = "Files",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-
-                Box {                    var menuExpanded by remember { mutableStateOf(false) }
+                Box {
+                    var menuExpanded by remember { mutableStateOf(false) }
                     var showPermissionPicker by remember { mutableStateOf(false) }
 
                     if (showPermissionPicker) {
@@ -209,6 +195,21 @@ internal fun TopBar(
                                 menuExpanded = false
                                 haptics.pop()
                                 onNewChatClick()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Workspace Files") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = TnIcons.Folder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                haptics.pop()
+                                onOpenFiles()
                             }
                         )
                         DropdownMenuItem(
@@ -372,18 +373,9 @@ private fun SessionTitleHeader(
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
     title: String?,
-    projectName: String? = null,
-    runStatus: com.bit.viewmodel.AgentRunStatus = com.bit.viewmodel.AgentRunStatus.Idle,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val dotColor = when (runStatus) {
-        is com.bit.viewmodel.AgentRunStatus.Delayed -> MaterialTheme.colorScheme.error
-        is com.bit.viewmodel.AgentRunStatus.Tool,
-        is com.bit.viewmodel.AgentRunStatus.Thinking -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-    }
-
     with(sharedTransitionScope) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -394,7 +386,7 @@ private fun SessionTitleHeader(
                 )
                 .padding(horizontal = 2.dp)
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
@@ -404,56 +396,27 @@ private fun SessionTitleHeader(
                         onClick = onClick
                     )
                     .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.Center
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(dotColor)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = title?.takeIf { it.isNotBlank() } ?: "New session",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 15.sp,
-                            letterSpacing = (-0.2).sp
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 220.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(
-                        imageVector = TnIcons.ChevronDown,
-                        contentDescription = "Open sessions",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(start = 14.dp, top = 1.dp)
-                ) {
-                    Icon(
-                        imageVector = TnIcons.Folder,
-                        contentDescription = null,
-                        tint = if (projectName != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(11.dp)
-                    )
-                    Text(
-                        text = projectName ?: "No project",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (projectName != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 200.dp)
-                    )
-                }
+                Text(
+                    text = title?.takeIf { it.isNotBlank() } ?: "New session",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 15.sp,
+                        letterSpacing = (-0.2).sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 240.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = TnIcons.ChevronDown,
+                    contentDescription = "Open sessions",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
             }
         }
     }
