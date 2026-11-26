@@ -6,6 +6,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -18,7 +19,8 @@ import com.bit.ui.theme.Motion
 
 @Composable
 internal fun MetricsDisplay(metrics: DecodingMetrics, memoryMetrics: MemoryMetrics? = null) {
-    var isExpanded by remember { mutableStateOf(false) }
+    val metricsKey = "${metrics.tokensPredicted}_${metrics.totalTimeMs.toInt()}"
+    var isExpanded by rememberSaveable(metricsKey) { mutableStateOf(false) }
 
     val formattedSpeed = remember(metrics.tokensPerSecond) {
         if (metrics.tokensPerSecond > 0f) "%.1f".format(metrics.tokensPerSecond) else null
@@ -38,11 +40,12 @@ internal fun MetricsDisplay(metrics: DecodingMetrics, memoryMetrics: MemoryMetri
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) { isExpanded = !isExpanded }
-                .padding(vertical = 2.dp),
+                .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -60,21 +63,21 @@ internal fun MetricsDisplay(metrics: DecodingMetrics, memoryMetrics: MemoryMetri
                     Text(
                         text = "$formattedSpeed t/s",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                     )
                 }
                 if (mainTokenText != null) {
                     Text(
                         text = if (formattedSpeed != null) "•  $mainTokenText" else mainTokenText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                     )
                 }
                 if (formattedTime != null) {
                     Text(
                         text = "•  ${formattedTime}s",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                     )
                 }
                 if (metrics.cachedTokens > 0) {
@@ -82,7 +85,7 @@ internal fun MetricsDisplay(metrics: DecodingMetrics, memoryMetrics: MemoryMetri
                     Text(
                         text = "•  cache ${metrics.cachedTokens}$hitPct",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }
@@ -104,35 +107,35 @@ internal fun MetricsDisplay(metrics: DecodingMetrics, memoryMetrics: MemoryMetri
                     Text(
                         text = "Prompt: ${metrics.tokensEvaluated} tokens$cachedSuffix",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 if (metrics.reasoningTokens > 0) {
                     Text(
                         text = "Reasoning: ${metrics.reasoningTokens} tokens",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 if (metrics.tokensPredicted > 0) {
                     Text(
                         text = "Response: ${metrics.tokensPredicted} tokens",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 if (totalTokens > 0 && (metrics.tokensEvaluated > 0 || metrics.reasoningTokens > 0)) {
                     Text(
                         text = "Total Processed: $totalTokens tokens",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 if (metrics.timeToFirstTokenMs > 0f) {
                     Text(
                         text = "TTFT: ${"%.0f".format(metrics.timeToFirstTokenMs)} ms",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 memoryMetrics?.let { mem ->
@@ -140,7 +143,7 @@ internal fun MetricsDisplay(metrics: DecodingMetrics, memoryMetrics: MemoryMetri
                         Text(
                             text = "Peak Memory: ${mem.peakMemoryMB} MB",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -153,7 +156,7 @@ internal fun MetricsDisplay(metrics: DecodingMetrics, memoryMetrics: MemoryMetri
 
 @Composable
 internal fun MemoryMetricsDisplay(metrics: MemoryMetrics) {
-    var isExpanded by remember { mutableStateOf(false) }
+    var isExpanded by rememberSaveable("mem_${metrics.peakMemoryMB}_${metrics.modelSizeMB}") { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -162,24 +165,25 @@ internal fun MemoryMetricsDisplay(metrics: MemoryMetrics) {
     ) {
         Row(
             modifier = Modifier
+                .defaultMinSize(minHeight = 48.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) { isExpanded = !isExpanded }
-                .padding(vertical = 2.dp),
+                .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = "Memory: ${metrics.peakMemoryMB} MB peak",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
             )
             if (metrics.memoryUsagePercent > 0) {
                 Text(
                     text = "•  ${"%.1f".format(metrics.memoryUsagePercent)}%",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                 )
             }
         }
@@ -199,14 +203,14 @@ internal fun MemoryMetricsDisplay(metrics: MemoryMetrics) {
                     Text(
                         text = "Model Size: ${metrics.modelSizeMB} MB",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 if (metrics.contextSizeMB > 0) {
                     Text(
                         text = "Context Size: ${metrics.contextSizeMB} MB",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -230,7 +234,7 @@ internal fun ImageMetricsDisplay(metrics: ImageGenerationMetrics) {
         Text(
             text = "Generated in ${formattedTime}s",
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

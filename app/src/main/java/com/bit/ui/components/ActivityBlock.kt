@@ -47,6 +47,7 @@ import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -59,6 +60,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,7 +103,8 @@ sealed interface TraceStep {
     data class Thought(
         val text: String,
         override val startMs: Long = 0L,
-        override val endMs: Long? = null
+        override val endMs: Long? = null,
+        val tokens: Int? = null
     ) : TraceStep {
         constructor(text: String, durationMs: Long) : this(
             text = text,
@@ -198,7 +201,8 @@ fun List<TraceStep>.mergeConsecutive(): List<TraceStep> {
                     merged[merged.lastIndex] = TraceStep.Thought(
                         text = mergedText,
                         startMs = mergedStart,
-                        endMs = mergedEnd
+                        endMs = mergedEnd,
+                        tokens = step.tokens ?: last.tokens
                     )
                 }
                 last is TraceStep.Search && step is TraceStep.Search -> {
@@ -677,13 +681,16 @@ fun StepTimeline(
     runningPhase: String? = null,
     isStreamingAnswer: Boolean = false,
     onOpenSourcesSheet: ((List<ResearchSourceItem>) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    stateKey: String? = null
 ) {
     val mergedSteps = remember(steps) { steps.mergeConsecutive() }
     if (mergedSteps.isEmpty() && !isRunning) return
 
-    var isExpanded by remember { mutableStateOf(false) }
+    val resolvedKey = stateKey ?: "timeline_${mergedSteps.firstOrNull()?.startMs ?: 0L}_${mergedSteps.size}"
+    var isExpanded by rememberSaveable(resolvedKey) { mutableStateOf(false) }
     var internalSheetSources by remember { mutableStateOf<List<ResearchSourceItem>?>(null) }
+    val reduceMotion = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
 
     // Auto-collapse when answer starts streaming
     LaunchedEffect(isStreamingAnswer) {
@@ -698,6 +705,7 @@ fun StepTimeline(
 
     val chevronRotation by animateFloatAsState(
         targetValue = if (isExpanded) 90f else 0f,
+        animationSpec = tween(if (reduceMotion) 0 else 180),
         label = "chevron_rotation"
     )
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
@@ -717,12 +725,13 @@ fun StepTimeline(
             }
         }
 
-        // Collapsed row: single tiny muted line (~12sp, no card, no background), like "Thought for 1s ›"
+        // Collapsed row: accessible >=48dp touch height and readable contrast
         Row(
             modifier = Modifier
                 .wrapContentWidth()
-                .padding(horizontal = 16.dp, vertical = 2.dp)
-                .clip(RoundedCornerShape(4.dp))
+                .defaultMinSize(minHeight = 48.dp)
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(8.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
@@ -730,26 +739,26 @@ fun StepTimeline(
                     haptics.selection()
                     isExpanded = !isExpanded
                 }
-                .padding(horizontal = 2.dp, vertical = 2.dp),
+                .padding(horizontal = 4.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = cleanTitle,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Normal,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
 
             Icon(
                 imageVector = TnIcons.ChevronRight,
-                contentDescription = if (isExpanded) "Collapse" else "Expand",
+                contentDescription = if (isExpanded) "Collapse steps" else "Expand steps",
                 modifier = Modifier
-                    .size(11.dp)
+                    .size(14.dp)
                     .rotate(chevronRotation),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
@@ -807,7 +816,8 @@ fun ActivityBlock(
     runningPhase: String? = null,
     isStreamingAnswer: Boolean = false,
     onOpenSourcesSheet: ((List<ResearchSourceItem>) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    stateKey: String? = null
 ) {
     StepTimeline(
         steps = steps,
@@ -816,7 +826,8 @@ fun ActivityBlock(
         runningPhase = runningPhase,
         isStreamingAnswer = isStreamingAnswer,
         onOpenSourcesSheet = onOpenSourcesSheet,
-        modifier = modifier
+        modifier = modifier,
+        stateKey = stateKey
     )
 }
 
@@ -908,18 +919,18 @@ private fun StepRow(
             label = "chevron_rotation"
         )
 
-        // Compact Header Row (~32dp height, fully tappable)
+        // Compact Header Row (>=48dp touch height, compliant contrast)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 32.dp)
+                .defaultMinSize(minHeight = 48.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) {
                     onToggleExpand()
                 }
-                .padding(horizontal = 16.dp, vertical = 2.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Left Node: unified light 16dp icon
@@ -931,14 +942,14 @@ private fun StepRow(
                     is TraceStep.Thought -> Icon(
                         imageVector = TnIcons.Bulb,
                         contentDescription = null,
-                        modifier = Modifier.size(12.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     is TraceStep.Search -> Icon(
                         imageVector = TnIcons.World,
                         contentDescription = null,
-                        modifier = Modifier.size(12.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     is TraceStep.Tool -> {
                         val toolIcon = when {
@@ -949,9 +960,9 @@ private fun StepRow(
                         Icon(
                             imageVector = toolIcon,
                             contentDescription = null,
-                            modifier = Modifier.size(12.dp),
-                            tint = if (step.success) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
-                                   else MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
+                            modifier = Modifier.size(14.dp),
+                            tint = if (step.success) MaterialTheme.colorScheme.onSurfaceVariant
+                                   else MaterialTheme.colorScheme.error
                         )
                     }
                 }
@@ -971,11 +982,11 @@ private fun StepRow(
             // Right: rotating chevron
             Icon(
                 imageVector = TnIcons.ChevronRight,
-                contentDescription = if (isExpanded) "Collapse" else "Expand",
+                contentDescription = if (isExpanded) "Collapse step" else "Expand step",
                 modifier = Modifier
-                    .size(11.dp)
+                    .size(14.dp)
                     .rotate(chevronRotation),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
@@ -1010,9 +1021,10 @@ private fun StepLabel(
     isRunning: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val reduceMotion = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
     val infiniteTransition = rememberInfiniteTransition(label = "step_shimmer")
-    val shimmerAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.45f,
+    val animatedShimmer by infiniteTransition.animateFloat(
+        initialValue = 0.65f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(800, easing = LinearEasing),
@@ -1020,10 +1032,14 @@ private fun StepLabel(
         ),
         label = "shimmer_alpha"
     )
+    val shimmerAlpha = if (reduceMotion) 1f else animatedShimmer
 
     val labelText = if (isRunning) {
         when (step) {
-            is TraceStep.Thought -> "Thinking…"
+            is TraceStep.Thought -> {
+                val tokenSuffix = step.tokens?.takeIf { it > 0 }?.let { " · $it tokens" }.orEmpty()
+                "Thinking…$tokenSuffix"
+            }
             is TraceStep.Search -> {
                 val q = step.queries.firstOrNull()
                 if (!q.isNullOrBlank()) "Searching for \"$q\"…" else "Searching the web…"
@@ -1034,7 +1050,8 @@ private fun StepLabel(
         when (step) {
             is TraceStep.Thought -> {
                 val secs = (step.durationMs / 1000L).coerceAtLeast(1L)
-                "Thought for ${secs}s"
+                val tokenSuffix = step.tokens?.takeIf { it > 0 }?.let { " · $it tokens" }.orEmpty()
+                "Thought for ${secs}s$tokenSuffix"
             }
             is TraceStep.Search -> {
                 val count = step.sources.size
@@ -1047,10 +1064,10 @@ private fun StepLabel(
 
     Text(
         text = labelText,
-        fontSize = 12.sp,
+        style = MaterialTheme.typography.bodySmall,
         fontWeight = FontWeight.Normal,
         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-            alpha = if (isRunning) shimmerAlpha else 0.75f
+            alpha = if (isRunning) shimmerAlpha else 0.9f
         ),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -1106,24 +1123,25 @@ private fun ExpandedThoughtContent(step: TraceStep.Thought) {
             SelectionContainer(modifier = Modifier.weight(1f)) {
                 Text(
                     text = step.text.trim(),
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontFamily = FontFamily.Default
                 )
             }
-            Icon(
-                imageVector = TnIcons.Copy,
-                contentDescription = "Copy thinking",
-                modifier = Modifier
-                    .size(13.dp)
-                    .padding(top = 2.dp)
-                    .clickable {
-                        haptics.selection()
-                        copyThoughtToClipboard(context, step.text)
-                    },
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-            )
+            IconButton(
+                onClick = {
+                    haptics.selection()
+                    copyThoughtToClipboard(context, step.text)
+                },
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = TnIcons.Copy,
+                    contentDescription = "Copy thinking",
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

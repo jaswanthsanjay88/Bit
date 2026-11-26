@@ -31,9 +31,11 @@ import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
@@ -93,9 +95,10 @@ fun GeneratingIndicator(
     modifier: Modifier = Modifier,
     thinkingEnabled: Boolean = false
 ) {
+    val reduceMotion = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
     val infiniteTransition = rememberInfiniteTransition(label = "generatingIndicator")
-    val alpha1 by infiniteTransition.animateFloat(
-        initialValue = 0.2f,
+    val animAlpha1 by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(600, easing = FastOutSlowInEasing),
@@ -103,8 +106,8 @@ fun GeneratingIndicator(
         ),
         label = "dot1"
     )
-    val alpha2 by infiniteTransition.animateFloat(
-        initialValue = 0.2f,
+    val animAlpha2 by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(600, delayMillis = 200, easing = FastOutSlowInEasing),
@@ -112,8 +115,8 @@ fun GeneratingIndicator(
         ),
         label = "dot2"
     )
-    val alpha3 by infiniteTransition.animateFloat(
-        initialValue = 0.2f,
+    val animAlpha3 by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(600, delayMillis = 400, easing = FastOutSlowInEasing),
@@ -121,6 +124,9 @@ fun GeneratingIndicator(
         ),
         label = "dot3"
     )
+    val alpha1 = if (reduceMotion) 0.9f else animAlpha1
+    val alpha2 = if (reduceMotion) 0.7f else animAlpha2
+    val alpha3 = if (reduceMotion) 0.5f else animAlpha3
 
     Row(
         modifier = modifier
@@ -133,13 +139,13 @@ fun GeneratingIndicator(
             imageVector = com.bit.ui.icons.TnIcons.Sparkles,
             contentDescription = null,
             modifier = Modifier.size(16.dp),
-            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+            tint = MaterialTheme.colorScheme.primary
         )
         Spacer(Modifier.width(8.dp))
         Text(
             text = if (thinkingEnabled) "Thinking" else "Generating",
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = FontWeight.Medium
         )
         Spacer(Modifier.width(4.dp))
@@ -150,6 +156,270 @@ fun GeneratingIndicator(
             Box(Modifier.size(4.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = alpha1), CircleShape))
             Box(Modifier.size(4.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = alpha2), CircleShape))
             Box(Modifier.size(4.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = alpha3), CircleShape))
+        }
+    }
+}
+
+@Composable
+private fun RunStatusBanner(
+    isGenerating: Boolean,
+    activityState: com.bit.viewmodel.AgentActivityState,
+    turnUi: com.bit.agent.harness.event.TurnUi?,
+    todos: List<com.bit.models.todo.TodoItem>,
+    isWaitingApproval: Boolean,
+    currentStepText: String?,
+    onStop: () -> Unit,
+    onSwitchModel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val visible = isGenerating || isWaitingApproval
+    val reduceMotion = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
+    val runKey = turnUi?.id ?: "active_run"
+    var stepsExpanded by rememberSaveable(runKey) { mutableStateOf(false) }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (reduceMotion) EnterTransition.None else fadeIn(tween(150)) + expandVertically(tween(200)),
+        exit = if (reduceMotion) ExitTransition.None else fadeOut(tween(150)) + shrinkVertically(tween(200))
+    ) {
+        val delayedStatus = activityState.runStatus as? com.bit.viewmodel.AgentRunStatus.Delayed
+        val isStalled = activityState.showSwitchModel || (delayedStatus != null && delayedStatus.waitSec >= 18L)
+        val hasStepDetails = todos.isNotEmpty() || (turnUi?.steps?.isNotEmpty() == true)
+        val doneTodos = todos.count { it.isCompleted }
+        val totalTodos = todos.size
+        val stepList = turnUi?.steps.orEmpty()
+        val doneTools = stepList.count { it.status == com.bit.agent.harness.event.StepStatus.Done }
+
+        val progressLabel = when {
+            totalTodos > 0 -> "$doneTodos/$totalTodos steps"
+            stepList.isNotEmpty() -> "$doneTools/${stepList.size} tools"
+            else -> null
+        }
+
+        val phaseLabel = when {
+            isWaitingApproval -> "Waiting for approval"
+            isStalled -> "Stalled · waiting for response"
+            else -> turnUi?.currentStatusLabel()?.takeIf { it.isNotBlank() && it != "Done" }
+                ?: activityState.statusText.ifBlank { currentStepText ?: "Working…" }
+        }
+
+        val containerColor = when {
+            isStalled -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
+            isWaitingApproval -> com.bit.ui.theme.AppleTokens.warning.copy(alpha = 0.14f)
+            else -> MaterialTheme.colorScheme.surfaceContainerLow
+        }
+        val borderColor = when {
+            isStalled -> MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+            isWaitingApproval -> com.bit.ui.theme.AppleTokens.warning.copy(alpha = 0.5f)
+            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        }
+        val accentTint = when {
+            isStalled -> MaterialTheme.colorScheme.error
+            isWaitingApproval -> com.bit.ui.theme.AppleTokens.warning
+            else -> MaterialTheme.colorScheme.primary
+        }
+
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = Standards.SpacingMd, vertical = Standards.SpacingXs),
+            shape = RoundedCornerShape(Standards.RadiusLg),
+            color = containerColor,
+            border = BorderStroke(1.dp, borderColor)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .then(
+                            if (hasStepDetails) Modifier.clickable { stepsExpanded = !stepsExpanded }
+                            else Modifier
+                        )
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    when {
+                        isWaitingApproval -> Icon(
+                            imageVector = TnIcons.Shield,
+                            contentDescription = "Approval needed",
+                            tint = accentTint,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        isStalled -> Icon(
+                            imageVector = TnIcons.AlertTriangle,
+                            contentDescription = "Stalled",
+                            tint = accentTint,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        reduceMotion -> Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(accentTint)
+                        )
+                        else -> CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = accentTint
+                        )
+                    }
+
+                    Text(
+                        text = phaseLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    if (progressLabel != null) {
+                        Surface(
+                            shape = RoundedCornerShape(Standards.RadiusSm),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest
+                        ) {
+                            Text(
+                                text = progressLabel,
+                                style = com.bit.ui.theme.AppleTokens.Typography.tabularCounter,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    if (activityState.elapsedSec > 0) {
+                        Text(
+                            text = "${activityState.elapsedSec}s",
+                            style = com.bit.ui.theme.AppleTokens.Typography.tabularCounter,
+                            color = if (isStalled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (hasStepDetails) {
+                        Icon(
+                            imageVector = TnIcons.ChevronRight,
+                            contentDescription = if (stepsExpanded) "Hide steps" else "Show steps",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .rotate(if (stepsExpanded) 90f else 0f)
+                        )
+                    }
+
+                    if (activityState.showSwitchModel && !isWaitingApproval) {
+                        TextButton(
+                            onClick = onSwitchModel,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Text("Switch", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onStop,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = TnIcons.PlayerStop,
+                            contentDescription = "Stop agent",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                if (totalTodos > 0) {
+                    LinearProgressIndicator(
+                        progress = { (doneTodos.toFloat() / totalTodos.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                        color = accentTint,
+                        trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                    )
+                }
+
+                AnimatedVisibility(visible = stepsExpanded && hasStepDetails) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        Spacer(Modifier.height(2.dp))
+                        if (todos.isNotEmpty()) {
+                            todos.forEach { item ->
+                                val statusColor = when {
+                                    item.isCompleted -> com.bit.ui.theme.AppleTokens.success
+                                    item.isInProgress -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                val statusIcon = when {
+                                    item.isCompleted -> TnIcons.Check
+                                    item.isInProgress -> TnIcons.Bolt
+                                    else -> TnIcons.Clock
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = statusIcon,
+                                        contentDescription = null,
+                                        tint = statusColor,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = item.content,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (item.isCompleted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        } else {
+                            stepList.takeLast(5).forEach { st ->
+                                val stIcon = when (st.status) {
+                                    com.bit.agent.harness.event.StepStatus.Done -> TnIcons.Check
+                                    com.bit.agent.harness.event.StepStatus.Failed -> TnIcons.AlertCircle
+                                    com.bit.agent.harness.event.StepStatus.Running -> TnIcons.Bolt
+                                    else -> TnIcons.Clock
+                                }
+                                val stColor = when (st.status) {
+                                    com.bit.agent.harness.event.StepStatus.Done -> com.bit.ui.theme.AppleTokens.success
+                                    com.bit.agent.harness.event.StepStatus.Failed -> MaterialTheme.colorScheme.error
+                                    com.bit.agent.harness.event.StepStatus.Running -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = stIcon,
+                                        contentDescription = null,
+                                        tint = stColor,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = st.label.ifBlank { st.tool },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -343,6 +613,7 @@ fun BodyContent(
     val activeBrowserUrl by com.bit.browser.BitBrowserEngine.activeUrl.collectAsStateWithLifecycle()
     val activeBrowserTitle by com.bit.browser.BitBrowserEngine.activeTitle.collectAsStateWithLifecycle()
     val isAgentMode by chatViewModel.isAgentMode.collectAsStateWithLifecycle()
+    val activityState by chatViewModel.activityState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -356,8 +627,6 @@ fun BodyContent(
     val highlightedChipsByMsg = remember { mutableStateMapOf<String, Int?>() }
     var wasGenerating by remember { mutableStateOf(chatState.isGenerating) }
     var userScrolledUp by remember { mutableStateOf(false) }
-    var jumpButtonHeightPx by remember { mutableIntStateOf(0) }
-    val jumpButtonHeightDp = with(LocalDensity.current) { jumpButtonHeightPx.toDp() }
     var showContextUsageDialog by remember { mutableStateOf(false) }
     val currentCid = chatState.currentChatId ?: "default"
     val taskRecord by com.bit.agent.run.AgentRunManager.getInstance(context).runState(currentCid).collectAsStateWithLifecycle()
@@ -479,17 +748,34 @@ fun BodyContent(
         }
     }
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .padding(
+                top = paddingValues.calculateTopPadding(),
                 bottom = paddingValues.calculateBottomPadding()
             )
     ) {
+        RunStatusBanner(
+            isGenerating = chatState.isGenerating,
+            activityState = activityState,
+            turnUi = liveTurnUiState,
+            todos = currentTodos,
+            isWaitingApproval = pendingApproval != null,
+            currentStepText = currentStepText,
+            onStop = { chatViewModel.stop() },
+            onSwitchModel = { chatViewModel.showDynamicWindow() }
+        )
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
         if (messages.isEmpty() && !chatState.isGenerating) {
             EmptyMessagesState(
-                topPadding = paddingValues.calculateTopPadding(),
+                topPadding = 0.dp,
                 onSuggestion = { prompt -> chatViewModel.sendChat(prompt) },
                 chatViewModel = chatViewModel
             )
@@ -548,8 +834,8 @@ fun BodyContent(
                     state = listState,
                     modifier = blurModifier.fillMaxSize().nestedScroll(userScrollObserver),
                     contentPadding = PaddingValues(
-                        top = paddingValues.calculateTopPadding() + Standards.SpacingXl, 
-                        bottom = 80.dp + if (userScrolledUp && jumpButtonHeightDp > 0.dp) jumpButtonHeightDp + 16.dp else 0.dp
+                        top = Standards.SpacingXl,
+                        bottom = 80.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -612,14 +898,16 @@ fun BodyContent(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
                                     ) {
+                                        val reduceMotion = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
                                         val pulse = rememberInfiniteTransition(label = "subPulse")
-                                        val pulseAlpha by pulse.animateFloat(
+                                        val animPulseAlpha by pulse.animateFloat(
                                             initialValue = 0.35f, targetValue = 1f,
                                             animationSpec = androidx.compose.animation.core.infiniteRepeatable(
                                                 androidx.compose.animation.core.tween(800),
                                                 androidx.compose.animation.core.RepeatMode.Reverse
                                             ), label = "subAlpha"
                                         )
+                                        val pulseAlpha = if (reduceMotion) 1f else animPulseAlpha
                                         Box(
                                             modifier = Modifier
                                                 .size(10.dp)
@@ -656,29 +944,75 @@ fun BodyContent(
                         // Invariants I1, I2, I3: Turn rendered as strictly chronological list of typed segments; live segment is terminal
                         val segments = liveTurnUiState?.segments.orEmpty()
                         if (segments.isNotEmpty()) {
-                            segments.forEachIndexed { sIdx, segment ->
+                            var segIndex = 0
+                            while (segIndex < segments.size) {
+                                val segment = segments[segIndex]
+                                // Collapse runs of explore / browser calls into one compact run row.
+                                if (segment is com.bit.agent.harness.event.TurnSegment.Tool) {
+                                    val kind = com.bit.ui.components.toolGroupKind(segment.tool)
+                                    if (kind != null) {
+                                        var end = segIndex
+                                        val groupSteps = mutableListOf<com.bit.agent.harness.event.ToolStep>()
+                                        while (end < segments.size) {
+                                            val s = segments[end]
+                                            if (s is com.bit.agent.harness.event.TurnSegment.Tool &&
+                                                com.bit.ui.components.toolGroupKind(s.tool) == kind
+                                            ) {
+                                                groupSteps.add(
+                                                    liveTurnUiState?.steps?.firstOrNull { it.id == s.id }
+                                                        ?: com.bit.agent.harness.event.ToolStep(
+                                                            id = s.id,
+                                                            tool = s.tool,
+                                                            label = s.label,
+                                                            status = s.status,
+                                                            rawArgs = s.args
+                                                        )
+                                                )
+                                                end++
+                                            } else break
+                                        }
+                                        if (groupSteps.size >= 2) {
+                                            item(key = "turn-group-${segment.id}") {
+                                                val openEditor = com.bit.ui.screen.workspace.LocalOpenEditor.current
+                                                com.bit.ui.components.ToolRunGroup(
+                                                    steps = groupSteps,
+                                                    kind = kind,
+                                                    onRetry = { _, _ -> chatViewModel.regenerateLastMessage() },
+                                                    onOpenFile = { path -> openEditor(path) },
+                                                    modifier = Modifier.padding(horizontal = Standards.SpacingMd)
+                                                )
+                                            }
+                                            segIndex = end
+                                            continue
+                                        }
+                                    }
+                                }
+
                                 when (segment) {
                                     is com.bit.agent.harness.event.TurnSegment.Thought -> {
                                         if (segment.text.isNotBlank()) {
-                                            item(key = "turn-segment-thought-${segment.id}-$sIdx") {
+                                            item(key = "turn-segment-thought-${segment.id}-$segIndex") {
                                                 com.bit.ui.components.StepTimeline(
                                                     steps = listOf(
                                                         com.bit.ui.components.TraceStep.Thought(
                                                             text = segment.text,
                                                             startMs = segment.timestamp,
-                                                            endMs = if (segment.isLive) null else segment.timestamp
+                                                            endMs = if (segment.isLive) null else segment.timestamp,
+                                                            tokens = liveTurnUiState?.reasoningTokens?.takeIf { it > 0 }
                                                         )
                                                     ),
                                                     isRunning = segment.isLive,
                                                     runningPhase = "Thinking…",
-                                                    isStreamingAnswer = false
+                                                    isStreamingAnswer = false,
+                                                    stateKey = "live_thought_${segment.id}"
                                                 )
                                             }
                                         }
                                     }
                                     is com.bit.agent.harness.event.TurnSegment.Commentary -> {
-                                        if (segment.text.isNotBlank()) {
-                                            item(key = "turn-segment-commentary-${segment.id}-$sIdx") {
+                                        // Only render completed interim commentary; live streaming answer renders in streaming-assistant-response
+                                        if (segment.text.isNotBlank() && !segment.isLive && streaming.assistantMessage != segment.text) {
+                                            item(key = "turn-segment-commentary-${segment.id}-$segIndex") {
                                                 val activityState by chatViewModel.activityState.collectAsStateWithLifecycle()
                                                 AssistantStreamingBubble(
                                                     text = segment.text,
@@ -686,14 +1020,15 @@ fun BodyContent(
                                                     suppressThinking = true,
                                                     modelName = activityState.modelName.ifBlank { llmModelViewModel.currentModelID.value },
                                                     provider = activityState.provider,
-                                                    tokenRate = activityState.tokensPerSecond
+                                                    tokenRate = if (activityState.isStreamingText) activityState.tokensPerSecond else 0f,
+                                                    reasoningTokens = liveTurnUiState?.reasoningTokens ?: 0
                                                 )
                                             }
                                         }
                                     }
                                     is com.bit.agent.harness.event.TurnSegment.FileOp -> {
                                         if (liveCodeDraft != null) {
-                                            item(key = "turn-segment-file-${segment.id}-$sIdx") {
+                                            item(key = "turn-segment-file-${segment.id}-$segIndex") {
                                                 val openBrowser = com.bit.ui.components.LocalOpenBrowser.current
                                                 val openEditor = com.bit.ui.screen.workspace.LocalOpenEditor.current
                                                 com.bit.ui.components.LiveCodeCard(
@@ -706,21 +1041,32 @@ fun BodyContent(
                                         }
                                     }
                                     is com.bit.agent.harness.event.TurnSegment.Tool -> {
-                                        item(key = "turn-segment-tool-${segment.id}-$sIdx") {
-                                            com.bit.ui.bitbot.BitStatusRow(
-                                                phase = com.bit.ui.bitbot.AgentPhase.Working,
-                                                level = bit?.level ?: 0f,
-                                                detail = if (segment.tool.contains("shell")) "Running: ${segment.args.take(28)}" else segment.label,
-                                                modifier = Modifier.padding(horizontal = Standards.SpacingMd, vertical = 4.dp)
+                                        item(key = "turn-segment-tool-${segment.id}-$segIndex") {
+                                            val openEditor = com.bit.ui.screen.workspace.LocalOpenEditor.current
+                                            val toolStep = liveTurnUiState?.steps?.firstOrNull { it.id == segment.id }
+                                                ?: com.bit.agent.harness.event.ToolStep(
+                                                    id = segment.id,
+                                                    tool = segment.tool,
+                                                    label = segment.label,
+                                                    status = segment.status,
+                                                    rawArgs = segment.args
+                                                )
+                                            com.bit.ui.components.ToolExecutionRow(
+                                                step = toolStep,
+                                                index = segIndex,
+                                                onRetry = { _, _ -> chatViewModel.regenerateLastMessage() },
+                                                onOpenFile = { path -> openEditor(path) },
+                                                modifier = Modifier.padding(horizontal = Standards.SpacingMd)
                                             )
                                         }
                                     }
                                     is com.bit.agent.harness.event.TurnSegment.Status -> {
-                                        item(key = "turn-segment-status-${segment.id}-$sIdx") {
+                                        item(key = "turn-segment-status-${segment.id}-$segIndex") {
                                             SystemNoticeRow(text = segment.message)
                                         }
                                     }
                                 }
+                                segIndex++
                             }
                         } else {
                             if (!isImageGen && liveCodeDraft != null) {
@@ -735,39 +1081,76 @@ fun BodyContent(
                                     )
                                 }
                             }
-                            if (isImageGen) {
-                                item(key = "streaming-image-response") {
-                                    ImageGenerationStreamingBubble(
-                                        streamingImage = streaming.image,
-                                        progress = streaming.imageProgress,
-                                        step = streaming.imageStep
-                                    )
-                                }
-                            } else if (streaming.assistantMessage.isNotBlank()) {
-                                item(key = "streaming-assistant-response") {
-                                    val activityState by chatViewModel.activityState.collectAsStateWithLifecycle()
-                                    AssistantStreamingBubble(
-                                        text = streaming.assistantMessage,
-                                        thinkingEnabled = true,
-                                        suppressThinking = true,
-                                        modelName = activityState.modelName.ifBlank { llmModelViewModel.currentModelID.value },
-                                        provider = activityState.provider,
-                                        tokenRate = activityState.tokensPerSecond
-                                    )
-                                }
-                            }
                         }
 
                         // Terminal status indicator (Invariant I3: live segment is terminal)
-                        if (chatState.isGenerating && (segments.isEmpty() || segments.lastOrNull()?.isLive == true)) {
+                        // Reads directly from single status owner (AgentRunStatus). Suppressed while assistant text is actively streaming.
+                        val currentRunStatus = activityState.runStatus
+                        val isStreamingAssistantText = currentRunStatus is com.bit.viewmodel.AgentRunStatus.Replying && streaming.assistantMessage.isNotBlank()
+                        if (chatState.isGenerating && !isStreamingAssistantText && (segments.isEmpty() || segments.lastOrNull()?.isLive == true)) {
                             item(key = "live-action-status") {
-                                val activeDetail = currentStepText ?: liveTurnUiState?.currentStatusLabel() ?: "Working…"
-                                com.bit.ui.bitbot.BitStatusRow(
-                                    phase = bit?.phase ?: com.bit.ui.bitbot.AgentPhase.Working,
-                                    level = bit?.level ?: 0f,
-                                    detail = activeDetail,
-                                    modifier = Modifier.padding(horizontal = Standards.SpacingMd, vertical = 6.dp)
-                                )
+                                if (currentRunStatus is com.bit.viewmodel.AgentRunStatus.Delayed) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = Standards.SpacingMd, vertical = 4.dp),
+                                        shape = RoundedCornerShape(Standards.RadiusLg),
+                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = TnIcons.AlertTriangle,
+                                                contentDescription = "Stalled",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "Waiting for model (${currentRunStatus.waitSec}s)",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(
+                                                onClick = { chatViewModel.showDynamicWindow() },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text("Switch", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                            TextButton(
+                                                onClick = { chatViewModel.stop() },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text("Stop", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    val baseDetail = when (val rs = currentRunStatus) {
+                                        is com.bit.viewmodel.AgentRunStatus.Idle -> currentStepText ?: "Working…"
+                                        is com.bit.viewmodel.AgentRunStatus.Thinking -> "Thinking…"
+                                        is com.bit.viewmodel.AgentRunStatus.Tool -> rs.detail.ifBlank { "Running ${rs.toolName}" }
+                                        is com.bit.viewmodel.AgentRunStatus.Replying -> "Responding…"
+                                        is com.bit.viewmodel.AgentRunStatus.Error -> rs.message
+                                        else -> "Working…"
+                                    }
+                                    val activeDetail = if (activityState.elapsedSec > 0 && currentRunStatus !is com.bit.viewmodel.AgentRunStatus.Error) {
+                                        "$baseDetail · ${activityState.elapsedSec}s"
+                                    } else baseDetail
+                                    com.bit.ui.bitbot.BitStatusRow(
+                                        phase = if (pendingApproval != null) com.bit.ui.bitbot.AgentPhase.Thinking else (bit?.phase ?: com.bit.ui.bitbot.AgentPhase.Working),
+                                        level = bit?.level ?: 0f,
+                                        detail = if (pendingApproval != null) "Waiting for your approval…" else activeDetail,
+                                        modifier = Modifier.padding(horizontal = Standards.SpacingMd, vertical = 6.dp)
+                                    )
+                                }
                             }
                         }
                         // Human-in-the-loop gates: typed answers for ask_user, Approve/Deny for restricted tools
@@ -775,30 +1158,32 @@ fun BodyContent(
                         if (!isImageGen && approval != null) {
                             item(key = "agent-step-approval") {
                                 if (approval.toolName.equals("ask_user", ignoreCase = true)) {
-                                    val qReq = try {
-                                        val json = org.json.JSONObject(approval.toolArguments)
-                                        val q = json.optString("question").ifBlank { approval.activeStep.description }
-                                        val optArray = json.optJSONArray("options")
-                                        val opts = if (optArray != null) {
-                                            (0 until optArray.length()).map { optArray.getString(it) }
-                                        } else emptyList()
-                                        val recArray = json.optJSONArray("recommended")
-                                        val rec = if (recArray != null) {
-                                            (0 until recArray.length()).map { recArray.getInt(it) }
-                                        } else listOf(0)
-                                        val multi = json.optBoolean("multiSelect", false)
-                                        com.bit.ui.components.QuestionRequest(
-                                            callId = approval.activeStep.id,
-                                            question = q,
-                                            options = opts,
-                                            recommended = rec,
-                                            multiSelect = multi
-                                        )
-                                    } catch (_: Exception) {
-                                        com.bit.ui.components.QuestionRequest(
-                                            callId = approval.activeStep.id,
-                                            question = approval.activeStep.description
-                                        )
+                                    val qReq = remember(approval.toolArguments, approval.activeStep.id, approval.activeStep.description) {
+                                        try {
+                                            val json = org.json.JSONObject(approval.toolArguments)
+                                            val q = json.optString("question").ifBlank { approval.activeStep.description }
+                                            val optArray = json.optJSONArray("options")
+                                            val opts = if (optArray != null) {
+                                                (0 until optArray.length()).map { optArray.getString(it) }
+                                            } else emptyList()
+                                            val recArray = json.optJSONArray("recommended")
+                                            val rec = if (recArray != null) {
+                                                (0 until recArray.length()).map { recArray.getInt(it) }
+                                            } else listOf(0)
+                                            val multi = json.optBoolean("multiSelect", false)
+                                            com.bit.ui.components.QuestionRequest(
+                                                callId = approval.activeStep.id,
+                                                question = q,
+                                                options = opts,
+                                                recommended = rec,
+                                                multiSelect = multi
+                                            )
+                                        } catch (_: Exception) {
+                                            com.bit.ui.components.QuestionRequest(
+                                                callId = approval.activeStep.id,
+                                                question = approval.activeStep.description
+                                            )
+                                        }
                                     }
                                     com.bit.ui.components.QuestionCard(
                                         question = qReq,
@@ -826,7 +1211,7 @@ fun BodyContent(
                                     step = streaming.imageStep
                                 )
                             }
-                        } else {
+                        } else if (streaming.assistantMessage.isNotBlank()) {
                             item(key = "streaming-assistant-response") {
                                 val activityState by chatViewModel.activityState.collectAsStateWithLifecycle()
                                 AssistantStreamingBubble(
@@ -835,7 +1220,8 @@ fun BodyContent(
                                     suppressThinking = true,
                                     modelName = activityState.modelName.ifBlank { llmModelViewModel.currentModelID.value },
                                     provider = activityState.provider,
-                                    tokenRate = activityState.tokensPerSecond
+                                    tokenRate = if (activityState.isStreamingText) activityState.tokensPerSecond else 0f,
+                                    reasoningTokens = liveTurnUiState?.reasoningTokens ?: 0
                                 )
                             }
                         }
@@ -962,8 +1348,8 @@ fun BodyContent(
                             }
                         }
                     }
-                } else if (taskRecord.status == "repeated_steps" && !chatState.isGenerating) {
-                    item(key = "repeated-steps-chip-${taskRecord.turnId}") {
+                } else if (taskRecord.status == "truncated" && !chatState.isGenerating) {
+                    item(key = "truncated-chip-${taskRecord.turnId}") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -978,10 +1364,10 @@ fun BodyContent(
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = "Stopped: repeated steps",
+                                        text = taskRecord.reason ?: "Model used its whole budget thinking",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -991,23 +1377,21 @@ fun BodyContent(
                                         color = MaterialTheme.colorScheme.outline
                                     )
                                     Text(
-                                        text = "Try another model",
+                                        text = "Retry",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.clickable { chatViewModel.showDynamicWindow() }
+                                        modifier = Modifier.clickable { chatViewModel.resumeTask() }
                                     )
                                     Text(
-                                        text = "·",
+                                        text = "/",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.outline
                                     )
                                     Text(
-                                        text = "Continue with guidance",
+                                        text = "Switch model",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.clickable {
-                                            chatViewModel.sendChat("Continue with guidance: please try a different approach without repeating previous steps.", isContinuation = true)
-                                        }
+                                        modifier = Modifier.clickable { chatViewModel.showDynamicWindow() }
                                     )
                                 }
                             }
@@ -1066,7 +1450,7 @@ fun BodyContent(
         // Progressive bottom blur scrim when there are more messages down below
         val canScrollDown by remember { derivedStateOf { listState.canScrollForward } }
         val coroutineScope = rememberCoroutineScope()
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = canScrollDown,
             enter = fadeIn(tween(200)),
             exit = fadeOut(tween(200)),
@@ -1079,13 +1463,13 @@ fun BodyContent(
         }
 
         // Floating jump-to-bottom button when scrolled up
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = canScrollDown,
             enter = fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.8f),
             exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.8f),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 20.dp)
+                .padding(end = 10.dp, bottom = 10.dp)
         ) {
             Surface(
                 onClick = {
@@ -1099,17 +1483,17 @@ fun BodyContent(
                     }
                 },
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                shadowElevation = 4.dp,
-                modifier = Modifier.size(38.dp)
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f),
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                shadowElevation = 2.dp,
+                modifier = Modifier.size(28.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = TnIcons.ChevronDown,
                         contentDescription = "Scroll to bottom",
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
@@ -1179,58 +1563,13 @@ fun BodyContent(
             )
         }
 
-        // Floating "Jump to latest" pill button when user scrolled up during activity
-        AnimatedVisibility(
-            visible = userScrolledUp && listState.canScrollForward,
-            enter = fadeIn(animationSpec = tween(150)) + slideInVertically(initialOffsetY = { it / 2 }),
-            exit = fadeOut(animationSpec = tween(150)) + slideOutVertically(targetOffsetY = { it / 2 }),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 16.dp)
-                .onSizeChanged { jumpButtonHeightPx = it.height }
-        ) {
-            Surface(
-                onClick = {
-                    haptics.selection()
-                    userScrolledUp = false
-                    scope.launch {
-                        val total = listState.layoutInfo.totalItemsCount
-                        if (total > 0) {
-                            listState.animateScrollToItem(total - 1)
-                        }
-                    }
-                },
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.95f),
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                shadowElevation = 4.dp
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = TnIcons.ChevronDown,
-                        contentDescription = "Jump to latest",
-                        modifier = Modifier.size(14.dp),
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Jump to latest",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-        }
-
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 12.dp)
         )
+        }
     }
 }
 
@@ -1292,7 +1631,52 @@ private fun AssistantMessageRow(
             } else ""
         }
 
-        // 1. Answer text (Level 1: Answer text, 16sp, line height 24sp, full-contrast)
+        // 1. Exactly ONE collapsed "Work summary" pill BEFORE the answer (chronological disclosure)
+        if (calls.isNotEmpty()) {
+            val openEditor = com.bit.ui.screen.workspace.LocalOpenEditor.current
+            val openBrowser = com.bit.ui.components.LocalOpenBrowser.current
+
+            com.bit.ui.components.TurnActivityCard(
+                calls = calls,
+                results = results,
+                workedLabel = workedLabel,
+                onOpenFile = { path, _ -> openEditor.invoke(path) },
+                onWatchBrowser = { url -> if (url != null) openBrowser.invoke(url) },
+                modifier = Modifier.padding(horizontal = Standards.SpacingMd)
+            )
+        } else {
+            val traceSteps = remember(msg.msgId, msg.content.content, msg.researchTrace, msg.toolChainSteps, msg.executionSteps) {
+                com.bit.ui.components.buildTraceStepsFromMessage(msg)
+            }
+            if (traceSteps.isNotEmpty()) {
+                com.bit.ui.components.StepTimeline(
+                    steps = traceSteps,
+                    isStreamingAnswer = false,
+                    stateKey = "msg_${msg.msgId}"
+                )
+            }
+        }
+
+        // 2. Edited files row if any
+        val turnFileChanges = remember(msg.msgId, msg.toolChainSteps) {
+            com.bit.agent.harness.coding.SessionChangesTracker.extractTurnFileChanges(msg.toolChainSteps.orEmpty())
+        }
+        if (turnFileChanges.isNotEmpty()) {
+            val openEditor = com.bit.ui.screen.workspace.LocalOpenEditor.current
+            val wsRoot = remember(chatViewModel.currentProjectId.value, chatViewModel.currentWorkspaceId.value) {
+                chatViewModel.getActiveProjectRoot()
+            }
+            com.bit.ui.components.TurnEditedFilesCard(
+                changes = turnFileChanges,
+                workspaceRoot = wsRoot,
+                onOpenFile = { path -> openEditor.invoke(path) },
+                onUndoFile = { change -> chatViewModel.undoFile(change.relPath) },
+                onUndoAll = { chatViewModel.undoLastAgentTurn() },
+                modifier = Modifier.padding(horizontal = Standards.SpacingMd)
+            )
+        }
+
+        // 3. Answer text (Level 1: Answer text, 16sp, line height 24sp, full-contrast)
         if (parsedMessage.actualContent.isNotEmpty()) {
             val displayContent = remember(parsedMessage.actualContent) {
                 var c = parsedMessage.actualContent
@@ -1301,7 +1685,11 @@ private fun AssistantMessageRow(
                         .replace("</context_summary>", "")
                         .trim()
                 }
-                c.removeSuffix("\n\n_Stopped_").removeSuffix("_Stopped_").trim()
+                c.removeSuffix("\n\n_Stopped_").removeSuffix("_Stopped_")
+                    .replace(Regex("""(?m)^Stopped:.*$"""), "")
+                    .replace(Regex("""\n\nStopped:.*$"""), "")
+                    .replace(Regex("""\[Completed operations so far:\n[\s\S]*?\]"""), "")
+                    .trim()
             }
             val msgCitationHandler = remember(msg.msgId) {
                 { citationIndex: Int ->
@@ -1405,85 +1793,144 @@ private fun AssistantMessageRow(
                 }
             }
         }
-
-        // 2. Edited files row if any
-        val turnFileChanges = remember(msg.msgId, msg.toolChainSteps) {
-            com.bit.agent.harness.coding.SessionChangesTracker.extractTurnFileChanges(msg.toolChainSteps.orEmpty())
-        }
-        if (turnFileChanges.isNotEmpty()) {
-            val openEditor = com.bit.ui.screen.workspace.LocalOpenEditor.current
-            val wsRoot = remember(chatViewModel.currentProjectId.value, chatViewModel.currentWorkspaceId.value) {
-                chatViewModel.getActiveProjectRoot()
-            }
-            com.bit.ui.components.TurnEditedFilesCard(
-                changes = turnFileChanges,
-                workspaceRoot = wsRoot,
-                onOpenFile = { path -> openEditor.invoke(path) },
-                onUndoFile = { change -> chatViewModel.undoFile(change.relPath) },
-                onUndoAll = { chatViewModel.undoLastAgentTurn() },
-                modifier = Modifier.padding(horizontal = Standards.SpacingMd)
-            )
-        }
-
-        // 3. Exactly ONE collapsed "Work summary" pill AFTER the answer (Level 2: 13sp secondary, 44dp tall, quiet)
-        if (calls.isNotEmpty()) {
-            val openEditor = com.bit.ui.screen.workspace.LocalOpenEditor.current
-            val openBrowser = com.bit.ui.components.LocalOpenBrowser.current
-
-            com.bit.ui.components.TurnActivityCard(
-                calls = calls,
-                results = results,
-                workedLabel = workedLabel,
-                onOpenFile = { path, _ -> openEditor.invoke(path) },
-                onWatchBrowser = { url -> if (url != null) openBrowser.invoke(url) },
-                modifier = Modifier.padding(horizontal = Standards.SpacingMd)
-            )
-        } else {
-            val traceSteps = remember(msg.msgId, msg.content.content, msg.researchTrace, msg.toolChainSteps, msg.executionSteps) {
-                com.bit.ui.components.buildTraceStepsFromMessage(msg)
-            }
-            if (traceSteps.isNotEmpty()) {
-                com.bit.ui.components.StepTimeline(
-                    steps = traceSteps,
-                    isStreamingAnswer = false
-                )
-            }
-        }
         val showTailChrome = isLast && !isGenerating
-        val isStoppedNotice = msg.content.content.contains("Stopped: ") || msg.interrupted || msg.content.content.contains("_Stopped_")
-        if (isStoppedNotice && showTailChrome) {
-            val stopReasonLabel = when {
-                msg.interrupted -> "Stopped by you"
-                msg.content.content.contains("Stopped: ") -> msg.content.content.substringAfter("Stopped: ").substringBefore("\n").trim().ifBlank { "Stopped" }
-                else -> "Stopped"
+        val liveStatus = if (isLast && isGenerating) chatViewModel.activeExecutionStatus.collectAsState().value else null
+        val execStatus = liveStatus ?: msg.executionStatus ?: when {
+            // `_Stopped_` is only appended by an explicit user stop. Any other persisted
+            // interruption (process death, superseded run) must not be labelled "by user".
+            msg.interrupted && msg.content.content.contains("_Stopped_") ->
+                com.bit.models.messages.MessageExecutionStatus.Cancelled(com.bit.models.messages.CancellationOrigin.User)
+            msg.interrupted ->
+                com.bit.models.messages.MessageExecutionStatus.Cancelled(com.bit.models.messages.CancellationOrigin.System)
+            msg.content.content.contains("Stopped: ") -> com.bit.models.messages.MessageExecutionStatus.Failed(
+                msg.content.content.substringAfter("Stopped: ").substringBefore("\n").trim()
+            )
+            msg.content.content.contains("_Stopped_") -> com.bit.models.messages.MessageExecutionStatus.Cancelled(com.bit.models.messages.CancellationOrigin.User)
+            else -> null
+        }
+
+        // A quiet "Streaming…" chip is noise: the live text already signals progress.
+        val showStreamingChip = execStatus !is com.bit.models.messages.MessageExecutionStatus.Streaming
+        if (execStatus != null && showStreamingChip && (showTailChrome || (isLast && isGenerating))) {
+            val statusLabel = when (execStatus) {
+                is com.bit.models.messages.MessageExecutionStatus.Cancelled -> {
+                    when (execStatus.by) {
+                        com.bit.models.messages.CancellationOrigin.User -> "Stopped by user"
+                        com.bit.models.messages.CancellationOrigin.System -> "Stopped by system"
+                        com.bit.models.messages.CancellationOrigin.NewMessage -> "Stopped for new message"
+                    }
+                }
+                is com.bit.models.messages.MessageExecutionStatus.Failed -> {
+                    val clean = execStatus.reason.removePrefix("Stopped:").removePrefix("Stopped ·").trim()
+                        .removePrefix("[").removeSuffix("]")
+                    "Failed · $clean"
+                }
+                is com.bit.models.messages.MessageExecutionStatus.Retrying -> "Retrying (${execStatus.attempt})"
+                is com.bit.models.messages.MessageExecutionStatus.ToolRunning -> "Running ${execStatus.toolName}…"
+                is com.bit.models.messages.MessageExecutionStatus.Streaming -> "Streaming…"
             }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+
+            val dotColor = when (execStatus) {
+                is com.bit.models.messages.MessageExecutionStatus.Failed -> MaterialTheme.colorScheme.error
+                is com.bit.models.messages.MessageExecutionStatus.Retrying -> MaterialTheme.colorScheme.tertiary
+                is com.bit.models.messages.MessageExecutionStatus.ToolRunning -> MaterialTheme.colorScheme.primary
+                is com.bit.models.messages.MessageExecutionStatus.Streaming -> MaterialTheme.colorScheme.primary
+                is com.bit.models.messages.MessageExecutionStatus.Cancelled -> MaterialTheme.colorScheme.outlineVariant
+            }
+
+            Row(
                 modifier = Modifier
                     .padding(horizontal = Standards.SpacingMd, vertical = 2.dp)
                     .semantics {
                         liveRegion = LiveRegionMode.Polite
-                        contentDescription = "Status: $stopReasonLabel"
-                    }
+                        contentDescription = "Status: $statusLabel"
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.75f))
-                    )
-                    Text(
-                        text = stopReasonLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
+                        )
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                        )
+                    }
+                }
+
+                if (execStatus is com.bit.models.messages.MessageExecutionStatus.Failed && isLast && !isGenerating) {
+                    Surface(
+                        onClick = { chatViewModel.regenerateLastMessage() },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Retry",
+                                modifier = Modifier.size(12.dp),
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                text = "Retry",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (msg.truncated && showTailChrome) {
+            Row(
+                modifier = Modifier
+                    .padding(horizontal = Standards.SpacingMd, vertical = 2.dp)
+                    .semantics { contentDescription = "Answer was cut off at the output limit" },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    onClick = { chatViewModel.continueTruncatedMessage() },
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = com.bit.ui.icons.TnIcons.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(12.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Continue",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }
@@ -1491,7 +1938,7 @@ private fun AssistantMessageRow(
         val versionInfo = remember(msg.msgId, chatViewModel.allMessages.size, chatViewModel.selectedBranches[msg.parentId ?: ""], visibleEpoch) {
             chatViewModel.getVersionInfo(msg)
         }
-        if (showTailChrome) {
+        if (showTailChrome && parsedMessage.actualContent.isNotBlank()) {
             com.bit.ui.screen.home.AssistantMessageFooter(
                 message = msg,
                 ttsPlayingMsgId = ttsPlayingMsgId,

@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -85,58 +86,54 @@ internal fun UserMessageBubble(
         }
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Standards.SpacingSm, vertical = 2.dp),
+        contentAlignment = Alignment.CenterEnd
     ) {
-        Box(
-            modifier = Modifier
-                .padding(horizontal = Standards.SpacingSm, vertical = 2.dp)
+        val bubbleMaxWidth = minOf(560.dp, maxWidth * 0.88f)
+        val bubbleShape = RoundedCornerShape(12.dp, 12.dp, 4.dp, 12.dp)
+        val bubbleColor = MaterialTheme.colorScheme.surfaceContainerHigh
+
+        Surface(
+            modifier = Modifier.widthIn(min = 40.dp, max = bubbleMaxWidth),
+            shape = bubbleShape,
+            color = bubbleColor,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         ) {
-            val interactionSource = remember { MutableInteractionSource() }
-            val bubbleShape = remember { UserBubbleShape(cornerRadius = 22.dp, tailRadius = 6.dp) }
-            val bubbleColor = MaterialTheme.colorScheme.surfaceContainerHigh
-            
-            Box(
-                modifier = Modifier
-                    .widthIn(min = 40.dp, max = 340.dp)
-                    .clip(bubbleShape)
-                    .background(bubbleColor)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), bubbleShape)
-            ) {
-                Column {
-                    imageBitmap?.let { bmp ->
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = "User attached image",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 200.dp)
-                                .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)),
-                            contentScale = ContentScale.Crop
-                        )
-                    }
-                    val rawText = message.content.content.trim()
-                    if (rawText.isNotBlank()) {
-                        SelectionContainer {
-                            androidx.compose.material3.ProvideTextStyle(
-                                MaterialTheme.typography.bodyLarge.copy(
-                                    fontWeight = FontWeight.Normal
+            Column {
+                imageBitmap?.let { bmp ->
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = "User attached image",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 240.dp)
+                            .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+                val rawText = message.content.content.trim()
+                if (rawText.isNotBlank()) {
+                    SelectionContainer {
+                        androidx.compose.material3.ProvideTextStyle(
+                            MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = FontWeight.Normal
+                            )
+                        ) {
+                            UserMessageContent(
+                                text = rawText,
+                                modifier = Modifier.padding(
+                                    horizontal = 15.dp,
+                                    vertical = 10.dp
                                 )
-                            ) {
-                                UserMessageContent(
-                                    text = rawText,
-                                    modifier = Modifier.padding(
-                                        horizontal = 16.dp,
-                                        vertical = 10.dp
-                                    )
-                                )
-                            }
+                            )
                         }
                     }
                 }
             }
-
         }
     }
 }
@@ -266,7 +263,8 @@ internal fun AssistantStreamingBubble(
     onLongClick: ((Messages) -> Unit)? = null,
     modelName: String = "",
     provider: String = "",
-    tokenRate: Float = 0f
+    tokenRate: Float = 0f,
+    reasoningTokens: Int = 0
 ) {
     var revealedLen by remember { mutableIntStateOf(0) }
     val latestText by rememberUpdatedState(text)
@@ -332,7 +330,8 @@ internal fun AssistantStreamingBubble(
             if (hasThinking) {
                 ThinkingBlock(
                     thinkingText = parsedMessage.thinkingContent ?: "",
-                    isStreaming = parsedMessage.isThinkingInProgress
+                    isStreaming = parsedMessage.isThinkingInProgress,
+                    tokens = reasoningTokens
                 )
             }
 
@@ -617,36 +616,46 @@ internal fun ImageMessageBubble(message: Messages, imageBlurEnabled: Boolean = f
 @Composable
 internal fun ThinkingBlock(
     thinkingText: String,
-    isStreaming: Boolean = false
+    isStreaming: Boolean = false,
+    tokens: Int = 0,
+    stateKey: String? = null
 ) {
-    var isExpanded by remember { mutableStateOf(false) }
+    val blockKey = stateKey ?: "think_${thinkingText.hashCode()}"
+    var isExpanded by rememberSaveable(blockKey) { mutableStateOf(false) }
+    val reduceMotion = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
     val context = androidx.compose.ui.platform.LocalContext.current
 
     // Live elapsed timer tracking
-    val startTime = remember { System.currentTimeMillis() }
-    var elapsedMs by remember { mutableLongStateOf(0L) }
+    val startTime = remember(blockKey) { System.currentTimeMillis() }
+    var elapsedMs by remember(blockKey) { mutableLongStateOf(0L) }
 
     LaunchedEffect(isStreaming) {
         if (isStreaming) {
             while (true) {
                 elapsedMs = System.currentTimeMillis() - startTime
-                kotlinx.coroutines.delay(100)
+                kotlinx.coroutines.delay(200)
             }
         }
     }
 
     val elapsedSeconds = (elapsedMs / 1000f)
 
+    val tokenSuffix = if (tokens > 0) {
+        val pretty = if (tokens >= 1000) String.format(java.util.Locale.US, "%.1fk", tokens / 1000f) else tokens.toString()
+        " · $pretty tokens"
+    } else ""
+
     val labelText = when {
-        isStreaming && elapsedSeconds > 0.5f -> "Thinking (${String.format(java.util.Locale.US, "%.1fs", elapsedSeconds)})"
-        isStreaming -> "Thinking"
-        elapsedSeconds > 0.5f -> "Thought for ${String.format(java.util.Locale.US, "%.1fs", elapsedSeconds)}"
-        else -> "Thought for 1s"
+        isStreaming && elapsedSeconds >= 1f -> "Thinking · ${elapsedSeconds.toInt()}s$tokenSuffix"
+        isStreaming -> "Thinking…$tokenSuffix"
+        elapsedSeconds >= 1f -> "Thought for ${elapsedSeconds.toInt()}s$tokenSuffix"
+        else -> "Thought for 1s$tokenSuffix"
     }
 
     val chevronRotation by animateFloatAsState(
         targetValue = if (isExpanded) 90f else 0f,
+        animationSpec = tween(if (reduceMotion) 0 else 180),
         label = "thinking_chevron"
     )
 
@@ -656,11 +665,12 @@ internal fun ThinkingBlock(
             .padding(horizontal = 16.dp, vertical = 2.dp)
             .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
     ) {
-        // Collapsed row: single tiny muted line (~12sp, no card, no background), like "Thought for 1s ›"
+        // Collapsed row: accessible 48dp touch height, readable contrast
         Row(
             modifier = Modifier
                 .wrapContentWidth()
-                .clip(RoundedCornerShape(4.dp))
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
@@ -668,38 +678,38 @@ internal fun ThinkingBlock(
                     haptics.selection()
                     isExpanded = !isExpanded
                 }
-                .padding(horizontal = 2.dp, vertical = 2.dp),
+                .padding(horizontal = 4.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = labelText,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Normal,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Icon(
                 imageVector = TnIcons.ChevronRight,
-                contentDescription = if (isExpanded) "Collapse" else "Expand",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                contentDescription = if (isExpanded) "Collapse thinking" else "Expand thinking",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
-                    .size(11.dp)
+                    .size(14.dp)
                     .rotate(chevronRotation)
             )
         }
 
-        // Expanded content: compact, indented block with thin left border, small muted text, copy on long press / small icon
+        // Expanded content: compact, indented block with thin left border and 48dp copy target
         AnimatedVisibility(
             visible = isExpanded,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
+            enter = if (reduceMotion) EnterTransition.None else fadeIn() + expandVertically(),
+            exit = if (reduceMotion) ExitTransition.None else fadeOut() + shrinkVertically()
         ) {
-            val outlineVariant = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            val outlineVariant = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 6.dp, top = 4.dp, bottom = 4.dp)
+                    .padding(start = 6.dp, top = 2.dp, bottom = 4.dp)
                     .drawBehind {
                         drawLine(
                             color = outlineVariant,
@@ -732,29 +742,30 @@ internal fun ThinkingBlock(
                     SelectionContainer(modifier = Modifier.weight(1f)) {
                         Text(
                             text = thinkingText.trim(),
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontFamily = FontFamily.Default
                         )
                     }
-                    Icon(
-                        imageVector = TnIcons.Copy,
-                        contentDescription = "Copy thinking",
-                        modifier = Modifier
-                            .size(13.dp)
-                            .padding(top = 2.dp)
-                            .clickable {
-                                haptics.selection()
-                                try {
-                                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                    val clip = android.content.ClipData.newPlainText("Thinking", thinkingText)
-                                    clipboard.setPrimaryClip(clip)
-                                    android.widget.Toast.makeText(context, "Copied thinking", android.widget.Toast.LENGTH_SHORT).show()
-                                } catch (_: Exception) {}
-                            },
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                    )
+                    IconButton(
+                        onClick = {
+                            haptics.selection()
+                            try {
+                                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                val clip = android.content.ClipData.newPlainText("Thinking", thinkingText)
+                                clipboard.setPrimaryClip(clip)
+                                android.widget.Toast.makeText(context, "Copied thinking", android.widget.Toast.LENGTH_SHORT).show()
+                            } catch (_: Exception) {}
+                        },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = TnIcons.Copy,
+                            contentDescription = "Copy thinking",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

@@ -44,6 +44,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -72,6 +74,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import android.net.Uri
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -197,6 +200,7 @@ internal fun BottomBar(
     memoryViewModel: MemoryViewModel = hiltViewModel(),
     toolCallingEnabled: Boolean = true,
     onModelSelectedNavigate: (Model) -> Unit = {},
+    onOpenModelStore: () -> Unit = {},
     onLiveVoiceClick: () -> Unit = {},
     onSettingsClick: () -> Unit = {},
     liquidState: LiquidState? = null
@@ -213,8 +217,16 @@ internal fun BottomBar(
         attachedSkill == null && activeSlash != null
     }
     val slashQuery = remember(activeSlash) { activeSlash?.query ?: "" }
+    val filteredBuiltins = remember(slashQuery) {
+        val builtins = com.bit.skills.SlashCommandResolver.BUILTIN_COMMANDS
+        if (slashQuery.isBlank()) builtins
+        else builtins.filter {
+            it.command.removePrefix("/").contains(slashQuery, ignoreCase = true) ||
+                it.description.contains(slashQuery, ignoreCase = true)
+        }
+    }
     val filteredSkills = remember(allSkills, slashQuery) {
-        val active = allSkills.filter { it.enabled }
+        val active = allSkills.filter { it.enabled }.distinctBy { it.id }
         if (slashQuery.isBlank()) {
             active.take(8)
         } else {
@@ -254,6 +266,26 @@ internal fun BottomBar(
     val isAgentMode by chatViewModel.isAgentMode.collectAsStateWithLifecycle()
     val currentTodos by chatViewModel.currentTodos.collectAsStateWithLifecycle()
     val approvalMode by chatViewModel.approvalMode.collectAsStateWithLifecycle()
+    val steeringMode by chatViewModel.currentSteeringMode.collectAsStateWithLifecycle()
+
+    val currentModelName = remember(currentModelID, installedModels) {
+        val id = currentModelID
+        if (id.isBlank() || id.contains("auto", ignoreCase = true)) "Auto"
+        else installedModels.firstOrNull { it.id == id }?.modelName ?: id
+    }
+    val currentProjectId by chatViewModel.currentProjectId.collectAsStateWithLifecycle()
+    val currentWorkspaceId by chatViewModel.currentWorkspaceId.collectAsStateWithLifecycle()
+    var projectName by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(currentProjectId, currentWorkspaceId) {
+        projectName = currentProjectId?.let { pid ->
+            withContext(Dispatchers.IO) { com.bit.data.VaultManager.chatRepo?.getProject(pid)?.name }
+        } ?: currentWorkspaceId?.takeIf { it.isNotBlank() }?.let { wsId ->
+            val resolvedName = withContext(Dispatchers.IO) {
+                (context.applicationContext as? com.bit.NVApplication)?.workspaceRepository?.getById(wsId)?.name
+            }
+            resolvedName?.takeIf { it.isNotBlank() } ?: if (wsId == "default") "Main Workspace" else wsId
+        }
+    }
 
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var attachedImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
@@ -453,52 +485,27 @@ internal fun BottomBar(
     Column(
         modifier = Modifier.then(if (liquidState != null) Modifier.liquid(liquidState) else Modifier)
     ) {
-        AnimatedVisibility(config.showModelList) {
-            if (installedModels.isEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(Standards.SpacingSm)
-                        .background(Glass.StatusErrorSurface, shape = RoundedCornerShape(Standards.RadiusMd))
-                        .border(1.dp, Glass.StatusError.copy(alpha = 0.3f), RoundedCornerShape(Standards.RadiusMd))
-                        .padding(horizontal = Standards.SpacingMd, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
-                ) {
-                    Icon(
-                        imageVector = TnIcons.AlertTriangle,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = Glass.StatusError
-                    )
-                    Text(
-                        "No models installed. Download one from the store or load a local GGUF file.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Glass.TextPrimary
-                    )
-                }
-            } else {
-                ModelList(
-                    installedModels = installedModels,
-                    currentModelID = currentModelID,
-                    onClickListener = { selectedModel ->
-                        if (currentModelID == selectedModel.id) {
-                            llmModelViewModel.unloadModel()
-                            chatViewModel.hideModelList()
-                        } else {
-                            llmModelViewModel.loadModel(selectedModel)
-                            onModelSelectedNavigate(selectedModel)
-                            chatViewModel.hideModelList()
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(Standards.SpacingSm)
-                        .background(Glass.Surface, shape = RoundedCornerShape(Standards.RadiusMd))
-                        .border(1.dp, Glass.BorderSubtle, RoundedCornerShape(Standards.RadiusMd)),
-                    maxHeight = 200.dp
-                )
-            }
+        AnimatedVisibility(config.showModelList && installedModels.isNotEmpty()) {
+            ModelList(
+                installedModels = installedModels,
+                currentModelID = currentModelID,
+                onClickListener = { selectedModel ->
+                    if (currentModelID == selectedModel.id) {
+                        llmModelViewModel.unloadModel()
+                        chatViewModel.hideModelList()
+                    } else {
+                        llmModelViewModel.loadModel(selectedModel)
+                        onModelSelectedNavigate(selectedModel)
+                        chatViewModel.hideModelList()
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(Standards.SpacingSm)
+                    .background(Glass.Surface, shape = RoundedCornerShape(Standards.RadiusMd))
+                    .border(1.dp, Glass.BorderSubtle, RoundedCornerShape(Standards.RadiusMd)),
+                maxHeight = 200.dp
+            )
         }
 
         // ── Main bottom bar container (Transparent floating gradient scrim matching theme) ──
@@ -601,7 +608,11 @@ internal fun BottomBar(
                             val trimmedValue = value.trim()
                             if (chatState.isGenerating) {
                                 if (trimmedValue.isNotBlank()) {
-                                    chatViewModel.enqueueMessage(trimmedValue)
+                                    if (steeringMode == com.bit.data.SteeringMode.AH_AUTO) {
+                                        chatViewModel.sendTextMessage(trimmedValue)
+                                    } else {
+                                        chatViewModel.enqueueMessage(trimmedValue)
+                                    }
                                     value = ""
                                     attachedSkill = null
                                     attachedImages = emptyList()
@@ -673,6 +684,7 @@ internal fun BottomBar(
 
                                 // 1. Instant UI update: clear text field, dismiss expanded input immediately (0ms UI latency)
                                 val promptToSend = finalPrompt
+                                android.util.Log.i("PERF_TRACE", "send_tapped t=${System.currentTimeMillis()} prompt=\"$promptToSend\"")
                                 val imagesToProcess = attachedImages
                                 value = ""
                                 attachedSkill = null
@@ -711,7 +723,7 @@ internal fun BottomBar(
                                         }
                                     }
                                 } else {
-                                    if (hasPackages) {
+                                    if (hasPackages && !chatViewModel.isGreetingOrChitChat(promptToSend)) {
                                         scope.launch(Dispatchers.IO) {
                                             val ragContext = ragViewModel.queryAndStoreResults(promptToSend)
                                             withContext(Dispatchers.Main) {
@@ -778,7 +790,7 @@ internal fun BottomBar(
                                 )
                             }
                             Text(
-                                text = "${filteredSkills.size} available",
+                                text = "${filteredBuiltins.size + filteredSkills.size} available",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -787,8 +799,66 @@ internal fun BottomBar(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 200.dp)
+                                .heightIn(max = 220.dp)
                         ) {
+                            items(filteredBuiltins, key = { "cmd_${it.command}" }) { spec ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val currentSlash = findActiveSlash(value)
+                                            value = if (currentSlash != null) {
+                                                val before = value.substring(0, currentSlash.slashIndex)
+                                                val after = value.substring((currentSlash.range.last + 1).coerceAtMost(value.length))
+                                                "$before${spec.command} $after"
+                                            } else {
+                                                if (value.isNotBlank()) "$value ${spec.command} " else "${spec.command} "
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(8.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = TnIcons.Terminal,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = spec.command,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            Text(
+                                                text = "command",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            text = spec.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
                             items(filteredSkills, key = { it.id }) { skill ->
                                 val slug = com.bit.skills.SkillManager.getSkillSlug(skill)
                                 Row(
@@ -869,12 +939,23 @@ internal fun BottomBar(
                 val activityState by chatViewModel.activityState.collectAsStateWithLifecycle()
                 val pendingApprovalState by chatViewModel.pendingApproval.collectAsStateWithLifecycle()
                 val isActivityVisible = chatState.isGenerating || activityState.isRunning || pendingApprovalState != null
+                val activeProviderType by com.bit.worker.ActiveModelSession.currentModelType.collectAsStateWithLifecycle()
+                // No local model and no active remote API provider: the chip sends the user to the store.
+                val noModelsInstalled = installedModels.isEmpty() &&
+                    activeProviderType != com.bit.models.enums.ProviderType.API &&
+                    activityState.modelName.isBlank() &&
+                    (currentModelID.isBlank() || currentModelID.contains("auto", ignoreCase = true))
 
                 if (isActivityVisible && activityState.statusText.isNotBlank()) {
                     ActivityStatusLine(
                         activityState = activityState,
-                        onSwitchModel = { chatViewModel.showModelList() },
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        isWaitingApproval = pendingApprovalState != null,
+                        onSwitchModel = {
+                            if (noModelsInstalled) onOpenModelStore() else chatViewModel.showModelList()
+                        },
+                        onRetry = { chatViewModel.regenerateLastMessage() },
+                        onStop = { chatViewModel.stop() },
+                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 4.dp)
                     )
                 }
 
@@ -885,9 +966,9 @@ internal fun BottomBar(
                             .fillMaxWidth()
                             .background(
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = BitShapeScale.extraLarge
+                                shape = RoundedCornerShape(12.dp)
                             )
-                            .padding(horizontal = Spacing.sm, vertical = 6.dp),
+                            .padding(horizontal = Spacing.sm, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
@@ -956,44 +1037,22 @@ internal fun BottomBar(
                         }
                     }
                 } else if (isInputExpanded) {
-                    // Expanded full composer mode
+                    // Expanded composer: same warm field, more room.
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(20.dp)
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = RoundedCornerShape(22.dp)
                             )
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp))
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = TnIcons.Prompt,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = "Expanded Composer",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "• ${value.length} chars (${value.lines().size} lines)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 if (value.isNotEmpty() || attachedSkill != null) {
                                     FilledTonalIconButton(
@@ -1085,6 +1144,7 @@ internal fun BottomBar(
                                     Box(contentAlignment = Alignment.TopStart) {
                                         if (value.isEmpty()) {
                                             val expandedPlaceholder = when {
+                                                chatState.isGenerating && steeringMode == com.bit.data.SteeringMode.AH_AUTO -> "Steer running agent or enter / for skills..."
                                                 chatState.isGenerating -> "Queue message or enter / for skills..."
                                                 attachedSkill != null -> "Enter instructions for ${attachedSkill!!.name}..."
                                                 else -> "Instruct agent or enter / for skills..."
@@ -1108,281 +1168,300 @@ internal fun BottomBar(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            FilledTonalIconButton(
+                            IconButton(
                                 onClick = { showAttachmentSheet = true },
-                                modifier = Modifier.size(36.dp),
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                modifier = Modifier.size(36.dp)
                             ) {
                                 Icon(
                                     imageVector = TnIcons.Plus,
                                     contentDescription = "Add attachment",
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
 
-                            FilledTonalIconButton(
+                            FilledIconButton(
                                 onClick = handleSendMessage,
                                 enabled = canSend && !chatState.isGenerating,
-                                modifier = Modifier.size(36.dp),
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                modifier = Modifier.size(38.dp),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                    contentColor = MaterialTheme.colorScheme.onSecondary
                                 )
                             ) {
                                 Icon(
                                     imageVector = TnIcons.ArrowUp,
                                     contentDescription = "Send message",
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
                     }
                 } else {
-                    // Collapsed M3 Capsule Input Pill
-                    Row(
+                    var showPermissionPicker by remember { mutableStateOf(false) }
+                    if (showPermissionPicker) {
+                        com.bit.ui.components.ApprovalModePickerDialog(
+                            currentMode = approvalMode,
+                            onSelectMode = { chatViewModel.setApprovalMode(it) },
+                            onDismiss = { showPermissionPicker = false }
+                        )
+                    }
+
+                    // OpenCode-style tall composer: field on top, quiet action row, project/model row.
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = BitShapeScale.extraLarge
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                RoundedCornerShape(26.dp)
                             )
-                            .padding(horizontal = Spacing.sm, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
-                        FilledTonalIconButton(
-                            onClick = { showAttachmentSheet = true },
-                            modifier = Modifier.size(36.dp),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        ) {
-                            Icon(
-                                imageVector = TnIcons.Plus,
-                                contentDescription = "Add attachment",
-                                modifier = Modifier.size(20.dp)
+                        AttachmentRow(
+                            context = context,
+                            attachedImages = attachedImages,
+                            attachedFiles = attachedFiles,
+                            isRagProcessing = isRagProcessing,
+                            onRemoveImage = { attachedImages = attachedImages - it },
+                            onRemoveFile = {
+                                attachedFiles = attachedFiles - it
+                                chatViewModel.clearAttachedDocument()
+                            }
+                        )
+
+                        if (attachedSkill != null) {
+                            AttachedSkillChip(
+                                skill = attachedSkill!!,
+                                onRemove = { attachedSkill = null },
+                                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
                             )
                         }
 
-                        Spacer(modifier = Modifier.width(4.dp))
-
-                        Column(
+                        BasicTextField(
+                            value = value,
+                            onValueChange = { value = it },
+                            visualTransformation = slashVisualTransformation,
+                            enabled = true,
                             modifier = Modifier
-                                .weight(1f)
-                                .padding(vertical = 2.dp)
-                        ) {
-                            AttachmentRow(
-                                context = context,
-                                attachedImages = attachedImages,
-                                attachedFiles = attachedFiles,
-                                isRagProcessing = isRagProcessing,
-                                onRemoveImage = { attachedImages = attachedImages - it },
-                                onRemoveFile = {
-                                    attachedFiles = attachedFiles - it
-                                    chatViewModel.clearAttachedDocument()
-                                }
-                            )
-
-                            if (attachedSkill != null) {
-                                AttachedSkillChip(
-                                    skill = attachedSkill!!,
-                                    onRemove = { attachedSkill = null },
-                                    modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
-                                )
-                            }
-
-                            BasicTextField(
-                                value = value,
-                                onValueChange = { value = it },
-                                visualTransformation = slashVisualTransformation,
-                                enabled = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 38.dp, max = 150.dp)
-                                    .padding(horizontal = 4.dp)
-                                    .onPreviewKeyEvent { event ->
-                                        if (event.type == KeyEventType.KeyDown && event.key == Key.Backspace) {
-                                            if (value.isEmpty() && attachedSkill != null) {
-                                                attachedSkill = null
-                                                true
-                                            } else {
-                                                false
-                                            }
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp, max = 180.dp)
+                                .padding(top = 4.dp, bottom = 2.dp)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown && event.key == Key.Backspace) {
+                                        if (value.isEmpty() && attachedSkill != null) {
+                                            attachedSkill = null
+                                            true
                                         } else {
                                             false
                                         }
-                                    },
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                                decorationBox = { innerTextField ->
-                                    Box(contentAlignment = Alignment.CenterStart) {
-                                        if (value.isEmpty()) {
-                                            val placeholder = when {
-                                                chatState.isGenerating -> "Queue message"
-                                                attachedSkill != null -> "Enter instructions for ${attachedSkill!!.name}..."
-                                                isImageModelLoaded && !isTextModelLoaded -> "Describe the image to generate..."
-                                                isImageModelLoaded && chatState.generationType == ModelType.IMAGE_GENERATION -> "Describe the image to generate..."
-                                                else -> "Instruct agent..."
-                                            }
-                                            Text(
-                                                text = placeholder,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                style = MaterialTheme.typography.bodyLarge
-                                            )
-                                        }
-                                        innerTextField()
+                                    } else {
+                                        false
                                     }
+                                },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                lineHeight = 22.sp
+                            ),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                            decorationBox = { innerTextField ->
+                                Box(contentAlignment = Alignment.TopStart) {
+                                    if (value.isEmpty()) {
+                                        val placeholder = when {
+                                            chatState.isGenerating && steeringMode == com.bit.data.SteeringMode.AH_AUTO -> "Steer the running agent…"
+                                            chatState.isGenerating -> "Queue a follow-up…"
+                                            attachedSkill != null -> "Instructions for ${attachedSkill!!.name}"
+                                            isImageModelLoaded && !isTextModelLoaded -> "Describe the image"
+                                            isImageModelLoaded && chatState.generationType == ModelType.IMAGE_GENERATION -> "Describe the image"
+                                            else -> "Use @ / ! # for helpers"
+                                        }
+                                        Text(
+                                            text = placeholder,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp)
+                                        )
+                                    }
+                                    innerTextField()
                                 }
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(4.dp))
-
-                        if (value.lines().size > 1 || value.length > 50) {
-                            FilledTonalIconButton(
-                                onClick = { isInputExpanded = true },
-                                modifier = Modifier.size(32.dp),
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            ) {
-                                Icon(
-                                    imageVector = TnIcons.Maximize,
-                                    contentDescription = "Expand composer",
-                                    modifier = Modifier.size(16.dp)
-                                )
                             }
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
+                        )
 
-                        AnimatedContent(
-                            targetState = Pair(canSend, chatState.isGenerating),
-                            transitionSpec = {
-                                (scaleIn(initialScale = 0.75f, animationSpec = androidx.compose.animation.core.spring(dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy, stiffness = androidx.compose.animation.core.Spring.StiffnessMedium)) + fadeIn(androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing))) togetherWith
-                                (scaleOut(targetScale = 0.75f, animationSpec = androidx.compose.animation.core.tween(150, easing = androidx.compose.animation.core.FastOutSlowInEasing)) + fadeOut(androidx.compose.animation.core.tween(120)))
-                            },
-                            label = "trailing_buttons_motion"
-                        ) { (hasInput, isGenerating) ->
-                            if (isGenerating) {
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            ComposerIconButton(TnIcons.Plus, "Add attachment") { showAttachmentSheet = true }
+                            ComposerIconButton(TnIcons.Shield, "Permission") { showPermissionPicker = true }
+                            ComposerIconButton(TnIcons.Sparkles, "Skills and tools") { showAttachmentSheet = true }
+                            if (value.lines().size > 1 || value.length > 50) {
+                                ComposerIconButton(TnIcons.Maximize, "Expand composer") { isInputExpanded = true }
+                            }
+
+                            Spacer(modifier = Modifier.weight(1f))
+
+                            AnimatedContent(
+                                targetState = Pair(canSend, chatState.isGenerating),
+                                transitionSpec = {
+                                    (scaleIn(initialScale = 0.75f, animationSpec = androidx.compose.animation.core.spring(dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy, stiffness = androidx.compose.animation.core.Spring.StiffnessMedium)) + fadeIn(androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing))) togetherWith
+                                    (scaleOut(targetScale = 0.75f, animationSpec = androidx.compose.animation.core.tween(150, easing = androidx.compose.animation.core.FastOutSlowInEasing)) + fadeOut(androidx.compose.animation.core.tween(120)))
+                                },
+                                label = "trailing_buttons_motion"
+                            ) { (hasInput, isGenerating) ->
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
+                                    if (isGenerating) {
+                                        IconButton(
+                                            onClick = { chatViewModel.stop() },
+                                            modifier = Modifier.size(38.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = TnIcons.PlayerStop,
+                                                contentDescription = "Stop generation",
+                                                modifier = Modifier.size(20.dp),
+                                                tint = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    } else if (!hasInput) {
+                                        IconButton(
+                                            onClick = {
+                                                val hasPermission = ContextCompat.checkSelfPermission(
+                                                    context,
+                                                    Manifest.permission.RECORD_AUDIO
+                                                ) == PackageManager.PERMISSION_GRANTED
+                                                if (hasPermission) {
+                                                    if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context)) {
+                                                        showSttDownloadDialog = true
+                                                    } else {
+                                                        chatViewModel.startSttRecording()
+                                                    }
+                                                } else {
+                                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                }
+                                            },
+                                            modifier = Modifier.size(38.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = TnIcons.Microphone,
+                                                contentDescription = "Voice typing",
+                                                modifier = Modifier.size(20.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = {
+                                                val hasPermission = ContextCompat.checkSelfPermission(
+                                                    context,
+                                                    Manifest.permission.RECORD_AUDIO
+                                                ) == PackageManager.PERMISSION_GRANTED
+                                                if (hasPermission) {
+                                                    if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context) && !android.speech.SpeechRecognizer.isRecognitionAvailable(context)) {
+                                                        showSttDownloadDialog = true
+                                                    } else {
+                                                        onLiveVoiceClick()
+                                                    }
+                                                } else {
+                                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                }
+                                            },
+                                            modifier = Modifier.size(38.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = TnIcons.LiveWaveform,
+                                                contentDescription = "Live Voice Mode",
+                                                modifier = Modifier.size(20.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+
                                     if (hasInput) {
-                                        FilledTonalIconButton(
+                                        FilledIconButton(
                                             onClick = handleSendMessage,
-                                            modifier = Modifier.size(36.dp),
-                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                            modifier = Modifier.size(38.dp),
+                                            colors = IconButtonDefaults.filledIconButtonColors(
                                                 containerColor = MaterialTheme.colorScheme.primary,
                                                 contentColor = MaterialTheme.colorScheme.onPrimary
                                             )
                                         ) {
                                             Icon(
                                                 imageVector = TnIcons.ArrowUp,
-                                                contentDescription = "Queue message",
-                                                modifier = Modifier.size(18.dp)
+                                                contentDescription = if (isGenerating) {
+                                                    if (steeringMode == com.bit.data.SteeringMode.AH_AUTO) "Steer agent" else "Queue message"
+                                                } else "Send message",
+                                                modifier = Modifier.size(20.dp)
                                             )
                                         }
                                     }
-                                    FilledTonalIconButton(
-                                        onClick = { chatViewModel.stop() },
-                                        modifier = Modifier.size(36.dp),
-                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                                            contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                        )
-                                    ) {
-                                        Icon(
-                                            imageVector = TnIcons.PlayerStop,
-                                            contentDescription = "Stop generation",
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
                                 }
-                            } else if (hasInput) {
-                                FilledTonalIconButton(
-                                    onClick = handleSendMessage,
-                                    modifier = Modifier.size(36.dp),
-                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                ) {
-                                    Icon(
-                                        imageVector = TnIcons.ArrowUp,
-                                        contentDescription = "Send message",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            } else {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    // Voice typing STT button
-                                    FilledTonalIconButton(
-                                        onClick = {
-                                            val hasPermission = ContextCompat.checkSelfPermission(
-                                                context,
-                                                Manifest.permission.RECORD_AUDIO
-                                            ) == PackageManager.PERMISSION_GRANTED
-                                            if (hasPermission) {
-                                                if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context)) {
-                                                    showSttDownloadDialog = true
-                                                } else {
-                                                    chatViewModel.startSttRecording()
-                                                }
-                                            } else {
-                                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                            }
-                                        },
-                                        modifier = Modifier.size(36.dp),
-                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    ) {
-                                        Icon(
-                                            imageVector = TnIcons.Microphone,
-                                            contentDescription = "Voice typing",
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
+                            }
+                        }
 
-                                    // Live Voice Mode button
-                                    FilledTonalIconButton(
-                                        onClick = {
-                                            val hasPermission = ContextCompat.checkSelfPermission(
-                                                context,
-                                                Manifest.permission.RECORD_AUDIO
-                                            ) == PackageManager.PERMISSION_GRANTED
-                                            if (hasPermission) {
-                                                if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context) && !android.speech.SpeechRecognizer.isRecognitionAvailable(context)) {
-                                                    showSttDownloadDialog = true
-                                                } else {
-                                                    onLiveVoiceClick()
-                                                }
-                                            } else {
-                                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                            }
-                                        },
-                                        modifier = Modifier.size(36.dp),
-                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.primary,
-                                            contentColor = MaterialTheme.colorScheme.onPrimary
-                                        )
-                                    ) {
-                                        Icon(
-                                            imageVector = TnIcons.LiveWaveform,
-                                            contentDescription = "Live Voice Mode",
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // Bottom meta row: project on the left, green model chip on the right.
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = TnIcons.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = projectName ?: "No project",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 150.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.weight(1f))
+
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (noModelsInstalled) MaterialTheme.colorScheme.surfaceContainerHighest else Color(0xFF9BCF6B))
+                                    .clickable {
+                                        if (noModelsInstalled) onOpenModelStore() else chatViewModel.showModelList()
                                     }
-                                }
+                                    .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (noModelsInstalled) "Add model" else currentModelName,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = if (noModelsInstalled) MaterialTheme.colorScheme.onSurface else Color(0xFF12200A),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 130.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Icon(
+                                    imageVector = if (noModelsInstalled) TnIcons.Plus else TnIcons.ChevronDown,
+                                    contentDescription = if (noModelsInstalled) "Add model" else "Choose model",
+                                    tint = if (noModelsInstalled) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF12200A),
+                                    modifier = Modifier.size(14.dp)
+                                )
                             }
                         }
                     }
@@ -1414,6 +1493,22 @@ internal fun BottomBar(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ComposerIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit
+) {
+    IconButton(onClick = onClick, modifier = Modifier.size(34.dp)) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -1864,74 +1959,131 @@ fun OpenInProjectSuggestionCard(
 fun ActivityStatusLine(
     activityState: com.bit.viewmodel.AgentActivityState,
     onSwitchModel: () -> Unit,
+    onRetry: () -> Unit = {},
+    isWaitingApproval: Boolean = false,
+    onStop: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val animatorScale = remember(context) {
-        try {
-            android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-        } catch (_: Exception) { 1f }
-    }
-    val transitionSpec: ContentTransform = if (animatorScale == 0f) {
+    val reduceMotion = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
+    val transitionSpec: ContentTransform = if (reduceMotion) {
         fadeIn(animationSpec = snap()) togetherWith fadeOut(animationSpec = snap())
     } else {
         fadeIn(animationSpec = tween(200)) togetherWith fadeOut(animationSpec = tween(200))
     }
 
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(12.dp),
-            strokeWidth = 1.5.dp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+    val isDelayed = activityState.runStatus is com.bit.viewmodel.AgentRunStatus.Delayed
+    val isStalled = activityState.showSwitchModel || (isDelayed && (activityState.runStatus as com.bit.viewmodel.AgentRunStatus.Delayed).waitSec >= 18L)
+    val labelColor = when {
+        isWaitingApproval -> com.bit.ui.theme.AppleTokens.warning
+        isStalled -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
 
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        when {
+            isWaitingApproval -> {
+                Icon(
+                    imageVector = TnIcons.Shield,
+                    contentDescription = "Waiting for approval",
+                    tint = com.bit.ui.theme.AppleTokens.warning,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            isStalled -> {
+                Icon(
+                    imageVector = TnIcons.AlertTriangle,
+                    contentDescription = "Response stalled",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            else -> {
+                if (reduceMotion) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 1.75.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        val displayStatus = if (isWaitingApproval) "Waiting for approval" else activityState.statusText
         AnimatedContent(
-            targetState = activityState.statusText,
+            targetState = displayStatus,
             transitionSpec = { transitionSpec },
             label = "activity_status_crossfade",
-            modifier = Modifier.weight(1f, fill = false)
+            modifier = Modifier.weight(1f)
         ) { targetText ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = targetText,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (isStalled || isWaitingApproval) FontWeight.SemiBold else FontWeight.Medium,
+                    color = labelColor,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
-                if (activityState.elapsedSec > 0 && !activityState.isHeartbeat) {
+                if (activityState.elapsedSec > 0 && !isWaitingApproval) {
                     Text(
-                        text = "· ${activityState.elapsedSec}s",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        text = "${activityState.elapsedSec}s",
+                        style = com.bit.ui.theme.AppleTokens.Typography.tabularCounter,
+                        color = if (isStalled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (activityState.tokensPerSecond > 0f) {
+            }
+        }
+
+        if (activityState.showSwitchModel && !isWaitingApproval) {
+            TextButton(
+                onClick = onSwitchModel,
+                modifier = Modifier.heightIn(min = 48.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "Switch",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            TextButton(
+                onClick = onRetry,
+                modifier = Modifier.heightIn(min = 48.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "Retry",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (onStop != null) {
+                TextButton(
+                    onClick = onStop,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
                     Text(
-                        text = String.format(java.util.Locale.US, "· %.1f tok/s", activityState.tokensPerSecond),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                    )
-                }
-                if (activityState.showSwitchModel) {
-                    Spacer(Modifier.width(2.dp))
-                    Text(
-                        text = "Taking a while —",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                    )
-                    Text(
-                        text = "Switch model",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable { onSwitchModel() }
+                        text = "Stop",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.error
                     )
                 }
             }
