@@ -348,13 +348,13 @@ internal fun LazyListScope.themeSettingsSection(
                                         }
                                         IconButton(
                                             onClick = { viewModel.deleteCustomFont(item.path) },
-                                            modifier = Modifier.size(24.dp)
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Delete,
-                                                contentDescription = "Delete",
-                                                tint = MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
-                                                modifier = Modifier.size(16.dp)
+                                                contentDescription = "Delete custom font ${item.name}",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
                                             )
                                         }
                                     }

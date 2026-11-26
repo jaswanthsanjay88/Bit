@@ -250,11 +250,14 @@ private fun ProviderListView(
                                         )
                                     }
                                     // Status Dot (Green / Amber / Red)
+                                    val warnColor = com.bit.ui.theme.AppleTokens.warning
+                                    val errColor = MaterialTheme.colorScheme.error
+                                    val okColor = com.bit.ui.theme.AppleTokens.success
                                     Canvas(modifier = Modifier.size(8.dp)) {
                                         val dotColor = when {
-                                            rateLimit.isRateLimited -> Color(0xFFFF9800)
-                                            rateLimit.lastErrorTimestamp > 0 && !rateLimit.isRateLimited -> Color(0xFFE53935)
-                                            else -> Color(0xFF4CAF50)
+                                            rateLimit.isRateLimited -> warnColor
+                                            rateLimit.lastErrorTimestamp > 0 && !rateLimit.isRateLimited -> errColor
+                                            else -> okColor
                                         }
                                         drawCircle(color = dotColor)
                                     }

@@ -333,7 +333,7 @@ fun WorkspacePage(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
+                TextButton(onClick = { renamingWorkspace = null }) {
                     Text("Cancel")
                 }
             }
@@ -451,8 +451,8 @@ private fun WorkspaceItemCard(
                     }
 
                     Box {
-                        IconButton(onClick = { showMenu = true }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Rounded.MoreVert, contentDescription = "Options", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        IconButton(onClick = { showMenu = true }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "Workspace options", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         DropdownMenu(
                             expanded = showMenu,

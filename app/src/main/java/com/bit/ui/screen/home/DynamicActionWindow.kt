@@ -224,19 +224,20 @@ fun DynamicActionWindow(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp)
+                    .heightIn(min = 48.dp)
             ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
                         .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     val isCloudActive = selectedPickerTab == ModelPickerTab.CLOUD
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight()
+                            .heightIn(min = 44.dp)
                             .clip(RoundedCornerShape(9.dp))
                             .background(
                                 if (isCloudActive) MaterialTheme.colorScheme.primaryContainer
@@ -245,7 +246,8 @@ fun DynamicActionWindow(
                             .clickable {
                                 haptics.selection()
                                 selectedPickerTab = ModelPickerTab.CLOUD
-                            },
+                            }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(
@@ -264,29 +266,35 @@ fun DynamicActionWindow(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (isCloudActive) FontWeight.Bold else FontWeight.Medium,
                                 color = if (isCloudActive) MaterialTheme.colorScheme.onPrimaryContainer
-                                else MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             if (isCloudActive) {
                                 if (isFreeSyncing) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(13.dp),
+                                        modifier = Modifier.size(14.dp),
                                         strokeWidth = 1.6.dp,
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 } else {
-                                    Icon(
-                                        imageVector = TnIcons.Refresh,
-                                        contentDescription = "Sync Free Models",
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .clickable {
-                                                haptics.action()
-                                                coroutineScope.launch {
-                                                    FreeModelCatalog.syncRemoteFreeModels(context)
-                                                }
-                                            },
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
+                                    IconButton(
+                                        onClick = {
+                                            haptics.action()
+                                            coroutineScope.launch {
+                                                FreeModelCatalog.syncRemoteFreeModels(context)
+                                            }
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = TnIcons.Refresh,
+                                            contentDescription = "Sync Free Models",
+                                            modifier = Modifier.size(15.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -296,7 +304,7 @@ fun DynamicActionWindow(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight()
+                            .heightIn(min = 44.dp)
                             .clip(RoundedCornerShape(9.dp))
                             .background(
                                 if (isSovereignActive) MaterialTheme.colorScheme.primaryContainer
@@ -305,7 +313,8 @@ fun DynamicActionWindow(
                             .clickable {
                                 haptics.selection()
                                 selectedPickerTab = ModelPickerTab.SOVEREIGN
-                            },
+                            }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(
@@ -324,7 +333,9 @@ fun DynamicActionWindow(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (isSovereignActive) FontWeight.Bold else FontWeight.Medium,
                                 color = if (isSovereignActive) MaterialTheme.colorScheme.onPrimaryContainer
-                                else MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -705,8 +716,12 @@ private fun InlineDownloadingRow(
     val (statusText, prog) = when (dlState) {
         is ModelDownloadService.DownloadState.Downloading -> {
             val pct = (dlState.progress * 100).toInt()
+            val downloadedMb = dlState.downloadedBytes / 1_000_000.0
+            val totalMb = dlState.totalBytes / 1_000_000.0
+            val sizeStr = if (totalMb > 0) " %.0f/%.0f MB".format(downloadedMb, totalMb) else ""
             val speed = if (dlState.speedBytesPerSec > 0) " · %.1f MB/s".format(dlState.speedBytesPerSec / 1_000_000.0) else ""
-            "Downloading $pct%$speed" to dlState.progress
+            val eta = if (dlState.etaSeconds > 0) " · ${dlState.etaSeconds}s left" else ""
+            "Downloading $pct%$sizeStr$speed$eta" to dlState.progress
         }
         is ModelDownloadService.DownloadState.Extracting -> {
             "Extracting ${dlState.extractedCount}/${dlState.totalFiles}" to (if (dlState.totalFiles > 0) dlState.extractedCount.toFloat() / dlState.totalFiles else 0f)
@@ -751,13 +766,13 @@ private fun InlineDownloadingRow(
 
             IconButton(
                 onClick = onCancel,
-                modifier = Modifier.size(28.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     imageVector = TnIcons.X,
-                    contentDescription = "Cancel",
+                    contentDescription = "Cancel download",
                     tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

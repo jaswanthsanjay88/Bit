@@ -31,9 +31,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1074,7 +1076,7 @@ private fun PermissionRow(
                     text = reason,
                     fontFamily = ManropeFontFamily,
                     fontSize = 12.sp,
-                    color = CarbonTextDisabled,
+                    color = CarbonTextSecondary,
                     lineHeight = 17.sp
                 )
             }
@@ -1085,9 +1087,11 @@ private fun PermissionRow(
                 isGranted -> {
                     Box(
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.12f))
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "Allowed",
@@ -1101,10 +1105,12 @@ private fun PermissionRow(
                 isPermanentlyDenied -> {
                     Box(
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 72.dp, minHeight = 48.dp)
                             .clip(CircleShape)
                             .background(CarbonSurfaceHigh)
                             .clickable(onClick = onOpenSettings)
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "Settings",
@@ -1118,14 +1124,16 @@ private fun PermissionRow(
                 else -> {
                     Box(
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 72.dp, minHeight = 48.dp)
                             .clip(CircleShape)
                             .background(Color.White)
                             .clickable(onClick = onRequest)
-                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
                             .semantics {
                                 role = Role.Button
                                 contentDescription = "$actionLabel $title permission"
-                            }
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = actionLabel,

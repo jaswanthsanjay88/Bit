@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -66,7 +68,7 @@ fun BitErrorDialog(
     val haptics = LocalBitHaptics.current
     val clipboardManager = LocalClipboardManager.current
     val hasTechLogs = !technicalLogs.isNullOrBlank()
-    var isDetailsExpanded by remember { mutableStateOf(hasTechLogs) }
+    var isDetailsExpanded by remember { mutableStateOf(false) }
     var isCopied by remember { mutableStateOf(false) }
 
     val isModelMissingError = remember(message) {
@@ -189,7 +191,9 @@ fun BitErrorDialog(
                     if (hasTechLogs || message.length > 90 || message.contains("\n") || message.contains("Exception")) {
                         TextButton(
                             onClick = { isDetailsExpanded = !isDetailsExpanded },
-                            modifier = Modifier.padding(top = 2.dp)
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .padding(top = 2.dp)
                         ) {
                             Text(
                                 text = if (isDetailsExpanded) "Hide Diagnostic Logs" else if (hasTechLogs) "View Crash Logs & Diagnostics" else "View Technical Trace",
@@ -211,31 +215,12 @@ fun BitErrorDialog(
                                     .padding(10.dp)
                             ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = if (hasTechLogs) "Crash Report & Logs" else "Technical Trace",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.error
-                                        )
-                                        TextButton(onClick = {
-                                            clipboardManager.setText(AnnotatedString(fullReport))
-                                            isCopied = true
-                                            haptics.action()
-                                        }) {
-                                            Icon(
-                                                imageVector = if (isCopied) TnIcons.Check else TnIcons.Copy,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(if (isCopied) "Copied!" else "Copy", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    }
+                                    Text(
+                                        text = if (hasTechLogs) "Crash Report & Logs" else "Technical Trace",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
 
                                     Box(
                                         modifier = Modifier
@@ -260,15 +245,15 @@ fun BitErrorDialog(
                     }
                 }
 
-                // Actions Footer
-                Row(
+                // Actions Footer (wraps cleanly on 360dp @ 200% font scale)
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val fullReport = technicalLogs ?: message
 
-                    // Prominent Copy Report Action Button
                     if (hasTechLogs || message.length > 90 || message.contains("\n") || message.contains("Exception")) {
                         OutlinedButton(
                             onClick = {
@@ -276,7 +261,7 @@ fun BitErrorDialog(
                                 isCopied = true
                                 haptics.action()
                             },
-                            modifier = Modifier.padding(end = 8.dp)
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(
                                 imageVector = if (isCopied) TnIcons.Check else TnIcons.Copy,
@@ -288,7 +273,6 @@ fun BitErrorDialog(
                         }
                     }
 
-                    // Secondary context action: Navigate to models if available
                     if (onNavigateToModelStore != null) {
                         OutlinedButton(
                             onClick = {
@@ -296,7 +280,7 @@ fun BitErrorDialog(
                                 onDismiss()
                                 onNavigateToModelStore()
                             },
-                            modifier = Modifier.padding(end = 8.dp)
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(TnIcons.StoreFront, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
@@ -309,7 +293,7 @@ fun BitErrorDialog(
                                 onDismiss()
                                 onNavigateToSettings()
                             },
-                            modifier = Modifier.padding(end = 8.dp)
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(TnIcons.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
@@ -322,7 +306,7 @@ fun BitErrorDialog(
                                 onDismiss()
                                 onRetry()
                             },
-                            modifier = Modifier.padding(end = 8.dp)
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(TnIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
@@ -330,12 +314,12 @@ fun BitErrorDialog(
                         }
                     }
 
-                    // Primary Dismiss button
                     Button(
                         onClick = {
                             haptics.pop()
                             onDismiss()
                         },
+                        modifier = Modifier.heightIn(min = 48.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary
                         )

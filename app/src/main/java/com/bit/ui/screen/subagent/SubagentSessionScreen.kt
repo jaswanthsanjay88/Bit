@@ -57,15 +57,18 @@ fun SubagentSessionScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = Standards.SpacingMd, vertical = Standards.SpacingSm)
-                        .padding(top = 24.dp),
+                        .statusBarsPadding()
+                        .padding(horizontal = Standards.SpacingMd, vertical = Standards.SpacingSm),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
                 ) {
-                    IconButton(onClick = {
-                        haptics.selection()
-                        onBack()
-                    }) {
+                    IconButton(
+                        onClick = {
+                            haptics.selection()
+                            onBack()
+                        },
+                        modifier = Modifier.size(48.dp)
+                    ) {
                         Icon(imageVector = TnIcons.ChevronLeft, contentDescription = "Back")
                     }
                     Column(modifier = Modifier.weight(1f)) {
@@ -80,8 +83,8 @@ fun SubagentSessionScreen(
                             val status = session?.status ?: "UNKNOWN"
                             val statusColor = when (status) {
                                 "RUNNING" -> MaterialTheme.colorScheme.primary
-                                "COMPLETED" -> androidx.compose.ui.graphics.Color(0xFF4CAF50)
-                                "WARNING" -> androidx.compose.ui.graphics.Color(0xFFFFA000)
+                                "COMPLETED" -> com.bit.ui.theme.AppleTokens.success
+                                "WARNING" -> com.bit.ui.theme.AppleTokens.warning
                                 else -> MaterialTheme.colorScheme.error
                             }
                             Box(
