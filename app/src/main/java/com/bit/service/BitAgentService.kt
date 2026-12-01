@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -66,12 +67,14 @@ class BitAgentService : Service() {
         }
 
         // Observe interactive approval / question alerts
+        var lastAlertSessionId: String? = null
         scope.launch {
             AgentRuntimeCoordinator.pendingAlert.collect { alert ->
                 if (alert != null) {
+                    lastAlertSessionId = alert.sessionId
                     postActionNeededNotification(alert)
                 } else {
-                    cancelAlertNotification()
+                    cancelAlertNotification(lastAlertSessionId)
                 }
             }
         }
@@ -162,123 +165,43 @@ class BitAgentService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, NotificationChannels.AGENT_SERVICE)
-            .setContentTitle("BIT Sovereign Agent")
-            .setContentText(statusText)
-            .setSmallIcon(R.drawable.ic_stat_bit)
-            .setContentIntent(contentPendingIntent)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(0, "Stop", stopPendingIntent)
-            .build()
+        return com.bit.notification.NotificationHelper.buildLiveProgressNotification(
+            context = this,
+            channelId = NotificationChannels.AGENT_LONG_RUN_PROGRESS,
+            title = "BIT Agent",
+            contentText = statusText.ifBlank { "Working on your task…" },
+            progressPercent = 0,
+            indeterminate = true,
+            smallIconRes = R.drawable.ic_stat_bit,
+            contentIntent = contentPendingIntent,
+            stopPendingIntent = stopPendingIntent,
+            ongoing = true
+        )
     }
 
     private fun updateOngoingNotification(statusText: String) {
+        if (com.bit.notification.NotificationHelper.shouldThrottleProgress(FOREGROUND_NOTIFICATION_ID)) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         nm.notify(FOREGROUND_NOTIFICATION_ID, buildOngoingNotification(statusText))
     }
 
     private fun postActionNeededNotification(alert: AgentPendingAlert) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-
-        val builder = NotificationCompat.Builder(this, NotificationChannels.AGENT_ALERT)
-            .setSmallIcon(R.drawable.ic_stat_bit)
-            .setContentTitle(if (alert.isQuestion) "Agent Question" else "Approval Needed")
-            .setContentText(alert.headline)
-            .setStyle(NotificationCompat.BigTextStyle().bigText("${alert.headline}\n\n${alert.detail.orEmpty()}".trim()))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setAutoCancel(true)
-
-        val openAppIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
-        builder.setContentIntent(
-            PendingIntent.getActivity(
-                this, 102, openAppIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        )
-
-        if (alert.isQuestion) {
-            // Predefined options
-            alert.options.take(3).forEachIndexed { idx, option ->
-                val optIntent = Intent(this, AgentNotificationActionReceiver::class.java).apply {
-                    action = AgentNotificationActionReceiver.ACTION_ANSWER
-                    putExtra(AgentNotificationActionReceiver.EXTRA_SESSION_ID, alert.sessionId)
-                    putExtra(AgentNotificationActionReceiver.EXTRA_ANSWER_TEXT, option)
-                }
-                val optPending = PendingIntent.getBroadcast(
-                    this, 200 + idx, optIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                builder.addAction(0, option, optPending)
-            }
-
-            // RemoteInput quick reply
-            val remoteInput = RemoteInput.Builder(AgentNotificationActionReceiver.KEY_REPLY_TEXT)
-                .setLabel("Type your answer...")
-                .build()
-
-            val replyIntent = Intent(this, AgentNotificationActionReceiver::class.java).apply {
-                action = AgentNotificationActionReceiver.ACTION_ANSWER
-                putExtra(AgentNotificationActionReceiver.EXTRA_SESSION_ID, alert.sessionId)
-            }
-            val replyPending = PendingIntent.getBroadcast(
-                this, 209, replyIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-            )
-            val replyAction = NotificationCompat.Action.Builder(0, "Reply", replyPending)
-                .addRemoteInput(remoteInput)
-                .build()
-
-            builder.addAction(replyAction)
-        } else {
-            // Approval actions: Deny, Approve, Always Allow
-            val denyIntent = Intent(this, AgentNotificationActionReceiver::class.java).apply {
-                action = AgentNotificationActionReceiver.ACTION_DENY
-                putExtra(AgentNotificationActionReceiver.EXTRA_SESSION_ID, alert.sessionId)
-            }
-            builder.addAction(
-                0, "Deny",
-                PendingIntent.getBroadcast(
-                    this, 210, denyIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            )
-
-            val approveIntent = Intent(this, AgentNotificationActionReceiver::class.java).apply {
-                action = AgentNotificationActionReceiver.ACTION_APPROVE
-                putExtra(AgentNotificationActionReceiver.EXTRA_SESSION_ID, alert.sessionId)
-            }
-            builder.addAction(
-                0, "Approve",
-                PendingIntent.getBroadcast(
-                    this, 211, approveIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            )
-
-            val alwaysIntent = Intent(this, AgentNotificationActionReceiver::class.java).apply {
-                action = AgentNotificationActionReceiver.ACTION_APPROVE_ALWAYS
-                putExtra(AgentNotificationActionReceiver.EXTRA_SESSION_ID, alert.sessionId)
-            }
-            builder.addAction(
-                0, "Always Allow",
-                PendingIntent.getBroadcast(
-                    this, 212, alwaysIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
+        scope.launch {
+            val prefs = runCatching {
+                com.bit.data.AppSettingsDataStore(applicationContext).notificationPrefs.first()
+            }.getOrDefault(com.bit.data.AppSettingsDataStore.NotificationPrefs())
+            com.bit.notification.NotificationHelper.postApprovalNeeded(
+                context = applicationContext,
+                alert = alert,
+                prefs = prefs
             )
         }
-
-        nm.notify(ALERT_NOTIFICATION_ID, builder.build())
     }
 
-    private fun cancelAlertNotification() {
+    private fun cancelAlertNotification(sessionId: String? = null) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         nm.cancel(ALERT_NOTIFICATION_ID)
+        com.bit.notification.NotificationHelper.cancelChatAlert(applicationContext, sessionId)
     }
 
     companion object {

@@ -6,6 +6,7 @@ import com.bit.workspace.ProjectPaths
 import com.bit.workspace.WorkspacePaths
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -42,6 +43,12 @@ class WorkspaceEditFileTest {
         }
         FileReadTracker.clear()
         WorkspaceToolContext.activeProjectRootProvider = { workspaceDir }
+    }
+
+    @After
+    fun teardown() {
+        WorkspaceToolContext.activeProjectRootProvider = null
+        FileReadTracker.clear()
     }
 
     @Test

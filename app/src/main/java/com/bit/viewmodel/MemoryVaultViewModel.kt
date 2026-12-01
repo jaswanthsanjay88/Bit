@@ -35,8 +35,46 @@ class MemoryVaultViewModel @Inject constructor(
     private val aiMemoryWriter: AiMemoryWriter,
     private val memoryNoteDao: MemoryNoteDao,
     private val globalRagOrchestrator: com.bit.worker.GlobalRagOrchestrator,
-    private val appSettingsDataStore: com.bit.data.AppSettingsDataStore
+    private val appSettingsDataStore: com.bit.data.AppSettingsDataStore,
+    private val memoryService: com.bit.memory.v2.MemoryService
 ) : ViewModel() {
+
+    val aiMemoryEnabled: StateFlow<Boolean> = appSettingsDataStore.aiMemoryEnabled.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), true
+    )
+    val biometricLockEnabled: StateFlow<Boolean> = appSettingsDataStore.memoryBiometricLockEnabled.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), false
+    )
+    val sensitiveConsentGranted: StateFlow<Boolean> = appSettingsDataStore.sensitiveMemoryConsentGranted.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), false
+    )
+    val optOutProjects: StateFlow<Set<String>> = appSettingsDataStore.memoryOptOutProjectIds.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet()
+    )
+    val migrationCompleted: StateFlow<Boolean> = appSettingsDataStore.memoryV2MigrationCompleted.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), false
+    )
+    val showRememberedActivity: StateFlow<Boolean> = appSettingsDataStore.showRememberedActivity.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), true
+    )
+
+    private val _v2Files = MutableStateFlow<List<com.bit.memory.v2.MemoryVaultFile>>(emptyList())
+    val v2Files: StateFlow<List<com.bit.memory.v2.MemoryVaultFile>> = _v2Files.asStateFlow()
+
+    private val _v2MemoryIndexMarkdown = MutableStateFlow("")
+    val v2MemoryIndexMarkdown: StateFlow<String> = _v2MemoryIndexMarkdown.asStateFlow()
+
+    private val _v2Stats = MutableStateFlow(com.bit.memory.v2.MemoryService.VaultStats(0, 0, 0L))
+    val v2Stats: StateFlow<com.bit.memory.v2.MemoryService.VaultStats> = _v2Stats.asStateFlow()
+
+    private val _v2Changes = MutableStateFlow<List<com.bit.memory.v2.MemoryChangeRecord>>(emptyList())
+    val v2Changes: StateFlow<List<com.bit.memory.v2.MemoryChangeRecord>> = _v2Changes.asStateFlow()
+
+    private val _dryRunMigrationReport = MutableStateFlow<com.bit.memory.v2.DryRunMigrationReport?>(null)
+    val dryRunMigrationReport: StateFlow<com.bit.memory.v2.DryRunMigrationReport?> = _dryRunMigrationReport.asStateFlow()
+
+    private val _v2StatusMessage = MutableStateFlow<String?>(null)
+    val v2StatusMessage: StateFlow<String?> = _v2StatusMessage.asStateFlow()
 
     private val TAG = "MemoryVaultVM"
     private val deletedNoteIds = mutableSetOf<String>()
@@ -123,7 +161,217 @@ class MemoryVaultViewModel @Inject constructor(
                     _notes.value = dbNotes
                 }
             }
+            refreshV2State()
         }
+    }
+
+    fun refreshV2State(query: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _v2Files.value = memoryService.listFiles(query = query, includeSensitive = true)
+            _v2MemoryIndexMarkdown.value = memoryService.readMemoryIndexMarkdown()
+            _v2Stats.value = memoryService.getVaultStats()
+            _v2Changes.value = memoryService.getRecentChanges(50)
+        }
+    }
+
+    fun clearV2StatusMessage() { _v2StatusMessage.value = null }
+
+    fun setGlobalMemoryEnabled(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.updateAiMemoryEnabled(enabled) }
+    }
+
+    fun setBiometricLockEnabled(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveMemoryBiometricLockEnabled(enabled) }
+    }
+
+    fun grantSensitiveConsent() {
+        viewModelScope.launch { appSettingsDataStore.saveSensitiveMemoryConsentGranted(true) }
+    }
+
+    fun setSensitiveConsent(granted: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveSensitiveMemoryConsentGranted(granted) }
+    }
+
+    fun setShowRememberedActivity(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveShowRememberedActivity(enabled) }
+    }
+
+    fun forgetEverything() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                memoryService.listFiles(query = null, includeSensitive = true).forEach { file ->
+                    memoryService.delete(relativePath = file.relativePath, lineToMatch = null, isUserManualEdit = true)
+                }
+            }
+            runCatching {
+                vaultFileStore.listAllNotes().forEach { vaultFileStore.deleteNote(it) }
+                memoryNoteDao.deleteAll()
+            }
+            runCatching { globalRagOrchestrator.rebuildFromDisk() }
+            _notes.value = emptyList()
+            _v2StatusMessage.value = "Cleared all stored memories"
+            refreshNotesFromDisk()
+        }
+    }
+
+    fun toggleProjectMemoryOptOut(projectId: String, optedOut: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.toggleProjectMemoryOptOut(projectId, optedOut) }
+    }
+
+    fun saveV2File(
+        relativePath: String,
+        bodyContent: String,
+        title: String? = null,
+        expectedVersion: String? = null,
+        grantConsentNow: Boolean = false
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val outcome = memoryService.writeFile(
+                relativePath = relativePath,
+                bodyContent = bodyContent,
+                title = title,
+                expectedVersion = expectedVersion,
+                isUserManualEdit = true,
+                grantConsentNow = grantConsentNow
+            )
+            _v2StatusMessage.value = when (outcome) {
+                is com.bit.memory.v2.MemoryWriteOutcome.Success ->
+                    outcome.warningHint ?: "Saved ${outcome.file.relativePath}"
+                is com.bit.memory.v2.MemoryWriteOutcome.Conflict -> outcome.message
+                is com.bit.memory.v2.MemoryWriteOutcome.Rejected -> outcome.message
+            }
+            refreshV2State()
+        }
+    }
+
+    fun appendV2Line(relativePath: String, line: String, stated: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val outcome = memoryService.appendLine(
+                relativePath = relativePath,
+                line = line,
+                stated = stated,
+                isUserManualEdit = true
+            )
+            if (outcome is com.bit.memory.v2.MemoryWriteOutcome.Rejected) {
+                _v2StatusMessage.value = outcome.message
+            }
+            refreshV2State()
+        }
+    }
+
+    fun toggleV2LineStated(relativePath: String, lineIndex: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            memoryService.toggleLineStated(relativePath, lineIndex)
+            refreshV2State()
+        }
+    }
+
+    fun deleteV2FileOrLine(relativePath: String, lineToMatch: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = memoryService.delete(
+                relativePath = relativePath,
+                lineToMatch = lineToMatch,
+                isUserManualEdit = true
+            )
+            if (res is com.bit.memory.v2.MemoryWriteOutcome.Success) {
+                _v2StatusMessage.value = res.changeRecord.summary
+            }
+            refreshV2State()
+        }
+    }
+
+    fun undoV2Change(changeId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = memoryService.undoChange(changeId)
+            if (ok) _v2StatusMessage.value = "Undid recent change"
+            refreshV2State()
+        }
+    }
+
+    fun rebuildV2DerivedIndex() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val idx = memoryService.rebuildDerivedIndex()
+            _v2StatusMessage.value = "Rebuilt derived index (${idx.fileCount} files)"
+            refreshV2State()
+        }
+    }
+
+    fun previewLegacyMigration() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val inputs = collectLegacyMigrationInputs()
+            val done = migrationCompleted.value
+            _dryRunMigrationReport.value = com.bit.memory.v2.MemoryMigrationManager.buildDryRunReport(
+                vaultRoot = AppPaths.vaultRoot(context),
+                inputs = inputs,
+                alreadyMigrated = done
+            )
+        }
+    }
+
+    fun executeLegacyMigration() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val inputs = collectLegacyMigrationInputs()
+            val res = com.bit.memory.v2.MemoryMigrationManager.executeMigration(
+                memoryService = memoryService,
+                vaultRoot = AppPaths.vaultRoot(context),
+                inputs = inputs
+            )
+            appSettingsDataStore.saveMemoryV2MigrationCompleted(true)
+            _dryRunMigrationReport.value = res
+            _v2StatusMessage.value = "Migrated ${res.totalFilesToCreate} files (legacy/ backup kept intact)"
+            refreshV2State()
+        }
+    }
+
+    fun confirmDeleteLegacyBackups() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val deleted = com.bit.memory.v2.MemoryMigrationManager.confirmAndDeleteLegacyBackups(
+                AppPaths.vaultRoot(context)
+            )
+            _dryRunMigrationReport.value = null
+            _v2StatusMessage.value = "Removed $deleted legacy backup files"
+        }
+    }
+
+    fun dismissDryRunReport() { _dryRunMigrationReport.value = null }
+
+    fun exportV2ZipToUri(uri: android.net.Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    memoryService.exportZip(out)
+                } ?: 0
+            }.getOrDefault(0)
+            _v2StatusMessage.value = if (count > 0) "Exported $count memory files" else "Export failed"
+        }
+    }
+
+    fun importV2ZipFromUri(uri: android.net.Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { inp ->
+                    memoryService.importZip(inp)
+                }
+            }.getOrNull()
+            _v2StatusMessage.value = if (res != null) {
+                "Imported ${res.importedCount} files (skipped ${res.skippedCount})"
+            } else "Import failed"
+            refreshV2State()
+        }
+    }
+
+    private suspend fun collectLegacyMigrationInputs(): com.bit.memory.v2.MemoryMigrationManager.LegacyInputs {
+        val projectsDir = AppPaths.agentProjects(context)
+        val wsDirs = projectsDir.listFiles()?.filter { it.isDirectory }.orEmpty()
+        val aiFiles = AppPaths.aiMemoriesVault(context).listFiles()?.filter { it.isFile }.orEmpty()
+        val noteFiles = AppPaths.notesVault(context).listFiles()?.filter { it.isFile }.orEmpty()
+        val dbNotes = runCatching { memoryNoteDao.getAllNotesOnce() }.getOrDefault(emptyList())
+        return com.bit.memory.v2.MemoryMigrationManager.LegacyInputs(
+            workspaceDirs = wsDirs,
+            legacyAiMemoryFiles = aiFiles,
+            legacyNoteFiles = noteFiles,
+            dbNotes = dbNotes
+        )
     }
 
     fun setSearchQuery(query: String) { _searchQuery.value = query }

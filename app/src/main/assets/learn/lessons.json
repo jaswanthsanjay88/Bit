@@ -1,0 +1,369 @@
+{
+  "version": 1,
+  "lessons": [
+    {
+      "id": "start-first-task",
+      "category": "Start here",
+      "tag": "BASICS",
+      "title": "Your first autonomous task",
+      "summary": "Ask BIT to inspect, plan, edit, and verify project files in plain language.",
+      "status": "published",
+      "sortOrder": 1,
+      "readMinutes": 2,
+      "whereToGo": "Home chat composer · New chat",
+      "beforeYouStart": [
+        "Load a local GGUF model in Models or add an API key under Settings → Services.",
+        "Confirm a workspace folder is selected in the bottom toolbar."
+      ],
+      "steps": [
+        {
+          "number": 1,
+          "title": "Describe the outcome you want",
+          "detail": "Write what should change or what question you want answered. You don't need special commands or syntax."
+        },
+        {
+          "number": 2,
+          "title": "Watch plain-language activity lines",
+          "detail": "While BIT works, actions appear inline as readable steps such as Reading files, Searching, or Checking changes."
+        },
+        {
+          "number": 3,
+          "title": "Switch chats anytime",
+          "detail": "Each chat runs independently in the background. You can start or read another chat without interrupting ongoing work."
+        },
+        {
+          "number": 4,
+          "title": "Inspect results in the Changes card",
+          "detail": "Tap the Changes card at the end of a run to review diffs, preview screens, or undo edits safely."
+        }
+      ],
+      "callouts": [
+        {
+          "type": "TRY_SAYING_THIS",
+          "title": "Try saying this",
+          "body": "Read app/src and summarize how navigation and settings screens are organized.",
+          "copyText": "Read app/src and summarize how navigation and settings screens are organized."
+        },
+        {
+          "type": "TIP",
+          "title": "Tip",
+          "body": "Keep follow-ups in the same chat so BIT keeps your workspace decisions and file context."
+        }
+      ],
+      "tryAction": {
+        "label": "Try it in chat",
+        "routeTarget": "chat"
+      }
+    },
+    {
+      "id": "operating-modes",
+      "category": "Modes & Safety",
+      "tag": "MODES",
+      "title": "Operating mode: Online vs Offline",
+      "summary": "Switch between cloud BYOK + agent tools and strict 100% on-device privacy mode.",
+      "status": "published",
+      "sortOrder": 2,
+      "readMinutes": 2,
+      "whereToGo": "Home composer chip · + Menu · Settings → Mode and privacy",
+      "beforeYouStart": [
+        "Offline only requires at least one local GGUF model downloaded if you want on-device replies."
+      ],
+      "steps": [
+        {
+          "number": 1,
+          "title": "Tap the mode chip in the composer",
+          "detail": "Use the + menu or quick mode chip in the chat bar to toggle between Online (BYOK & Agent) and Offline only."
+        },
+        {
+          "number": 2,
+          "title": "Recognize the Offline indicator",
+          "detail": "When Offline is active, the top bar displays a quiet cloud-off badge so you always know network calls and cloud keys are blocked."
+        },
+        {
+          "number": 3,
+          "title": "Switch back with one tap",
+          "detail": "If you ask to search the web while Offline is active, an inline notice offers a direct Switch action."
+        }
+      ],
+      "callouts": [
+        {
+          "type": "GOOD_TO_KNOW",
+          "title": "Good to know",
+          "body": "Learn BIT lessons, local chats, GGUF models, and Appearance customization always work 100% offline."
+        }
+      ],
+      "tryAction": {
+        "label": "Open chat workspace",
+        "routeTarget": "chat"
+      }
+    },
+    {
+      "id": "approvals-permissions",
+      "category": "Modes & Safety",
+      "tag": "SAFETY",
+      "title": "Clear approvals & remembered permissions",
+      "summary": "Understand tool requests at a glance, inspect raw arguments, and revoke saved rules.",
+      "status": "published",
+      "sortOrder": 3,
+      "readMinutes": 3,
+      "whereToGo": "Inline approval card · Settings → Agent behavior → Permissions",
+      "beforeYouStart": [
+        "Set Agent Approval Mode to Ask before risky actions (default) or Custom under Agent behavior."
+      ],
+      "steps": [
+        {
+          "number": 1,
+          "title": "Read the plain-language request",
+          "detail": "Instead of cryptic internal tool names, BIT states clearly what it wants to do, such as 'Run a terminal command' or 'Save edits to MainActivity.kt'."
+        },
+        {
+          "number": 2,
+          "title": "Tap Details when you want to verify",
+          "detail": "Expand Details to inspect the exact command, file path, or raw tool arguments before approving."
+        },
+        {
+          "number": 3,
+          "title": "Choose Allow scope",
+          "detail": "Tap Allow once for one-time consent, or open the dropdown to allow for this chat or this project."
+        },
+        {
+          "number": 4,
+          "title": "Revoke rules anytime",
+          "detail": "Open Settings → Agent behavior → Permissions to view and revoke any session or project command rule."
+        }
+      ],
+      "callouts": [
+        {
+          "type": "WARNING",
+          "title": "High-risk confirmation",
+          "body": "Destructive actions such as deleting files or force-resetting Git open a dedicated confirmation sheet and can never be saved as Always Allow."
+        }
+      ],
+      "tryAction": {
+        "label": "Inspect Permissions in Settings",
+        "routeTarget": "settings_agent_behavior"
+      }
+    },
+    {
+      "id": "changes-card-undo",
+      "category": "Workspaces & Tools",
+      "tag": "WORKSPACES",
+      "title": "Reviewing changes & safe Undo",
+      "summary": "Inspect edited files, preview rendered pages, or roll back a turn with confirmation.",
+      "status": "published",
+      "sortOrder": 4,
+      "readMinutes": 2,
+      "whereToGo": "Changes card at bottom of a run · Top-right workspace view",
+      "beforeYouStart": [
+        "Run a task that creates or modifies files in your workspace."
+      ],
+      "steps": [
+        {
+          "number": 1,
+          "title": "Open the Changes card",
+          "detail": "Tap the Changes card to inspect side-by-side line additions, deletions, and modified file paths."
+        },
+        {
+          "number": 2,
+          "title": "Use Preview for visual work",
+          "detail": "Tap Preview when BIT updates web or UI output to jump straight to the preview sheet."
+        },
+        {
+          "number": 3,
+          "title": "Undo safely from the overflow menu",
+          "detail": "Tap ⋯ → Undo changes to restore your files to their pre-turn snapshot after confirming the dialog."
+        }
+      ],
+      "callouts": [
+        {
+          "type": "TIP",
+          "title": "Copy tables cleanly",
+          "body": "Long-press any Markdown table in a reply to copy as Markdown, copy as CSV, or share via Android's share sheet."
+        }
+      ],
+      "tryAction": {
+        "label": "Open chat workspace",
+        "routeTarget": "chat"
+      }
+    },
+    {
+      "id": "models-offline-guide",
+      "category": "Models & Style",
+      "tag": "MODELS",
+      "title": "Local GGUF models & Hugging Face",
+      "summary": "Pick lightweight on-device models, monitor RAM headroom, or download new GGUF weights.",
+      "status": "published",
+      "sortOrder": 5,
+      "readMinutes": 3,
+      "whereToGo": "Dock → Models tab",
+      "beforeYouStart": [
+        "Ensure you have sufficient storage and Wi-Fi before downloading multi-gigabyte models."
+      ],
+      "steps": [
+        {
+          "number": 1,
+          "title": "Check the Recommended tag",
+          "detail": "Models highlights local options sized to fit comfortably within your phone's available memory."
+        },
+        {
+          "number": 2,
+          "title": "Download in the background",
+          "detail": "Downloads show a single throttled progress notification and pause cleanly if connectivity drops."
+        },
+        {
+          "number": 3,
+          "title": "Switch active models per task",
+          "detail": "Tap an installed model to load it into memory, or configure a BYOK provider key in Services."
+        }
+      ],
+      "callouts": [
+        {
+          "type": "GOOD_TO_KNOW",
+          "title": "Memory safety",
+          "body": "Keep at least 2 GB of RAM headroom free for smooth coding sessions and Linux workspace processes."
+        }
+      ],
+      "tryAction": {
+        "label": "Open Models store",
+        "routeTarget": "models"
+      }
+    },
+    {
+      "id": "interface-style-motion",
+      "category": "Models & Style",
+      "tag": "APPEARANCE",
+      "title": "Interface style: Material & Liquid glass",
+      "summary": "Choose between crisp Material 3 controls and translucent frosted surfaces with Motion tuning.",
+      "status": "published",
+      "sortOrder": 6,
+      "readMinutes": 2,
+      "whereToGo": "Settings → Appearance and theming",
+      "beforeYouStart": [],
+      "steps": [
+        {
+          "number": 1,
+          "title": "Pick Material or Liquid glass",
+          "detail": "Compare the live preview card at the top of Appearance settings. Liquid glass enables frosted depth, capsule toggles, and sliding segments; Material keeps standard flat M3 surfaces."
+        },
+        {
+          "number": 2,
+          "title": "Set Motion preference",
+          "detail": "Choose System (respects Android Reduce Motion), Full, or Reduced to tune spring bounce and blur."
+        }
+      ],
+      "callouts": [
+        {
+          "type": "TIP",
+          "title": "AMOLED & Wallpaper color",
+          "body": "Pair Material or Liquid glass with AMOLED true black mode or Android dynamic wallpaper colors anytime."
+        }
+      ],
+      "tryAction": {
+        "label": "Customize Appearance",
+        "routeTarget": "settings_theme"
+      }
+    },
+    {
+      "id": "notifications-privacy",
+      "category": "Modes & Safety",
+      "tag": "ALERTS",
+      "title": "Private alerts & background updates",
+      "summary": "Stay informed when tasks pause or finish away from screen without leaking chat text on lock screen.",
+      "status": "published",
+      "sortOrder": 7,
+      "readMinutes": 2,
+      "whereToGo": "Settings → Notifications",
+      "beforeYouStart": [],
+      "steps": [
+        {
+          "number": 1,
+          "title": "Quiet when viewing",
+          "detail": "BIT automatically suppresses OS notifications for whichever chat you currently have open."
+        },
+        {
+          "number": 2,
+          "title": "Lock screen privacy on by default",
+          "detail": "Locked devices only display neutral copy such as 'BIT needs your approval' unless you explicitly enable previews."
+        },
+        {
+          "number": 3,
+          "title": "Manage individual channels",
+          "detail": "Approvals, Plans, Finished runs, Errors, Downloads, and Live progress each use separate Android notification channels."
+        }
+      ],
+      "callouts": [
+        {
+          "type": "TRY_SAYING_THIS",
+          "title": "Multitask across chats",
+          "body": "Start a build in one chat, switch to another chat, and use the top banner or notification to allow steps without losing context."
+        }
+      ],
+      "tryAction": {
+        "label": "Open Notification settings",
+        "routeTarget": "settings_notifications"
+      }
+    },
+    {
+      "id": "draft-mcp-integrations",
+      "category": "Workspaces & Tools",
+      "tag": "DRAFT",
+      "title": "Connecting external MCP servers",
+      "summary": "Extend BIT with Model Context Protocol tools once configured in Settings.",
+      "status": "draft",
+      "sortOrder": 8,
+      "readMinutes": 3,
+      "whereToGo": "Settings → MCP servers",
+      "beforeYouStart": [
+        "Have an MCP server endpoint URL or stdio command ready."
+      ],
+      "steps": [
+        {
+          "number": 1,
+          "title": "Add an MCP endpoint",
+          "detail": "Open MCP servers and enter your server details."
+        }
+      ],
+      "callouts": [
+        {
+          "type": "GOOD_TO_KNOW",
+          "title": "Draft guide",
+          "body": "This lesson is marked draft and is hidden automatically from release builds."
+        }
+      ],
+      "tryAction": {
+        "label": "Open chat workspace",
+        "routeTarget": "chat"
+      }
+    },
+    {
+      "id": "draft-custom-skills",
+      "category": "Workspaces & Tools",
+      "tag": "DRAFT",
+      "title": "Importing custom agent skills",
+      "summary": "Install local Markdown or archive skills so BIT follows your project playbook.",
+      "status": "draft",
+      "sortOrder": 9,
+      "readMinutes": 3,
+      "whereToGo": "Settings → Agent skills",
+      "beforeYouStart": [],
+      "steps": [
+        {
+          "number": 1,
+          "title": "Import a SKILL.md bundle",
+          "detail": "Select your local skill archive to register specialized instructions."
+        }
+      ],
+      "callouts": [
+        {
+          "type": "GOOD_TO_KNOW",
+          "title": "Draft guide",
+          "body": "This lesson is marked draft and is excluded from production releases."
+        }
+      ],
+      "tryAction": {
+        "label": "Open chat workspace",
+        "routeTarget": "chat"
+      }
+    }
+  ]
+}

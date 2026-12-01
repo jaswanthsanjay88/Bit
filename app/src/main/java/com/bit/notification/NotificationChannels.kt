@@ -1,6 +1,7 @@
 package com.bit.notification
 
 import android.app.NotificationChannel
+import android.app.NotificationChannelGroup
 import android.app.NotificationManager
 import android.content.Context
 import android.util.Log
@@ -37,8 +38,25 @@ object NotificationChannels {
     /** Agent approvals & interactive question alerts */
     const val AGENT_ALERT = "agent_alert"
 
+    /** Dedicated channel: actions/questions awaiting user decision (High importance, sound/vibrate) */
+    const val AGENT_NEEDS_APPROVAL = "agent_needs_approval"
+
+    /** Dedicated channel: implementation plan ready for user review */
+    const val AGENT_PLAN_READY = "agent_plan_ready"
+
+    /** Dedicated channel: background run finished */
+    const val AGENT_RUN_FINISHED = "agent_run_finished"
+
+    /** Dedicated channel: background run failed or stopped unexpectedly */
+    const val AGENT_RUN_FAILED = "agent_run_failed"
+
+    /** Dedicated channel: long-running task live progress (Silent / Low importance) */
+    const val AGENT_LONG_RUN_PROGRESS = "agent_long_run_progress"
+
     /** General one-shot notifications (completion, errors) */
     const val GENERAL = "general"
+
+    const val GROUP_AGENT_TASKS = "bit_agent_group"
 
     // ── Public API ───────────────────────────────────────────────
 
@@ -50,6 +68,10 @@ object NotificationChannels {
     fun createAllChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE)
                 as? NotificationManager ?: return
+
+        manager.createNotificationChannelGroup(
+            NotificationChannelGroup(GROUP_AGENT_TASKS, "Agent & Tasks")
+        )
 
         val channels = listOf(
             NotificationChannel(
@@ -68,6 +90,7 @@ object NotificationChannels {
             ).apply {
                 description = "Shows download and extraction progress for AI models"
                 setShowBadge(false)
+                setSound(null, null)
             },
 
             NotificationChannel(
@@ -95,6 +118,60 @@ object NotificationChannels {
             ).apply {
                 description = "Active while the autonomous coding agent is running tasks"
                 setShowBadge(false)
+                group = GROUP_AGENT_TASKS
+            },
+
+            NotificationChannel(
+                AGENT_LONG_RUN_PROGRESS,
+                "Long-Run Progress",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Silent live progress while a task runs in the background"
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+                group = GROUP_AGENT_TASKS
+            },
+
+            NotificationChannel(
+                AGENT_NEEDS_APPROVAL,
+                "Approvals & Questions",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Tasks paused waiting for your approval or answer"
+                enableVibration(true)
+                setShowBadge(true)
+                group = GROUP_AGENT_TASKS
+            },
+
+            NotificationChannel(
+                AGENT_PLAN_READY,
+                "Plan Ready",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Alerts when an implementation plan is ready for review"
+                setShowBadge(true)
+                group = GROUP_AGENT_TASKS
+            },
+
+            NotificationChannel(
+                AGENT_RUN_FINISHED,
+                "Run Finished",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Alerts when a background task finishes"
+                setShowBadge(true)
+                group = GROUP_AGENT_TASKS
+            },
+
+            NotificationChannel(
+                AGENT_RUN_FAILED,
+                "Run Failed or Stopped",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Alerts when a background task encounters an error"
+                setShowBadge(true)
+                group = GROUP_AGENT_TASKS
             },
 
             NotificationChannel(
@@ -105,6 +182,7 @@ object NotificationChannels {
                 description = "Urgent approvals and questions requiring your decision"
                 enableVibration(true)
                 setShowBadge(true)
+                group = GROUP_AGENT_TASKS
             },
 
             NotificationChannel(

@@ -229,18 +229,12 @@ fun NoteDetailScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {},
-                navigationIcon = {
-                    IconButton(onClick = {
-                        haptics.pop()
-                        onBackClick()
-                    }) {
-                        Icon(TnIcons.ArrowLeft, contentDescription = "Back", tint = textSecondary)
-                    }
-                },
+            com.bit.ui.components.BitHeaderRow(
+                title = "",
+                onBack = onBackClick,
+                backIcon = TnIcons.ArrowLeft,
+                backgroundColor = Color.Transparent,
                 actions = {
-                    // Preview / Edit Toggle Chip
                     FilterChip(
                         selected = isPreviewMode,
                         onClick = {
@@ -268,35 +262,35 @@ fun NoteDetailScreen(
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     )
-                    Spacer(Modifier.width(8.dp))
-                    // Save Action
-                    IconButton(onClick = {
-                        haptics.success()
-                        performSave()
-                        Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
-                    }) {
-                        Icon(TnIcons.Download, contentDescription = "Save", tint = textSecondary, modifier = Modifier.size(20.dp))
-                    }
-                    // Delete Action
+                    com.bit.ui.components.FloatingGlassCircleButton(
+                        icon = TnIcons.Download,
+                        contentDescription = "Save",
+                        onClick = {
+                            haptics.success()
+                            performSave()
+                            Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
+                        }
+                    )
                     val activeNoteId = currentNoteId ?: existingNote?.id
                     if (activeNoteId != null) {
-                        IconButton(onClick = {
-                            haptics.thud()
-                            isDeleted = true
-                            val noteToDelete = existingNote ?: MemoryNote(
-                                id = activeNoteId,
-                                title = title,
-                                content = markdownContent,
-                                filePath = currentFilePath
-                            )
-                            viewModel.deleteNote(noteToDelete)
-                            onBackClick()
-                        }) {
-                            Icon(TnIcons.Trash, contentDescription = "Delete", tint = textSecondary, modifier = Modifier.size(20.dp))
-                        }
+                        com.bit.ui.components.FloatingGlassCircleButton(
+                            icon = TnIcons.Trash,
+                            contentDescription = "Delete",
+                            onClick = {
+                                haptics.thud()
+                                isDeleted = true
+                                val noteToDelete = existingNote ?: MemoryNote(
+                                    id = activeNoteId,
+                                    title = title,
+                                    content = markdownContent,
+                                    filePath = currentFilePath
+                                )
+                                viewModel.deleteNote(noteToDelete)
+                                onBackClick()
+                            }
+                        )
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                }
             )
         },
         containerColor = surfaceBg

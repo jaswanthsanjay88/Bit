@@ -89,37 +89,23 @@ fun TaskListView(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "Tasks",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBackClick) {
-                        Icon(TnIcons.ArrowLeft, contentDescription = "Back")
-                    }
-                },
+            com.bit.ui.components.BitHeaderRow(
+                title = "Tasks",
+                onBack = onBackClick,
+                backIcon = TnIcons.ArrowLeft,
+                backgroundColor = MaterialTheme.colorScheme.background,
                 actions = {
-                    Row(
-                        modifier = Modifier.padding(end = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        FilterChip(
-                            selected = !isBoardView,
-                            onClick = { isBoardView = false },
-                            label = { Text("List") }
-                        )
-                        FilterChip(
-                            selected = isBoardView,
-                            onClick = { isBoardView = true },
-                            label = { Text("Board") }
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                    FilterChip(
+                        selected = !isBoardView,
+                        onClick = { isBoardView = false },
+                        label = { Text("List") }
+                    )
+                    FilterChip(
+                        selected = isBoardView,
+                        onClick = { isBoardView = true },
+                        label = { Text("Board") }
+                    )
+                }
             )
         },
         containerColor = MaterialTheme.colorScheme.background
@@ -277,11 +263,10 @@ private fun TaskRow(
                 }
             )
 
-            Text(
+            com.bit.ui.components.AnimatedStrikeText(
                 text = task.title,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None
-                ),
+                isCompleted = isDone,
+                style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = if (isDone) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),

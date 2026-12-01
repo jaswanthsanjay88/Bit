@@ -3,23 +3,47 @@ package com.bit.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButtonDefaults
@@ -32,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,12 +64,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -63,6 +92,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bit.ui.icons.TnIcons
 import com.bit.ui.theme.MapleMonoFontFamily
+import com.bit.ui.theme.extendedColors
 import com.bit.global.Standards
 
 // ── Backward-compat composition local ──
@@ -77,6 +107,17 @@ val LocalCodeHighlightEnabled = compositionLocalOf { true }
 val LocalCitationHandler = compositionLocalOf<((Int) -> Unit)?> { null }
 
 /**
+ * Valid 1-based source indices for inline citation chips [n] in web search answers.
+ * When non-null, valid [n] render as circular citation chips and out-of-range markers are hidden.
+ */
+val LocalValidCitationIndices = compositionLocalOf<Set<Int>?> { null }
+
+/**
+ * Publisher display names keyed by 1-based source index for citation chip accessibility labels.
+ */
+val LocalCitationPublishers = compositionLocalOf<Map<Int, String>> { emptyMap() }
+
+/**
  * Colors extracted once from MaterialTheme — passed to non-composable formatters
  * to avoid reading theme state inside every Text().
  */
@@ -85,7 +126,8 @@ data class InlineColors(
     val codeBg: Color,
     val codeTextColor: Color = Color.Unspecified,
     val highlightBg: Color,
-    val mathColor: Color
+    val mathColor: Color,
+    val boldTextColor: Color = Color.Unspecified
 )
 
 // ── Global Markdown LRU Cache (Fast 120fps Scroll Recycled View Cache) ──
@@ -112,14 +154,50 @@ internal object MarkdownCache {
         synchronized(parsedContentCache) {
             parsedContentCache.get(processed)?.let { return it }
         }
-        val parsed = parseMarkdown(processed)
-        synchronized(parsedContentCache) {
-            parsedContentCache.put(processed, parsed)
+
+        val boundary = findFinishedBlockBoundary(processed)
+        val elements = if (boundary > 0 && boundary < processed.length) {
+            val finishedPrefix = processed.substring(0, boundary)
+            val activeSuffix = processed.substring(boundary)
+            val finishedElements = getOrParse(finishedPrefix)
+            val activeElements = parseMarkdown(activeSuffix)
+            finishedElements + activeElements
+        } else {
+            parseMarkdown(processed)
         }
-        return parsed
+
+        synchronized(parsedContentCache) {
+            parsedContentCache.put(processed, elements)
+        }
+        return elements
     }
 
-    fun getOrBuildInline(text: String, colors: InlineColors, citationHandler: ((Int) -> Unit)?): AnnotatedString {
+    private fun findFinishedBlockBoundary(text: String): Int {
+        var lastBoundary = -1
+        var fenceCount = 0
+        var i = 0
+        while (i < text.length - 1) {
+            if (i + 2 < text.length && text[i] == '`' && text[i + 1] == '`' && text[i + 2] == '`') {
+                fenceCount++
+                i += 3
+                continue
+            }
+            if (fenceCount % 2 == 0) {
+                if (text[i] == '\n' && text[i + 1] == '\n') {
+                    lastBoundary = i + 2
+                }
+            }
+            i++
+        }
+        return lastBoundary
+    }
+
+    fun getOrBuildInline(
+        text: String,
+        colors: InlineColors,
+        citationHandler: ((Int) -> Unit)?,
+        validCitationIndices: Set<Int>? = null
+    ): AnnotatedString {
         if (text.isEmpty()) return AnnotatedString("")
         val key = java.util.Objects.hash(
             text,
@@ -127,12 +205,14 @@ internal object MarkdownCache {
             colors.codeTextColor.value.toLong(),
             colors.highlightBg.value.toLong(),
             colors.mathColor.value.toLong(),
-            citationHandler != null
+            colors.boldTextColor.value.toLong(),
+            citationHandler != null,
+            validCitationIndices
         )
         synchronized(inlineFormatCache) {
             inlineFormatCache.get(key)?.let { return it }
         }
-        val built = buildInlineFormatted(text, colors, citationHandler)
+        val built = buildInlineFormatted(text, colors, citationHandler, validCitationIndices)
         synchronized(inlineFormatCache) {
             inlineFormatCache.put(key, built)
         }
@@ -147,32 +227,44 @@ internal object MarkdownCache {
     }
 }
 
+fun prewarmMarkdownText(raw: String) = MarkdownCache.prewarm(raw)
+
 /**
  * Full markdown renderer for completed (non-streaming) messages.
  * Parses text into elements and renders each with appropriate styling.
  * Result is cached by [text] — instant O(1) cache hits when recycled during scrolling.
  */
 @Composable
-fun MarkdownText(text: String, modifier: Modifier = Modifier) {
+fun MarkdownText(
+    text: String,
+    modifier: Modifier = Modifier,
+    mutedBody: Boolean = false
+) {
     val processedText = remember(text) { MarkdownCache.getOrPreprocess(text) }
     val parsedContent = remember(processedText) { MarkdownCache.getOrParse(processedText) }
     val isDark = com.bit.ui.theme.LocalDarkMode.current
     val surfaceContainer = MaterialTheme.colorScheme.surfaceContainerHighest
     val onSurface = MaterialTheme.colorScheme.onSurface
-    val primary = MaterialTheme.colorScheme.primary
-    val colors = remember(isDark, surfaceContainer, onSurface, primary) {
+    val primary = if (mutedBody) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+    val colors = remember(isDark, surfaceContainer, onSurface, primary, mutedBody) {
         InlineColors(
             codeBg = if (isDark) surfaceContainer.copy(alpha = 0.65f) else surfaceContainer.copy(alpha = 0.85f),
             codeTextColor = onSurface,
             highlightBg = primary.copy(alpha = 0.25f),
-            mathColor = primary
+            mathColor = primary,
+            boldTextColor = if (mutedBody) onSurface else Color.Unspecified
         )
     }
+    val bodyColor = if (mutedBody) MaterialTheme.colorScheme.onSurfaceVariant else onSurface.copy(alpha = 0.98f)
     Column(
-        modifier = modifier.padding(horizontal = Standards.SpacingXs),
+        modifier = modifier.padding(horizontal = if (mutedBody) 0.dp else Standards.SpacingXs),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        parsedContent.forEach { element -> MarkdownElementView(element, colors) }
+        parsedContent.forEachIndexed { index, element ->
+            androidx.compose.runtime.key(index) {
+                MarkdownElementView(element, colors, bodyColor = bodyColor)
+            }
+        }
     }
 }
 
@@ -247,6 +339,7 @@ internal sealed class MarkdownElement {
     data class Heading5(val text: String) : MarkdownElement()
     data class Heading6(val text: String) : MarkdownElement()
     data class Body(val text: String) : MarkdownElement()
+    data class ChecklistItem(val text: String, val checked: Boolean, val level: Int = 0) : MarkdownElement()
     data class BulletPoint(val text: String, val level: Int = 0) : MarkdownElement()
     data class NumberedPoint(val text: String, val number: String) : MarkdownElement()
     data class Quote(val text: String, val level: Int = 1) : MarkdownElement()
@@ -270,6 +363,7 @@ private fun parseMarkdownCached(text: String): List<MarkdownElement> {
     return MarkdownCache.getOrParse(text)
 }
 
+private val CHECKLIST_REGEX = Regex("^\\s*[+\\-*]\\s+\\[([ xX])\\]\\s+(.*)$")
 private val BULLET_REGEX = Regex("^\\s*[+\\-*]\\s+.+")
 private val NUMBERED_REGEX = Regex("^\\d+\\.\\s+.+")
 private val TABLE_SEP_REGEX = Regex("^:?-{1,}:?$")
@@ -357,24 +451,21 @@ internal fun parseMarkdown(text: String): List<MarkdownElement> {
                 }
             }
 
-            // Fenced code block
+            // Fenced code block (must have a closing ``` to style as monospace code; unclosed fences render as body text)
             line.trimStart().startsWith("```") -> {
-                val language = line.trimStart().removePrefix("```").trim()
-                val codeLines = mutableListOf<String>()
-                i++
-                while (i < lines.size && !lines[i].trimStart().startsWith("```")) { codeLines.add(lines[i]); i++ }
-                elements.add(MarkdownElement.CodeBlock(codeLines.joinToString("\n"), language))
-            }
-
-            // Indented code block
-            line.trimStart().startsWith("    ") && line.trim().isNotEmpty() -> {
-                val codeLines = mutableListOf<String>()
-                while (i < lines.size && (lines[i].trimStart().startsWith("    ") || lines[i].isBlank())) {
-                    if (lines[i].trim().isNotEmpty()) codeLines.add(lines[i].removePrefix("    "))
+                val closeIdx = ((i + 1) until lines.size).firstOrNull { lines[it].trimStart().startsWith("```") }
+                if (closeIdx != null) {
+                    val language = line.trimStart().removePrefix("```").trim()
+                    val codeLines = mutableListOf<String>()
                     i++
+                    while (i < closeIdx) {
+                        codeLines.add(lines[i])
+                        i++
+                    }
+                    elements.add(MarkdownElement.CodeBlock(codeLines.joinToString("\n"), language))
+                } else {
+                    elements.add(MarkdownElement.Body(line))
                 }
-                i--
-                elements.add(MarkdownElement.CodeBlock(codeLines.joinToString("\n"), ""))
             }
 
             // Headings
@@ -384,6 +475,16 @@ internal fun parseMarkdown(text: String): List<MarkdownElement> {
             line.startsWith("### ") -> elements.add(MarkdownElement.Heading3(line.removePrefix("### ")))
             line.startsWith("## ") -> elements.add(MarkdownElement.Heading2(line.removePrefix("## ")))
             line.startsWith("# ") -> elements.add(MarkdownElement.Heading1(line.removePrefix("# ")))
+
+            // Checklist items (- [ ] / - [x])
+            line.matches(CHECKLIST_REGEX) -> {
+                val m = CHECKLIST_REGEX.find(line)
+                if (m != null) {
+                    val level = line.takeWhile { it == ' ' }.length / 2
+                    val isChecked = m.groupValues[1].equals("x", ignoreCase = true)
+                    elements.add(MarkdownElement.ChecklistItem(m.groupValues[2], isChecked, level))
+                }
+            }
 
             // Bullet points
             line.matches(BULLET_REGEX) -> {
@@ -402,12 +503,11 @@ internal fun parseMarkdown(text: String): List<MarkdownElement> {
                 elements.add(MarkdownElement.Quote(line.substring(level).trim(), level))
             }
 
-            // Table
-            line.startsWith("|") && i + 1 < lines.size && isTableSeparator(lines[i + 1]) -> {
+            // Table (supports leading-pipe or bare-pipe rows)
+            line.contains("|") && i + 1 < lines.size && isTableSeparator(lines[i + 1]) -> {
                 val headers = parseTableRow(line)
                 i++ // skip to separator
-                val alignments = lines[i].split("|").filter { it.isNotBlank() }.map { cell ->
-                    val t = cell.trim()
+                val alignments = parseTableRow(lines[i]).map { t ->
                     when {
                         t.startsWith(":") && t.endsWith(":") -> MarkdownElement.Table.Alignment.CENTER
                         t.endsWith(":") -> MarkdownElement.Table.Alignment.RIGHT
@@ -416,8 +516,9 @@ internal fun parseMarkdown(text: String): List<MarkdownElement> {
                 }
                 i++
                 val rows = mutableListOf<List<String>>()
-                while (i < lines.size && lines[i].trimStart().startsWith("|")) {
+                while (i < lines.size && lines[i].isNotBlank() && lines[i].contains("|") && !isTableSeparator(lines[i])) {
                     val row = parseTableRow(lines[i])
+                    if (row.size == 1 && !lines[i].trimStart().startsWith("|")) break
                     val normalized = when {
                         row.size < headers.size -> row + List(headers.size - row.size) { "" }
                         row.size > headers.size -> row.take(headers.size)
@@ -448,12 +549,40 @@ internal fun parseMarkdown(text: String): List<MarkdownElement> {
 private fun isTableSeparator(line: String): Boolean {
     val trimmed = line.trim()
     if (!trimmed.contains("|")) return false
-    val cells = trimmed.split("|").filter { it.isNotBlank() }
-    return cells.isNotEmpty() && cells.all { it.trim().matches(TABLE_SEP_REGEX) }
+    val cells = parseTableRow(trimmed).filter { it.isNotBlank() }
+    return cells.isNotEmpty() && cells.all { it.matches(TABLE_SEP_REGEX) }
 }
 
-private fun parseTableRow(line: String): List<String> =
-    line.trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
+private fun parseTableRow(line: String): List<String> {
+    val trimmed = line.trim().removePrefix("|").removeSuffix("|")
+    if (trimmed.isEmpty()) return emptyList()
+    val cells = mutableListOf<String>()
+    val sb = StringBuilder()
+    var inCode = false
+    var i = 0
+    while (i < trimmed.length) {
+        val ch = trimmed[i]
+        when {
+            ch == '\\' && i + 1 < trimmed.length && trimmed[i + 1] == '|' -> {
+                sb.append('|')
+                i += 2
+                continue
+            }
+            ch == '`' -> {
+                inCode = !inCode
+                sb.append(ch)
+            }
+            ch == '|' && !inCode -> {
+                cells.add(sb.toString().trim())
+                sb.setLength(0)
+            }
+            else -> sb.append(ch)
+        }
+        i++
+    }
+    cells.add(sb.toString().trim())
+    return cells
+}
 
 // ── Inline formatting ──
 
@@ -478,7 +607,8 @@ private fun findStarClose(text: String, from: Int): Int {
 internal fun buildInlineFormatted(
     text: String,
     colors: InlineColors,
-    onCitationClick: ((Int) -> Unit)? = null
+    onCitationClick: ((Int) -> Unit)? = null,
+    validCitationIndices: Set<Int>? = null
 ): AnnotatedString = buildAnnotatedString {
     var i = 0
     val chars = text.toCharArray()
@@ -488,7 +618,7 @@ internal fun buildInlineFormatted(
             i + 2 < chars.size && chars[i] == '*' && chars[i + 1] == '*' && chars[i + 2] == '*' -> {
                 val end = text.indexOf("***", i + 3)
                 if (end != -1) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic, color = colors.boldTextColor)) {
                         append(buildInlineFormatted(text.substring(i + 3, end), colors, onCitationClick))
                     }; i = end + 3
                 } else { append(chars[i]); i++ }
@@ -497,7 +627,7 @@ internal fun buildInlineFormatted(
             i + 1 < chars.size && chars[i] == '*' && chars[i + 1] == '*' -> {
                 val end = findStarClose(text, i + 2)
                 if (end != -1) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.boldTextColor)) {
                         append(buildInlineFormatted(text.substring(i + 2, end), colors, onCitationClick))
                     }; i = end + 2
                 } else { append(chars[i]); i++ }
@@ -506,7 +636,7 @@ internal fun buildInlineFormatted(
             i + 1 < chars.size && chars[i] == '_' && chars[i + 1] == '_' -> {
                 val end = text.indexOf("__", i + 2)
                 if (end != -1) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.boldTextColor)) {
                         append(buildInlineFormatted(text.substring(i + 2, end), colors, onCitationClick))
                     }; i = end + 2
                 } else { append(chars[i]); i++ }
@@ -619,12 +749,17 @@ internal fun buildInlineFormatted(
                     append(chars[i]); i++
                 }
             }
-            // Citation `[1]`, `[2]`, `[id]` (plain superscript with tap-to-expand / highlight)
+            // Citation `[1]`, `[2]`: when validCitationIndices is provided, render inline chip or hide invalid marker
             chars[i] == '[' && text.indexOf(']', i + 1).let { it in (i + 2)..(i + 6) } -> {
                 val closeIdx = text.indexOf(']', i + 1)
                 val citation = text.substring(i + 1, closeIdx)
                 val citationNum = citation.toIntOrNull()
-                if (citationNum != null) {
+                if (citationNum != null && validCitationIndices != null) {
+                    if (citationNum in validCitationIndices) {
+                        appendInlineContent("cite_$citationNum", "[$citation]")
+                    }
+                    i = closeIdx + 1
+                } else if (citationNum != null) {
                     val startPos = length
                     withStyle(SpanStyle(
                         fontSize = 10.5.sp,
@@ -663,25 +798,120 @@ internal fun buildInlineFormatted(
 @Composable
 private fun cachedInlineFormatting(text: String, colors: InlineColors): AnnotatedString {
     val citationHandler = LocalCitationHandler.current
-    return remember(text, colors, citationHandler) {
-        MarkdownCache.getOrBuildInline(text, colors, citationHandler)
+    val validIndices = LocalValidCitationIndices.current
+    return remember(text, colors, citationHandler, validIndices) {
+        MarkdownCache.getOrBuildInline(text, colors, citationHandler, validIndices)
+    }
+}
+
+@Composable
+private fun rememberCitationInlineContent(): Map<String, InlineTextContent> {
+    val validIndices = LocalValidCitationIndices.current ?: return emptyMap()
+    if (validIndices.isEmpty()) return emptyMap()
+    val citationHandler = LocalCitationHandler.current
+    val publishers = LocalCitationPublishers.current
+    val scheme = MaterialTheme.colorScheme
+    return remember(validIndices, publishers, citationHandler, scheme.primaryContainer, scheme.onPrimaryContainer) {
+        validIndices.associate { idx ->
+            val pub = publishers[idx]?.takeIf { it.isNotBlank() } ?: "source"
+            val desc = "Source $idx, $pub, opens source details"
+            "cite_$idx" to InlineTextContent(
+                placeholder = Placeholder(
+                    width = 24.sp,
+                    height = 22.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(24.dp)
+                        .height(22.dp)
+                        .clip(CircleShape)
+                        .clickable { citationHandler?.invoke(idx) }
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = desc
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(16.dp)
+                            .height(16.dp)
+                            .clip(CircleShape)
+                            .background(scheme.surfaceContainerHighest)
+                            .border(0.5.dp, scheme.outlineVariant, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = idx.toString(),
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
 // ── Element renderers ──
 
 @Composable
-private fun MarkdownElementView(element: MarkdownElement, colors: InlineColors) {
+private fun MarkdownElementView(
+    element: MarkdownElement,
+    colors: InlineColors,
+    bodyColor: Color = Color.Unspecified
+) {
+    val resolvedBody = if (bodyColor == Color.Unspecified) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.98f) else bodyColor
     when (element) {
-        is MarkdownElement.Heading1 -> HeadingText(element.text, colors, 22.sp, FontWeight.Bold, 4.dp)
-        is MarkdownElement.Heading2 -> HeadingText(element.text, colors, 20.sp, FontWeight.SemiBold, 3.dp)
-        is MarkdownElement.Heading3 -> HeadingText(element.text, colors, 17.sp, FontWeight.SemiBold, 2.dp)
-        is MarkdownElement.Heading4 -> HeadingText(element.text, colors, 15.sp, FontWeight.Medium, 2.dp)
-        is MarkdownElement.Heading5 -> HeadingText(element.text, colors, 14.sp, FontWeight.Medium, 1.dp)
-        is MarkdownElement.Heading6 -> HeadingText(element.text, colors, 13.sp, FontWeight.Medium, 1.dp, 0.87f)
-        is MarkdownElement.Body -> BodyText(element.text, colors)
-        is MarkdownElement.BulletPoint -> BulletPointView(element.text, element.level, colors)
-        is MarkdownElement.NumberedPoint -> NumberedPointView(element.text, element.number, colors)
+        is MarkdownElement.Heading1 -> HeadingText(
+            element.text,
+            colors,
+            MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            4.dp
+        )
+        is MarkdownElement.Heading2 -> HeadingText(
+            element.text,
+            colors,
+            MaterialTheme.typography.titleLarge.copy(
+                fontSize = MaterialTheme.typography.titleLarge.fontSize * 0.86f,
+                lineHeight = MaterialTheme.typography.titleLarge.lineHeight * 0.88f,
+                fontWeight = FontWeight.Bold
+            ),
+            3.dp
+        )
+        is MarkdownElement.Heading3 -> HeadingText(
+            element.text,
+            colors,
+            MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            2.dp
+        )
+        is MarkdownElement.Heading4 -> HeadingText(
+            element.text,
+            colors,
+            MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+            2.dp
+        )
+        is MarkdownElement.Heading5 -> HeadingText(
+            element.text,
+            colors,
+            MaterialTheme.typography.titleSmall,
+            1.dp
+        )
+        is MarkdownElement.Heading6 -> HeadingText(
+            element.text,
+            colors,
+            MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+            1.dp,
+            0.87f
+        )
+        is MarkdownElement.Body -> BodyText(element.text, colors, resolvedBody)
+        is MarkdownElement.ChecklistItem -> ChecklistItemView(element.text, element.checked, element.level, colors, resolvedBody)
+        is MarkdownElement.BulletPoint -> BulletPointView(element.text, element.level, colors, resolvedBody)
+        is MarkdownElement.NumberedPoint -> NumberedPointView(element.text, element.number, colors, resolvedBody)
         is MarkdownElement.Quote -> BlockQuoteView(element.text, element.level, colors)
         is MarkdownElement.CodeBlock -> CodeBlockView(element.code, element.language)
         is MarkdownElement.InlineCode -> InlineCodeView(element.text)
@@ -697,73 +927,115 @@ private fun MarkdownElementView(element: MarkdownElement, colors: InlineColors) 
 
 @Composable
 private fun HeadingText(
-    text: String, colors: InlineColors,
-    fontSize: androidx.compose.ui.unit.TextUnit, fontWeight: FontWeight,
-    verticalPad: androidx.compose.ui.unit.Dp, alpha: Float = 1f
+    text: String,
+    colors: InlineColors,
+    style: TextStyle,
+    verticalPad: androidx.compose.ui.unit.Dp,
+    alpha: Float = 1f
 ) {
     Text(
         text = cachedInlineFormatting(text, colors),
-        style = MaterialTheme.typography.titleLarge,
-        fontSize = fontSize,
-        fontWeight = fontWeight,
+        inlineContent = rememberCitationInlineContent(),
+        style = style,
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
         modifier = Modifier.padding(vertical = verticalPad)
     )
 }
 
 @Composable
-private fun BodyText(text: String, colors: InlineColors) {
+private fun BodyText(text: String, colors: InlineColors, bodyColor: Color) {
+    val lineSpacing = com.bit.ui.theme.LocalChatLayoutPrefs.current.lineSpacingMultiplier
+    val baseStyle = MaterialTheme.typography.bodyLarge
     Text(
         text = cachedInlineFormatting(text, colors),
-        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 24.sp),
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.98f),
-        lineHeight = 24.sp,
-        letterSpacing = 0.15.sp
+        inlineContent = rememberCitationInlineContent(),
+        style = baseStyle.copy(lineHeight = (baseStyle.fontSize.value * lineSpacing).sp),
+        color = bodyColor
     )
 }
 
 @Composable
-private fun BulletPointView(text: String, level: Int, colors: InlineColors) {
+private fun ChecklistItemView(
+    text: String,
+    checked: Boolean,
+    level: Int,
+    colors: InlineColors,
+    bodyColor: Color
+) {
+    val scheme = MaterialTheme.colorScheme
+    val lineSpacing = com.bit.ui.theme.LocalChatLayoutPrefs.current.lineSpacingMultiplier
+    val baseStyle = MaterialTheme.typography.bodyLarge
+    val textStyle = baseStyle.copy(lineHeight = (baseStyle.fontSize.value * lineSpacing).sp)
     Row(
-        modifier = Modifier.padding(start = (12 + level * 12).dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier.padding(start = (8 + level * 12).dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top
     ) {
-        Text(
-            text = "\u2022",
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(top = 1.dp)
+        androidx.compose.material3.Icon(
+            imageVector = if (checked) TnIcons.Check else TnIcons.CircleCheck,
+            contentDescription = if (checked) "Completed" else "Recommended",
+            tint = if (checked) scheme.tertiary else scheme.onSurfaceVariant,
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .width(16.dp)
+                .height(16.dp)
         )
-        Text(
-            text = cachedInlineFormatting(text, colors),
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 24.sp),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.98f),
-            lineHeight = 24.sp,
-            letterSpacing = 0.15.sp,
+        AnimatedStrikeText(
+            text = text,
+            isCompleted = checked,
+            color = if (checked) scheme.onSurfaceVariant else bodyColor,
+            style = textStyle,
             modifier = Modifier.weight(1f)
         )
     }
 }
 
 @Composable
-private fun NumberedPointView(text: String, number: String, colors: InlineColors) {
+private fun BulletPointView(text: String, level: Int, colors: InlineColors, bodyColor: Color) {
+    val lineSpacing = com.bit.ui.theme.LocalChatLayoutPrefs.current.lineSpacingMultiplier
+    val baseStyle = MaterialTheme.typography.bodyLarge
+    val textStyle = baseStyle.copy(lineHeight = (baseStyle.fontSize.value * lineSpacing).sp)
+    Row(
+        modifier = Modifier.padding(start = (12 + level * 12).dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "\u2022",
+            style = textStyle,
+            color = MaterialTheme.colorScheme.tertiary,
+            modifier = Modifier.padding(top = 1.dp)
+        )
+        Text(
+            text = cachedInlineFormatting(text, colors),
+            inlineContent = rememberCitationInlineContent(),
+            style = textStyle,
+            color = bodyColor,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun NumberedPointView(text: String, number: String, colors: InlineColors, bodyColor: Color) {
+    val lineSpacing = com.bit.ui.theme.LocalChatLayoutPrefs.current.lineSpacingMultiplier
+    val baseStyle = MaterialTheme.typography.bodyLarge
+    val textStyle = baseStyle.copy(lineHeight = (baseStyle.fontSize.value * lineSpacing).sp)
     Row(
         modifier = Modifier.padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
             text = "$number.",
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+            style = textStyle,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.90f),
             modifier = Modifier.padding(top = 1.dp)
         )
         Text(
             text = cachedInlineFormatting(text, colors),
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 24.sp),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.98f),
-            lineHeight = 24.sp,
-            letterSpacing = 0.15.sp,
+            inlineContent = rememberCitationInlineContent(),
+            style = textStyle,
+            color = bodyColor,
             modifier = Modifier.weight(1f)
         )
     }
@@ -788,9 +1060,8 @@ private fun BlockQuoteView(text: String, level: Int, colors: InlineColors) {
         )
         Text(
             text = cachedInlineFormatting(text, colors),
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 23.5.sp),
+            style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.98f),
-            lineHeight = 23.5.sp,
             modifier = Modifier.weight(1f)
         )
     }
@@ -800,9 +1071,11 @@ private fun BlockQuoteView(text: String, level: Int, colors: InlineColors) {
 private fun InlineCodeView(text: String) {
     Text(
         text = text,
-        fontFamily = MapleMonoFontFamily,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Medium,
+        style = MaterialTheme.typography.bodySmall.copy(
+            fontFamily = MapleMonoFontFamily,
+            fontSize = MaterialTheme.typography.bodySmall.fontSize * 1.04f,
+            fontWeight = FontWeight.Medium
+        ),
         color = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier
             .clip(MaterialTheme.shapes.extraSmall)
@@ -811,23 +1084,103 @@ private fun InlineCodeView(text: String) {
     )
 }
 
-// ── Code block (collapsed by default) ──
+// ── Code block (hairline border, line-number gutter, harmonized M3 syntax, wrap toggle, off-main-thread highlight) ──
+
+private val codeHighlightCache = android.util.LruCache<Int, AnnotatedString>(240)
+
+private data class SnippetHeaderMeta(
+    val syntaxLanguage: String,
+    val filePath: String?,
+    val startLine: Int,
+    val endLine: Int?
+)
+
+private fun parseCodeBlockSnippetHeader(rawHeader: String, lineCount: Int): SnippetHeaderMeta {
+    val trimmed = rawHeader.trim()
+    val rangeMatch = Regex("""(?:^|\s)([^\s:]+\.[A-Za-z0-9_]+):(\d+)(?:-(\d+))?""").find(trimmed)
+    val lnMatch = Regex("""(?:^|\s)Ln\s*(\d+)(?:-(\d+))?""", RegexOption.IGNORE_CASE).find(trimmed)
+    return if (rangeMatch != null) {
+        val path = rangeMatch.groupValues[1]
+        val start = rangeMatch.groupValues[2].toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val end = rangeMatch.groupValues[3].toIntOrNull() ?: (start + lineCount - 1)
+        val lang = trimmed.substringBefore(rangeMatch.value).trim().ifBlank { path.substringAfterLast('.', "") }
+        SnippetHeaderMeta(lang, path, start, end)
+    } else if (lnMatch != null) {
+        val start = lnMatch.groupValues[1].toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val end = lnMatch.groupValues[2].toIntOrNull() ?: (start + lineCount - 1)
+        val tokens = trimmed.replace(lnMatch.value, "").trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val path = tokens.firstOrNull { it.contains('/') || it.contains('.') }
+        val lang = tokens.firstOrNull { it != path } ?: path?.substringAfterLast('.', "") ?: ""
+        SnippetHeaderMeta(lang, path, start, end)
+    } else {
+        val lang = trimmed.split(Regex("\\s+")).firstOrNull().orEmpty()
+        SnippetHeaderMeta(lang, null, 1, null)
+    }
+}
 
 @Composable
 private fun CodeBlockView(code: String, language: String) {
-    var isExpanded by remember(code) {
-        mutableStateOf(true)
-    }
+    var wordWrap by remember(code) { mutableStateOf(false) }
+    var showAll by remember(code) { mutableStateOf(false) }
     val context = LocalContext.current
+    val openEditor = com.bit.ui.screen.workspace.LocalOpenEditor.current
+    val scheme = MaterialTheme.colorScheme
+    val ext = MaterialTheme.extendedColors
     val isDark = com.bit.ui.theme.LocalDarkMode.current
 
-    val containerColor = if (isDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer
-    val headerColor = if (isDark) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainerHigh
-    val contentColor = MaterialTheme.colorScheme.onSurface
-    val mutedColor = contentColor.copy(alpha = 0.75f)
-    val borderColor = if (isDark) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-    val shape = RoundedCornerShape(14.dp)
-    val lineCount = remember(code) { code.count { it == '\n' } + 1 }
+    val borderColor = scheme.outlineVariant
+    val containerColor = scheme.surfaceContainerLowest
+    val contentColor = scheme.onSurface
+    val mutedColor = scheme.onSurfaceVariant
+    val shape = RoundedCornerShape(16.dp)
+    val allLines = remember(code) { code.lines() }
+    val lineCount = allLines.size
+    val meta = remember(language, lineCount) { parseCodeBlockSnippetHeader(language, lineCount) }
+    val effectiveLang = meta.syntaxLanguage
+    val startLineNum = meta.startLine
+    val needsShowAll = lineCount > 24
+    val visibleCode = remember(code, showAll, needsShowAll) {
+        if (!needsShowAll || showAll) code else allLines.take(18).joinToString("\n")
+    }
+    val visibleLineCount = if (!needsShowAll || showAll) lineCount else 18
+
+    val m3SyntaxTheme = remember(scheme, ext, isDark) {
+        object : SyntaxHighlightTheme {
+            override val name = "Material3Harmonized"
+            override val background = containerColor
+            override val lineNumberColor = mutedColor
+            override val defaultColor = contentColor
+            override fun colorFor(token: CodeTokenType): Color = when (token) {
+                CodeTokenType.Keyword -> scheme.primary
+                CodeTokenType.String -> ext.positive
+                CodeTokenType.Comment -> mutedColor
+                CodeTokenType.Number -> ext.warning
+                CodeTokenType.Function -> scheme.tertiary
+                CodeTokenType.Type -> scheme.secondary
+                CodeTokenType.Operator -> scheme.primary
+                CodeTokenType.Annotation -> ext.warning
+                CodeTokenType.Punctuation -> mutedColor
+                CodeTokenType.Property -> scheme.tertiary
+                CodeTokenType.Default -> contentColor
+            }
+        }
+    }
+
+    val cacheKey = remember(visibleCode, effectiveLang, m3SyntaxTheme) {
+        visibleCode.hashCode() * 31 + effectiveLang.hashCode() * 17 + m3SyntaxTheme.defaultColor.hashCode() + m3SyntaxTheme.colorFor(CodeTokenType.Keyword).hashCode()
+    }
+    val highlightedState = androidx.compose.runtime.produceState<AnnotatedString?>(
+        initialValue = synchronized(codeHighlightCache) { codeHighlightCache.get(cacheKey) },
+        key1 = cacheKey
+    ) {
+        if (value == null && effectiveLang.isNotBlank()) {
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                highlightCode(visibleCode, effectiveLang, m3SyntaxTheme)
+            }
+            synchronized(codeHighlightCache) { codeHighlightCache.put(cacheKey, result) }
+            value = result
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -840,109 +1193,176 @@ private fun CodeBlockView(code: String, language: String) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(headerColor)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .then(
+                    if (meta.filePath != null) Modifier.clickable { openEditor("${meta.filePath}:${meta.startLine}") }
+                    else Modifier
+                )
+                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (language.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                androidx.compose.material3.Icon(
+                    imageVector = TnIcons.FileText,
+                    contentDescription = null,
+                    tint = mutedColor,
+                    modifier = Modifier.width(15.dp).height(15.dp)
+                )
+                Text(
+                    text = meta.filePath ?: effectiveLang.ifBlank { "code" }.uppercase(),
+                    fontFamily = MapleMonoFontFamily,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (meta.filePath != null) scheme.onSurface else mutedColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                val rangeLabel = if (meta.endLine != null) "Ln $startLineNum-${meta.endLine}" else "Ln $startLineNum–${startLineNum + lineCount - 1}"
+                Text(
+                    text = rangeLabel,
+                    fontFamily = MapleMonoFontFamily,
+                    fontSize = 11.sp,
+                    color = mutedColor
+                )
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .width(48.dp)
+                        .height(48.dp)
+                        .clip(CircleShape)
+                        .clickable { wordWrap = !wordWrap }
+                        .semantics { contentDescription = if (wordWrap) "Disable word wrap" else "Enable word wrap" },
+                    contentAlignment = Alignment.Center
+                ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(contentColor.copy(alpha = 0.08f))
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .width(30.dp)
+                            .height(30.dp)
+                            .clip(CircleShape)
+                            .background(if (wordWrap) scheme.secondaryContainer else scheme.surfaceContainerHigh),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = language.uppercase(),
-                            fontFamily = MapleMonoFontFamily,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.5.sp,
-                            color = mutedColor
+                        androidx.compose.material3.Icon(
+                            imageVector = TnIcons.CornerDownLeft,
+                            contentDescription = null,
+                            tint = if (wordWrap) scheme.onSecondaryContainer else mutedColor,
+                            modifier = Modifier.width(15.dp).height(15.dp)
                         )
                     }
                 }
-                Text(
-                    text = "$lineCount ${if (lineCount == 1) "line" else "lines"}",
-                    fontSize = 10.sp,
-                    color = contentColor.copy(alpha = 0.5f)
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                ActionButton(
-                    onClickListener = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText(language, code))
-                        Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                    },
-                    icon = TnIcons.Copy,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = Color.Transparent,
-                        contentColor = mutedColor
-                    )
-                )
-                if (lineCount > 12) {
-                    ActionToggleButton(
-                        checked = isExpanded,
-                        onCheckedChange = { isExpanded = !isExpanded },
-                        icon = if (isExpanded) TnIcons.ChevronUp else TnIcons.ChevronDown,
-                        colors = IconButtonDefaults.filledIconToggleButtonColors(
-                            containerColor = Color.Transparent,
-                            contentColor = mutedColor,
-                            checkedContainerColor = contentColor.copy(alpha = 0.08f),
-                            checkedContentColor = contentColor.copy(alpha = 0.8f)
-                        )
-                    )
-                }
-            }
-        }
-
-        AnimatedVisibility(visible = isExpanded) {
-            Column {
-                HorizontalDivider(color = borderColor)
-                val syntaxTheme = resolveSyntaxTheme()
-                val highlighted = remember(code, language, syntaxTheme) {
-                    if (language.isNotBlank()) highlightCode(code, language, syntaxTheme) else null
-                }
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .width(48.dp)
+                        .height(48.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText(language, code))
+                            Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                        }
+                        .semantics { contentDescription = "Copy code" },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = highlighted ?: AnnotatedString(code),
-                        fontFamily = MapleMonoFontFamily,
-                        fontSize = 12.5.sp,
-                        lineHeight = 19.sp,
-                        color = if (syntaxTheme is OneLightTheme) Color(0xFF24292F) else contentColor.copy(alpha = 0.95f)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .width(30.dp)
+                            .height(30.dp)
+                            .clip(CircleShape)
+                            .background(scheme.surfaceContainerHigh),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        androidx.compose.material3.Icon(
+                            imageVector = TnIcons.Copy,
+                            contentDescription = null,
+                            tint = mutedColor,
+                            modifier = Modifier.width(15.dp).height(15.dp)
+                        )
+                    }
                 }
             }
         }
 
-        if (!isExpanded) {
-            val previewText = code.lines().take(3).joinToString("\n").trimEnd()
+        HorizontalDivider(color = borderColor)
+
+        val lineNumbersText = remember(visibleLineCount, startLineNum) {
+            (startLineNum until (startLineNum + visibleLineCount)).joinToString("\n")
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp)
+        ) {
+            if (meta.filePath != null) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 10.dp)
+                        .width(2.dp)
+                        .height((visibleLineCount * 19).coerceAtMost(220).dp)
+                        .background(scheme.primary.copy(alpha = 0.6f))
+                )
+            }
+            val codeFontSize = MaterialTheme.typography.bodySmall.fontSize * 1.04f
+            val codeLineHeight = MaterialTheme.typography.bodyMedium.lineHeight
             Text(
-                text = previewText.ifBlank { code.trim() },
+                text = lineNumbersText,
                 fontFamily = MapleMonoFontFamily,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                color = contentColor.copy(alpha = 0.85f),
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
+                fontSize = codeFontSize,
+                lineHeight = codeLineHeight,
+                color = mutedColor.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .widthIn(min = 32.dp)
+                    .padding(start = 10.dp, end = 8.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .then(if (wordWrap) Modifier else Modifier.horizontalScroll(rememberScrollState()))
+                    .padding(end = 12.dp)
+            ) {
+                Text(
+                    text = highlightedState.value ?: AnnotatedString(visibleCode),
+                    fontFamily = MapleMonoFontFamily,
+                    fontSize = codeFontSize,
+                    lineHeight = codeLineHeight,
+                    color = contentColor,
+                    softWrap = wordWrap
+                )
+            }
+        }
+
+        if (needsShowAll) {
+            HorizontalDivider(color = borderColor)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            )
+                    .height(48.dp)
+                    .clickable { showAll = !showAll }
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    text = if (showAll) "Show less" else "Show all ($lineCount lines)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = scheme.primary
+                )
+            }
         }
     }
 }
 
-// ── Canvas-drawn table ──
+// ── ChatGPT-style Hairline Borderless Table (BitTable) ──
 
+private val tableWidthCache = android.util.LruCache<Int, List<Float>>(240)
+private val numericCellRegex = Regex("""^[+\-$€£¥₹]?\s?\d[\d,.\s]*(?:%|x|ms|s|kb|mb|gb)?$""", RegexOption.IGNORE_CASE)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TableView(
     headers: List<String>,
@@ -950,192 +1370,382 @@ private fun TableView(
     alignments: List<MarkdownElement.Table.Alignment>,
     colors: InlineColors
 ) {
-    androidx.compose.foundation.layout.BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = Standards.SpacingSm)
-    ) {
-        val colCount = headers.size.coerceAtLeast(1)
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val haptics = com.bit.ui.theme.LocalBitHaptics.current
+    val hScroll = rememberScrollState()
+    var showMenu by remember { mutableStateOf(false) }
 
-        if (colCount == 2 && maxWidth < 360.dp) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+    val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+    val effectiveAlignments = remember(headers, rows, alignments, colCount) {
+        List(colCount) { c ->
+            val explicit = alignments.getOrElse(c) { MarkdownElement.Table.Alignment.LEFT }
+            if (explicit != MarkdownElement.Table.Alignment.LEFT) {
+                explicit
+            } else {
+                val nonEmpty = rows.mapNotNull { it.getOrNull(c)?.trim()?.takeIf(String::isNotBlank) }
+                val nonDash = nonEmpty.filterNot { it == "-" || it == "—" || it.equals("n/a", ignoreCase = true) }
+                if (nonDash.isNotEmpty() && nonDash.all { numericCellRegex.matches(it) }) {
+                    MarkdownElement.Table.Alignment.RIGHT
+                } else {
+                    MarkdownElement.Table.Alignment.LEFT
+                }
+            }
+        }
+    }
+
+    fun copyTableMarkdown() {
+        val md = buildString {
+            append("| ").append((0 until colCount).joinToString(" | ") { headers.getOrElse(it) { "" } }).append(" |\n")
+            append("| ").append((0 until colCount).joinToString(" | ") { "---" }).append(" |\n")
+            rows.forEach { r ->
+                append("| ").append((0 until colCount).joinToString(" | ") { r.getOrElse(it) { "" } }).append(" |\n")
+            }
+        }.trimEnd()
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Table (Markdown)", md))
+        Toast.makeText(context, "Copied as Markdown", Toast.LENGTH_SHORT).show()
+    }
+
+    fun buildCsv(): String = buildString {
+        fun esc(v: String) = "\"" + v.replace("\"", "\"\"") + "\""
+        append((0 until colCount).joinToString(",") { esc(headers.getOrElse(it) { "" }) }).append('\n')
+        rows.forEach { r ->
+            append((0 until colCount).joinToString(",") { esc(r.getOrElse(it) { "" }) }).append('\n')
+        }
+    }.trimEnd()
+
+    val density = LocalDensity.current
+    val configWidthDp = LocalConfiguration.current.screenWidthDp
+    val fallbackWidthPx = remember(configWidthDp, density) {
+        with(density) { (configWidthDp - 48).coerceAtLeast(240).dp.toPx().toInt() }
+    }
+    var containerWidthPx by remember { mutableIntStateOf(0) }
+    val activeWidthPx = (if (containerWidthPx > 0) containerWidthPx else fallbackWidthPx).toFloat().coerceAtLeast(1f)
+
+    val minColPx = with(density) { 48.dp.toPx() }
+    val maxStickyCol0Px = (activeWidthPx * 0.42f).coerceAtLeast(minColPx)
+    val maxFitCol0Px = (activeWidthPx * 0.55f).coerceAtLeast(minColPx)
+    val maxOtherColPx = (activeWidthPx * 0.58f).coerceAtLeast(minColPx)
+    val colGapDp = 12.dp
+    val colGapPx = with(density) { colGapDp.toPx() }
+    val textMeasurer = rememberTextMeasurer()
+
+    val headerStyle = MaterialTheme.typography.labelLarge.copy(
+        fontWeight = FontWeight.Medium,
+        color = scheme.onSurfaceVariant
+    )
+    val rawBodyStyle = MaterialTheme.typography.bodyLarge
+    val safeBodySize = if (rawBodyStyle.fontSize.value < 14f) 14.sp else rawBodyStyle.fontSize
+    val cellStyle = rawBodyStyle.copy(
+        fontSize = safeBodySize,
+        color = scheme.onSurface
+    )
+
+    val tableCacheKey = java.util.Objects.hash(headers, rows, activeWidthPx.toInt(), safeBodySize.value)
+    val measuredWidths = remember(tableCacheKey) {
+        synchronized(tableWidthCache) { tableWidthCache.get(tableCacheKey) } ?: run {
+            val measured = List(colCount) { colIdx ->
+                val hw = textMeasurer.measure(
+                    buildInlineFormatted(headers.getOrElse(colIdx) { "" }, colors),
+                    style = headerStyle
+                ).size.width.toFloat()
+                val cw = rows.maxOfOrNull { row ->
+                    textMeasurer.measure(
+                        buildInlineFormatted(row.getOrElse(colIdx) { "" }, colors),
+                        style = cellStyle
+                    ).size.width.toFloat()
+                } ?: 0f
+                val maxCap = if (colIdx == 0) maxFitCol0Px else maxOtherColPx
+                (maxOf(hw, cw) + colGapPx).coerceIn(minColPx, maxCap)
+            }
+            synchronized(tableWidthCache) { tableWidthCache.put(tableCacheKey, measured) }
+            measured
+        }
+    }
+
+    val rawSumPx = measuredWidths.sum()
+    val needsScroll = rawSumPx > activeWidthPx && colCount > 1
+
+    val finalColWidthsDp = remember(measuredWidths, needsScroll, activeWidthPx) {
+        val adjusted = if (needsScroll) {
+            measuredWidths.mapIndexed { idx, w ->
+                if (idx == 0) w.coerceAtMost(maxStickyCol0Px) else w
+            }
+        } else if (rawSumPx < activeWidthPx && colCount > 0) {
+            val extraPerCol = (activeWidthPx - rawSumPx) / colCount
+            measuredWidths.map { w -> w + extraPerCol }
+        } else {
+            measuredWidths
+        }
+        adjusted.map { w -> with(density) { w.toDp() } }
+    }
+
+    val longPressInteraction = remember { MutableInteractionSource() }
+
+    DisableSelection {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = Standards.SpacingSm)
+                .onSizeChanged { if (it.width > 0) containerWidthPx = it.width }
+                .combinedClickable(
+                    interactionSource = longPressInteraction,
+                    indication = null,
+                    onClick = {},
+                    onLongClick = {
+                        haptics.selection()
+                        showMenu = true
+                    }
+                )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 2.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                rows.forEach { rowCells ->
-                    val topic = rowCells.getOrNull(0) ?: ""
-                    val keyPoint = rowCells.getOrNull(1) ?: ""
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                Box {
+                    IconButton(
+                        onClick = { copyTableMarkdown() },
+                        modifier = Modifier.size(32.dp)
                     ) {
-                        Text(
-                            text = cachedInlineFormatting(topic, colors),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.SemiBold
+                        Icon(
+                            imageVector = TnIcons.Copy,
+                            contentDescription = "Copy table",
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
                         )
-                        Text(
-                            text = cachedInlineFormatting(keyPoint, colors),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Copy as Markdown") },
+                            onClick = {
+                                showMenu = false
+                                copyTableMarkdown()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Copy as CSV") },
+                            onClick = {
+                                showMenu = false
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Table (CSV)", buildCsv()))
+                                Toast.makeText(context, "Copied as CSV", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Share") },
+                            onClick = {
+                                showMenu = false
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, buildCsv())
+                                }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(shareIntent, "Share table"))
+                                }
+                            }
                         )
                     }
                 }
             }
-            return@BoxWithConstraints
-        }
 
-        val outlineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-        val headerBg = MaterialTheme.colorScheme.surfaceContainerHighest
-        val bodyBg = MaterialTheme.colorScheme.surfaceContainerHigh
-        val altRowBg = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.035f)
-        val textColor = MaterialTheme.colorScheme.onSurface
-        val cellTextColor = textColor.copy(alpha = 0.85f)
-        val density = LocalDensity.current
-
-        val cellPadH = with(density) { 12.dp.toPx() }
-        val cellPadV = with(density) { 10.dp.toPx() }
-        val rowDividerWidth = with(density) { 1.dp.toPx() }
-        val minColWidth = with(density) { 72.dp.toPx() }
-        val maxColWidth = with(density) { 240.dp.toPx() }
-        val textMeasurer = rememberTextMeasurer()
-
-        val headerStyle = MaterialTheme.typography.bodySmall.copy(
-            fontSize = 12.sp, fontWeight = FontWeight.Bold, color = textColor,
-            lineHeight = 17.sp, letterSpacing = 0.2.sp
-        )
-        val cellStyle = MaterialTheme.typography.bodySmall.copy(
-            fontSize = 12.sp, color = cellTextColor, lineHeight = 17.sp
-        )
-
-        val naturalWidths = remember(headers, rows) {
-            List(colCount) { colIndex ->
-                val headerW = textMeasurer.measure(
-                    buildInlineFormatted(headers.getOrElse(colIndex) { "" }, colors), style = headerStyle
-                ).size.width
-                val cellsW = rows.maxOfOrNull { row ->
-                    textMeasurer.measure(
-                        buildInlineFormatted(row.getOrElse(colIndex) { "" }, colors), style = cellStyle
-                    ).size.width
-                } ?: 0
-                (maxOf(headerW, cellsW) + cellPadH * 2).coerceIn(minColWidth, maxColWidth)
-            }
-        }
-
-        val availableWidth = constraints.maxWidth.toFloat()
-        val naturalTotal = naturalWidths.sum()
-
-        val colWidths = if (naturalTotal <= availableWidth) {
-            val extra = availableWidth - naturalTotal
-            val stretchIndex = naturalWidths.indices.maxByOrNull { naturalWidths[it] } ?: 0
-            naturalWidths.mapIndexed { i, w -> if (i == stretchIndex) w + extra else w }
-        } else {
-            naturalWidths
-        }
-        val tableWidth = colWidths.sum()
-
-        val headerMeasured = remember(headers, colWidths) {
-            headers.mapIndexed { i, h ->
-                textMeasurer.measure(
-                    buildInlineFormatted(h, colors), style = headerStyle,
-                    constraints = androidx.compose.ui.unit.Constraints(
-                        maxWidth = (colWidths[i] - cellPadH * 2).coerceAtLeast(0f).toInt()
-                    )
-                )
-            }
-        }
-        val headerRowHeight = (headerMeasured.maxOfOrNull { it.size.height } ?: 0) + cellPadV * 2
-
-        val rowsMeasured = remember(rows, colWidths) {
-            rows.map { row ->
-                row.mapIndexed { i, cell ->
-                    textMeasurer.measure(
-                        buildInlineFormatted(cell, colors), style = cellStyle,
-                        constraints = androidx.compose.ui.unit.Constraints(
-                            maxWidth = (colWidths.getOrElse(i) { colWidths.last() } - cellPadH * 2).coerceAtLeast(0f).toInt()
-                        )
-                    )
-                }
-            }
-        }
-        val rowHeights = rowsMeasured.map { row -> (row.maxOfOrNull { it.size.height } ?: 0) + cellPadV * 2 }
-        val totalHeight = headerRowHeight + rowDividerWidth * rows.size + rowHeights.sum()
-        val tableShape = RoundedCornerShape(14.dp)
-
-        val canvasContent: @Composable () -> Unit = {
-            androidx.compose.foundation.Canvas(
+            val fadePx = with(density) { 20.dp.toPx() }
+            val fadeColor = scheme.surface
+            Column(
                 modifier = Modifier
-                    .width(with(density) { tableWidth.toDp() })
-                    .height(with(density) { totalHeight.toDp() })
-                    .clip(tableShape)
-                    .border(1.dp, outlineColor, tableShape)
-                    .drawBehind {
-                        drawRect(color = bodyBg, size = Size(tableWidth, totalHeight))
-                        drawRect(color = headerBg, size = Size(tableWidth, headerRowHeight))
-                        drawMultiColumnRow(headerMeasured, colWidths, cellPadH, 0f, headerRowHeight, alignments)
-
-                        drawLine(
-                            color = outlineColor,
-                            start = Offset(0f, headerRowHeight),
-                            end = Offset(tableWidth, headerRowHeight),
-                            strokeWidth = rowDividerWidth
-                        )
-
-                        var y = headerRowHeight + rowDividerWidth
-                        rowsMeasured.forEachIndexed { rowIndex, cells ->
-                            val rh = rowHeights[rowIndex]
-                            if (rowIndex % 2 == 1) {
-                                drawRect(color = altRowBg, topLeft = Offset(0f, y), size = Size(tableWidth, rh))
-                            }
-                            drawMultiColumnRow(cells, colWidths, cellPadH, y, rh, alignments)
-                            y += rh
-                            if (rowIndex != rowsMeasured.lastIndex) {
-                                drawLine(
-                                    color = outlineColor,
-                                    start = Offset(0f, y),
-                                    end = Offset(tableWidth, y),
-                                    strokeWidth = rowDividerWidth
-                                )
-                                y += rowDividerWidth
-                            }
+                    .fillMaxWidth()
+                    .drawWithContent {
+                        drawContent()
+                        if (needsScroll && hScroll.canScrollForward && size.width > fadePx) {
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(Color.Transparent, fadeColor.copy(alpha = 0.88f)),
+                                    startX = size.width - fadePx,
+                                    endX = size.width
+                                ),
+                                topLeft = Offset(size.width - fadePx, 0f),
+                                size = Size(fadePx, size.height)
+                            )
                         }
                     }
-            ) {}
-        }
+            ) {
+                if (needsScroll) {
+                    val col0WidthDp = finalColWidthsDp.first()
+                    val tailWidths = finalColWidthsDp.drop(1)
+                    val tailAligns = effectiveAlignments.drop(1)
 
-        if (naturalTotal > availableWidth) {
-            Box(modifier = Modifier.horizontalScroll(rememberScrollState())) { canvasContent() }
-        } else {
-            canvasContent()
+                    BitTableSynchronizedRow(
+                        col0Text = headers.getOrElse(0) { "" },
+                        col0Width = col0WidthDp,
+                        col0Align = effectiveAlignments[0],
+                        tailCells = (1 until colCount).map { headers.getOrElse(it) { "" } },
+                        tailWidths = tailWidths,
+                        tailAligns = tailAligns,
+                        hScroll = hScroll,
+                        style = headerStyle,
+                        colors = colors,
+                        isHeader = true,
+                        colGap = colGapDp
+                    )
+                    HorizontalDivider(thickness = 0.75.dp, color = scheme.outlineVariant)
+                    rows.forEachIndexed { rIdx, r ->
+                        BitTableSynchronizedRow(
+                            col0Text = r.getOrElse(0) { "" },
+                            col0Width = col0WidthDp,
+                            col0Align = effectiveAlignments[0],
+                            tailCells = (1 until colCount).map { r.getOrElse(it) { "" } },
+                            tailWidths = tailWidths,
+                            tailAligns = tailAligns,
+                            hScroll = hScroll,
+                            style = cellStyle,
+                            colors = colors,
+                            isHeader = false,
+                            colGap = colGapDp
+                        )
+                        if (rIdx < rows.lastIndex) {
+                            HorizontalDivider(thickness = 0.5.dp, color = scheme.outlineVariant.copy(alpha = 0.7f))
+                        }
+                    }
+                } else {
+                    BitTableCellRow(
+                        cells = (0 until colCount).map { headers.getOrElse(it) { "" } },
+                        widths = finalColWidthsDp,
+                        alignments = effectiveAlignments,
+                        style = headerStyle,
+                        colors = colors,
+                        isHeader = true,
+                        colGap = colGapDp
+                    )
+                    HorizontalDivider(thickness = 0.75.dp, color = scheme.outlineVariant)
+                    rows.forEachIndexed { rIdx, r ->
+                        BitTableCellRow(
+                            cells = (0 until colCount).map { r.getOrElse(it) { "" } },
+                            widths = finalColWidthsDp,
+                            alignments = effectiveAlignments,
+                            style = cellStyle,
+                            colors = colors,
+                            isHeader = false,
+                            colGap = colGapDp
+                        )
+                        if (rIdx < rows.lastIndex) {
+                            HorizontalDivider(thickness = 0.5.dp, color = scheme.outlineVariant.copy(alpha = 0.7f))
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
-private fun DrawScope.drawMultiColumnRow(
-    measuredCells: List<androidx.compose.ui.text.TextLayoutResult>,
-    colWidths: List<Float>,
-    padH: Float,
-    top: Float,
-    rowHeight: Float,
-    alignments: List<MarkdownElement.Table.Alignment>
+@Composable
+private fun BitTableSynchronizedRow(
+    col0Text: String,
+    col0Width: Dp,
+    col0Align: MarkdownElement.Table.Alignment,
+    tailCells: List<String>,
+    tailWidths: List<Dp>,
+    tailAligns: List<MarkdownElement.Table.Alignment>,
+    hScroll: androidx.compose.foundation.ScrollState,
+    style: TextStyle,
+    colors: InlineColors,
+    isHeader: Boolean,
+    colGap: Dp
 ) {
-    var x = 0f
-    measuredCells.forEachIndexed { i, layout ->
-        val colWidth = colWidths.getOrElse(i) { colWidths.last() }
-        val align = alignments.getOrElse(i) { MarkdownElement.Table.Alignment.LEFT }
-        val textX = when (align) {
-            MarkdownElement.Table.Alignment.CENTER -> x + (colWidth - layout.size.width) / 2f
-            MarkdownElement.Table.Alignment.RIGHT -> x + colWidth - layout.size.width - padH
-            else -> x + padH
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(col0Width)
+                .fillMaxHeight()
+                .padding(top = 12.dp, bottom = 12.dp, end = colGap),
+            contentAlignment = Alignment.TopStart
+        ) {
+            Text(
+                text = cachedInlineFormatting(col0Text, colors),
+                style = tableCellTextStyle(style, col0Align, isHeader),
+                modifier = Modifier.fillMaxWidth()
+            )
         }
-        val textY = top + (rowHeight - layout.size.height) / 2f
-        drawText(layout, topLeft = Offset(textX.coerceAtLeast(x), textY))
-        x += colWidth
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .horizontalScroll(hScroll)
+                .padding(vertical = 12.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            tailCells.forEachIndexed { idx, raw ->
+                val colWidth = tailWidths.getOrElse(idx) { tailWidths.lastOrNull() ?: 80.dp }
+                val align = tailAligns.getOrElse(idx) { MarkdownElement.Table.Alignment.LEFT }
+                Box(
+                    modifier = Modifier
+                        .width(colWidth)
+                        .padding(start = if (idx == 0) 0.dp else colGap)
+                ) {
+                    Text(
+                        text = cachedInlineFormatting(raw, colors),
+                        style = tableCellTextStyle(style, align, isHeader),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BitTableCellRow(
+    cells: List<String>,
+    widths: List<Dp>,
+    alignments: List<MarkdownElement.Table.Alignment>,
+    style: TextStyle,
+    colors: InlineColors,
+    isHeader: Boolean,
+    colGap: Dp
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        cells.forEachIndexed { idx, raw ->
+            val colWidth = widths.getOrElse(idx) { widths.lastOrNull() ?: 80.dp }
+            val align = alignments.getOrElse(idx) { MarkdownElement.Table.Alignment.LEFT }
+            Text(
+                text = cachedInlineFormatting(raw, colors),
+                style = tableCellTextStyle(style, align, isHeader),
+                modifier = Modifier
+                    .width(colWidth)
+                    .padding(start = if (idx == 0) 0.dp else colGap)
+            )
+        }
+    }
+}
+
+private fun tableCellTextStyle(
+    base: TextStyle,
+    align: MarkdownElement.Table.Alignment,
+    isHeader: Boolean
+): TextStyle {
+    val textAlign = when (align) {
+        MarkdownElement.Table.Alignment.RIGHT -> TextAlign.End
+        MarkdownElement.Table.Alignment.CENTER -> TextAlign.Center
+        MarkdownElement.Table.Alignment.LEFT -> TextAlign.Start
+    }
+    return if (!isHeader && align == MarkdownElement.Table.Alignment.RIGHT) {
+        base.copy(fontFeatureSettings = "tnum", textAlign = textAlign)
+    } else {
+        base.copy(textAlign = textAlign)
     }
 }
 

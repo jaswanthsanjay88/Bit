@@ -1,28 +1,34 @@
 {
-  "version": 1,
+  "version": 2,
   "skills": {
     "app-store-screenshots": {
       "source": "parthjadhav/app-store-screenshots",
       "sourceType": "github",
       "skillPath": "skills/app-store-screenshots/SKILL.md",
-      "computedHash": "961685350664744a2dff7a308602aab1986e841e68d58b4e48f3905ab38e002d"
+      "computedHash": ""
     },
     "goldie": {
       "source": "kacperkapusciak/goldie",
       "sourceType": "github",
       "skillPath": "skills/goldie/SKILL.md",
-      "computedHash": "641388b15b4db53206e4b08614f212823c324da3ca99c2acff5c17d9e5a7beb6"
+      "computedHash": ""
     },
     "gravitas": {
       "source": "udaysharmadev/Gravitas",
       "sourceType": "github",
       "skillPath": "skills/gravitas/SKILL.md",
-      "computedHash": "5d80d2ba5e74b151cff1ce9b4d1409019b22939154d82a938ad280554c447695"
+      "computedHash": "5e25a663f10ba342216cbc68044f5b74aada957d5fb0755cc46978ccfa62a292"
     },
     "mobile-design": {
       "source": "sickn33/antigravity-awesome-skills",
       "sourceType": "github",
-      "computedHash": "856ea34ed7f67bed22055b2f6a638b03e7cb10bd796da1b0973358da19e2e96b"
+      "computedHash": ""
+    },
+    "untangle-codebase": {
+      "source": "caldoai/skills",
+      "sourceType": "github",
+      "skillPath": "skills/untangle-codebase/SKILL.md",
+      "computedHash": "73791c30d4da2e001bc095732771966338b764e2e7b57bb30a81439cff85aef4"
     }
   }
 }

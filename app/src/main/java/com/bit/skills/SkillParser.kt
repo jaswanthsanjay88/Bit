@@ -5,7 +5,8 @@ data class ParsedSkill(
     val description: String,
     val category: String,
     val body: String,
-    val raw: String
+    val raw: String,
+    val fields: Map<String, String> = emptyMap()
 ) {
     val catalogDescription: String
         get() = if (description.length <= MAX_CATALOG_DESCRIPTION) description
@@ -49,7 +50,8 @@ object SkillParser {
                         description = description,
                         category = category.ifBlank { "general" },
                         body = if (body.isNotBlank()) body else text,
-                        raw = text.trimEnd() + "\n"
+                        raw = text.trimEnd() + "\n",
+                        fields = fields
                     )
                 }
             }

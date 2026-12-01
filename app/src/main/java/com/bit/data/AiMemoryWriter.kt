@@ -33,7 +33,8 @@ class AiMemoryWriter @Inject constructor(
     private val memoryNoteDao: MemoryNoteDao,
     private val globalRagOrchestrator: GlobalRagOrchestrator,
     private val embeddingEngine: EmbeddingEngine,
-    private val embeddingCache: EmbeddingCache
+    private val embeddingCache: EmbeddingCache,
+    private val memoryService: com.bit.memory.v2.MemoryService
 ) {
     private val TAG = "AiMemoryWriter"
     private val scope = CoroutineScope(Dispatchers.IO)
@@ -57,6 +58,38 @@ class AiMemoryWriter @Inject constructor(
     ): AiMemory = withContext(Dispatchers.IO) {
         val cleanText = text.trim()
         val now = System.currentTimeMillis()
+        val targetPath = when (category) {
+            MemoryCategory.PERSONAL -> "profile.md"
+            MemoryCategory.PREFERENCE -> "preferences.md"
+            MemoryCategory.WORK -> "areas/work.md"
+            MemoryCategory.INTEREST -> "topics/interests.md"
+            MemoryCategory.GENERAL -> "topics/general.md"
+        }
+        val privacyVerdict = com.bit.memory.v2.MemoryPrivacyFilter.evaluate(
+            content = cleanText,
+            targetRelativePath = targetPath,
+            hasSensitiveConsent = false
+        )
+        if (privacyVerdict !is com.bit.memory.v2.MemoryPrivacyVerdict.Allowed) {
+            Log.w(TAG, "Blocked memory write by PrivacyFilter: $privacyVerdict")
+            return@withContext AiMemory(
+                id = "blocked",
+                fact = cleanText,
+                category = category,
+                sourceChatId = sourceConversationId,
+                createdAt = now,
+                updatedAt = now,
+                lastAccessedAt = now
+            )
+        }
+        runCatching {
+            memoryService.appendLine(
+                relativePath = targetPath,
+                line = cleanText,
+                stated = true,
+                chatId = sourceConversationId
+            )
+        }
         val memoryRepo = runCatching { AppContainer.getMemoryRepo() }.getOrNull()
         val existingMemories = memoryRepo?.getAllOnce().orEmpty()
 

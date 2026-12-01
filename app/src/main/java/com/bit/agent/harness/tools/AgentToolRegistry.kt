@@ -36,7 +36,12 @@ open class AgentToolRegistry {
     val skillManager: com.bit.skills.SkillManager?
     private val discoveryTreeStore: com.bit.agent.rsi.storage.DiscoveryTreeStore?
     private val dreamingOptimizer: com.bit.agent.rsi.engine.DreamingPolicyOptimizer?
+    private val memoryService: com.bit.memory.v2.MemoryService?
     private val logger: HarnessLogger
+
+    var memoryTurnContextProvider: () -> com.bit.memory.v2.MemoryTurnContext = {
+        com.bit.memory.v2.MemoryTurnContext()
+    }
 
     private val json = Json { ignoreUnknownKeys = true }
     private val registryScope: CoroutineScope
@@ -58,6 +63,7 @@ open class AgentToolRegistry {
         skillManager: com.bit.skills.SkillManager,
         discoveryTreeStore: com.bit.agent.rsi.storage.DiscoveryTreeStore? = null,
         dreamingOptimizer: com.bit.agent.rsi.engine.DreamingPolicyOptimizer? = null,
+        memoryService: com.bit.memory.v2.MemoryService? = null,
         logger: HarnessLogger = NoOpHarnessLogger
     ) {
         this.context = context
@@ -70,6 +76,7 @@ open class AgentToolRegistry {
         this.skillManager = skillManager
         this.discoveryTreeStore = discoveryTreeStore
         this.dreamingOptimizer = dreamingOptimizer
+        this.memoryService = memoryService
         this.logger = logger
         this.registryScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
@@ -92,6 +99,7 @@ open class AgentToolRegistry {
         this.skillManager = null
         this.discoveryTreeStore = null
         this.dreamingOptimizer = null
+        this.memoryService = null
         this.logger = NoOpHarnessLogger
         this.registryScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
         this.cachedTools = customTools
@@ -103,12 +111,10 @@ open class AgentToolRegistry {
         val ctx = context ?: return emptyList()
         val tools: List<AgentTool> = buildList<AgentTool> {
             ragOrchestrator?.let { add(VaultQueryTool(ragOrchestrator = it, context = ctx, logger = logger)) }
-            skillManager?.let { sm -> workspaceRepository?.let { wr -> add(UseSkillTool(context = ctx, skillManager = sm, workspaceRepository = wr, logger = logger)) } }
             add(com.bit.agent.rsi.tools.DiscoveryQueryTool(discoveryTreeStore))
             add(com.bit.agent.rsi.tools.OptimizeExplorationPolicyTool(dreamingOptimizer))
             add(AskUserTool(logger))
             add(TimeInfoTool("get_time"))
-            add(TimeInfoTool("get_time_info"))
             add(WebSearchTool(ctx))
             add(WebFetchTool(ctx))
             add(SkillViewTool(ctx, skillManager))
@@ -126,29 +132,88 @@ open class AgentToolRegistry {
             add(MoveFileTool(ctx))
             add(DeleteFileTool(ctx))
             add(ListDirTool(ctx))
-            add(SearchFilesTool(ctx))
-            add(GrepTool(ctx))
+            add(SearchFilesTool(ctx, workspaceRepository = workspaceRepository))
+            add(GrepTool(ctx, workspaceRepository = workspaceRepository))
             add(FileInfoTool(ctx))
             add(FileHistoryTool(ctx))
             add(FileRestoreTool(ctx))
             val isOffline = com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE
             if (!isOffline) {
                 add(ShellTool(ctx, workspaceRepository))
+                add(AndroidSdkInstallTool(ctx, workspaceRepository))
+                val bgStore = BgProcessStore(ctx, workspaceRepository)
+                add(ShellBackgroundTool(bgStore))
+                add(BgListTool(bgStore))
+                add(BgKillTool(bgStore))
+                add(PkgInstallTool(ctx, workspaceRepository))
+                add(PkgSearchTool(ctx, workspaceRepository))
+                add(PkgListTool(ctx, workspaceRepository))
             }
-            add(EnvStatusTool(ctx))
+            add(EnvStatusTool(ctx, workspaceRepository))
             add(GitStatusTool(ctx))
             add(GitDiffTool(ctx))
             add(GitLogTool(ctx))
             add(GitShowTool(ctx))
             add(GitBranchTool(ctx))
             add(GitCommitTool(ctx))
+            add(GitPushTool(ctx, workspaceRepository))
+            add(GitPullTool(ctx, workspaceRepository))
+            add(GitCheckoutTool(ctx, workspaceRepository))
+            add(GitBranchManageTool(ctx, workspaceRepository))
+            add(GitHubApiTool(ctx))
+            add(GitHubSearchTool(ctx))
+            add(GitHubFileTool(ctx))
+            add(GitHubCreatePullRequestTool(ctx, workspaceRepository))
+            add(DoctorTool(ctx, workspaceRepository))
+
+            // 2a. Diagnostics, HTTP, LSP, CodeGraph, OS & App Control Tools
+            add(HttpRequestTool(ctx))
+            add(ReadLogcatTool())
+            add(LanguageServerTool(ctx, workspaceRepository))
+            add(CodeGraphExploreTool(ctx, workspaceRepository))
+            add(CodeGraphNodeTool(ctx, workspaceRepository))
+            add(CodeGraphImpactTool(ctx, workspaceRepository))
+            add(CodeGraphAffectedTool(ctx, workspaceRepository))
+            add(CodeGraphSyncTool(ctx, workspaceRepository))
+            add(RequestStorageAccessTool())
+            add(ReadScreenTool())
+            add(DeviceOwnerShellTool())
+            add(ReadToolOutputTool(ctx))
+            add(ReadImageTool(ctx))
+            add(ViewChatImageTool(ctx))
+            add(ZoomChatImageTool(ctx))
+            add(VisualGuideTool())
+            add(CreateArtifactTool(ctx))
+            add(ReadArtifactTool())
+            add(BrowserOpenExternalTool(ctx))
+            add(AppSettingsFindTool(ctx, skillManager = skillManager))
+            add(AppSettingsChangeTool(ctx, skillManager = skillManager))
+            add(AppPluginsTool(ctx, skillManager, workspaceRepository))
+
+            // 2b. Scheduling, Reminders, Automations, Chat Recall & Universal Memory
+            add(AutomationCreateTool(ctx))
+            add(AutomationListTool(ctx))
+            add(AutomationManageTool(ctx))
+            add(ReminderSetTool(ctx))
+            add(ReminderListTool(ctx))
+            add(ReminderCancelTool(ctx))
+            add(AlarmSetTool(ctx))
+            add(TimerSetTool(ctx))
+            add(SearchChatsTool())
+            add(RecentChatsTool())
+            add(ReadChatSnippetTool())
+            add(ReadChatTextTool())
+            add(SearchAgentKnowledgeTool(ctx))
+            add(OfferCodeHandoffTool())
+            add(RememberTool(aiMemoryWriter))
+            add(RecallTool(ctx))
 
             // 2b. Coding Tools (Tier 0 & Tier 1)
-            add(com.bit.agent.harness.coding.GrepTool(ctx))
-            add(com.bit.agent.harness.coding.GlobTool(ctx))
+            add(com.bit.agent.harness.coding.GrepTool(ctx, workspaceRepository = workspaceRepository))
+            add(com.bit.agent.harness.coding.GlobTool(ctx, workspaceRepository = workspaceRepository))
             add(com.bit.agent.harness.coding.ReadSliceTool(ctx))
             add(com.bit.agent.harness.coding.EditFileSliceTool(ctx))
-            add(com.bit.agent.harness.coding.SearchCodeTool(ctx))
+            add(com.bit.agent.harness.coding.SearchCodeTool(ctx, workspaceRepository = workspaceRepository))
             add(com.bit.agent.harness.coding.ListDirectoryTool(ctx))
             add(com.bit.agent.harness.coding.GitDiffTool(ctx))
             add(com.bit.agent.harness.coding.OutlineSymbolsTool(ctx))
@@ -167,17 +232,34 @@ open class AgentToolRegistry {
             add(CreateFileTool(ctx))
             add(TodoWriteTool())
 
-            // 3b. In-App WebView Browser Automation Tools (Sovereign Gate Protected)
-            if (!isOffline) {
-            add(BrowserNavigateTool(ctx) { com.bit.workspace.WorkspacePaths.root(ctx) })
+            // 3b. In-App Headless WebView Browser Automation Tools (matching AndroidHarness)
+            add(BrowserNavigateTool(ctx) {
+                com.bit.agent.harness.tools.getActiveWorkspaceRoot(ctx)
+                    ?: com.bit.workspace.WorkspacePaths.root(ctx)
+            })
             add(BrowserClickTool(ctx))
             add(BrowserTypeTool(ctx))
             add(BrowserScrollTool(ctx))
             add(BrowserScreenshotTool(ctx))
             add(BrowserEvalTool(ctx))
-            }
+            add(BrowserGetDomTool(ctx))
+            add(BrowserReadTool(ctx))
+            add(BrowserGetLogsTool())
+            add(BrowserWaitForTool(ctx))
+            add(BrowserBackTool(ctx))
+            add(BrowserForwardTool(ctx))
+            add(BrowserRefreshTool(ctx))
+            add(BrowserGetUrlTool(ctx))
 
-            // 4. Memory Vault Tools (UMS Single Source of Truth & Local File Vault)
+            // 4. Memory Vault v2 Tools (canonical single write path + legacy aliases)
+            memoryService?.let { ms ->
+                add(com.bit.memory.v2.MemoryReadTool(ms))
+                add(com.bit.memory.v2.MemoryWriteTool(ms) { memoryTurnContextProvider() })
+                add(com.bit.memory.v2.MemoryStrReplaceTool(ms) { memoryTurnContextProvider() })
+                add(com.bit.memory.v2.MemoryAppendTool(ms) { memoryTurnContextProvider() })
+                add(com.bit.memory.v2.MemoryListTool(ms))
+                add(com.bit.memory.v2.MemoryDeleteTool(ms) { memoryTurnContextProvider() })
+            }
             aiMemoryWriter?.let { add(CreateMemoryTool(it)) }
             memoryNoteDao?.let { add(QueryMemoryTool(it)) }
             aiMemoryWriter?.let { add(UpdateMemoryTool(it)) }
@@ -199,6 +281,9 @@ open class AgentToolRegistry {
             }
             add(InvokeSubagentTool(exec))
             add(RalphTool(exec))
+            add(SubagentStatusTool())
+            add(SubagentWaitTool())
+            add(SubagentStopTool())
 
             // 5. Plugin & MCP Tools
             bridge?.let { b ->
@@ -324,6 +409,13 @@ open class AgentToolRegistry {
             "file_stat" to "file_info",
             "workspace_shell" to "shell",
             "time_info" to "env_status",
+            "get_time_info" to "get_time",
+            "get_system_info" to "env_status",
+            "load_skill" to "skill_view",
+            "use_skill" to "skill_view",
+            "activate_skill" to "skill_view",
+            "manage_skills" to "skill_manage",
+            "scrape_web" to "fetch_page",
             "todo" to "todo_write"
         )
     }

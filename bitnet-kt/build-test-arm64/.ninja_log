@@ -1,0 +1,7 @@
+# ninja log v5
+6	2141	8143564192201979	CMakeFiles/bitnet_engine.dir/bitnet_engine.cpp.o	a1fd7c37a9c0d52
+4	244	8143566946238342	build.ninja	c869b953dc7aecb8
+2142	2642	8143564195389485	libbitnet_engine.so	8229a47fe0d749f3
+1	150	8143566946238342	build.ninja	c869b953dc7aecb8
+5	1630	8143566962484810	CMakeFiles/bitnet_engine.dir/bitnet_engine.cpp.o	b728679ad7b8f2dc
+1631	1904	8143566964704738	libbitnet_engine.so	8229a47fe0d749f3

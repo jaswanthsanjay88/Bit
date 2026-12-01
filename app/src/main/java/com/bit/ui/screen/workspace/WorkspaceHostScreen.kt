@@ -67,6 +67,7 @@ fun WorkspaceHostScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        com.bit.ui.components.CanvasBackdropLayer(modifier = Modifier.matchParentSize())
         AnimatedContent(
             targetState = currentSubScreen,
             transitionSpec = {

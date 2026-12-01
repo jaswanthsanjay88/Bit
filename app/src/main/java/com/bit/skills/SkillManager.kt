@@ -393,20 +393,22 @@ class SkillManager @Inject constructor(
                 }
             }
 
-            if (addedAny) {
-                persistSkills(list)
+            val distinctList = list.distinctBy { it.id }
+            if (addedAny || distinctList.size != list.size) {
+                persistSkills(distinctList)
             }
-            if (list.isEmpty()) bundled else list
+            if (distinctList.isEmpty()) bundled.distinctBy { it.id } else distinctList
         } catch (e: Exception) {
             Log.e(TAG, "Error loading saved skills", e)
-            bundled
+            bundled.distinctBy { it.id }
         }
     }
 
     private fun persistSkills(list: List<Skill>) {
         try {
+            val safeList = list.distinctBy { it.id }
             val arr = JSONArray()
-            for (s in list) {
+            for (s in safeList) {
                 arr.put(JSONObject().apply {
                     put("id", s.id)
                     put("name", s.name)
@@ -436,14 +438,21 @@ class SkillManager @Inject constructor(
      * Disk persistence is fire-and-forget on background IO.
      */
     fun setOrderedSkills(newOrder: List<Skill>) {
-        _skills.value = newOrder
+        val distinctOrder = newOrder.distinctBy { it.id }
+        _skills.value = distinctOrder
         scope.launch {
-            persistSkills(newOrder)
+            persistSkills(distinctOrder)
         }
     }
 
     fun addSkill(skill: Skill) {
-        val updated = _skills.value + skill
+        val current = _skills.value
+        val existingIndex = current.indexOfFirst { it.id == skill.id }
+        val updated = if (existingIndex >= 0) {
+            current.toMutableList().apply { set(existingIndex, skill) }
+        } else {
+            current + skill
+        }
         _skills.value = updated
         scope.launch {
             persistSkills(updated)
@@ -451,16 +460,18 @@ class SkillManager @Inject constructor(
                 val skillFolder = getSkillsDir().resolve(getSkillSlug(skill))
                 skillFolder.mkdirs()
                 val skillFile = java.io.File(skillFolder, "SKILL.md")
-                val content = buildString {
-                    appendLine("---")
-                    appendLine("name: ${getSkillSlug(skill)}")
-                    appendLine("description: \"${skill.description.replace("\"", "\\\"")}\"")
-                    appendLine("category: ${skill.skillType.name.lowercase()}")
-                    appendLine("---")
-                    appendLine()
-                    appendLine(skill.instructions)
+                if (!skillFile.exists() || skill.isBuiltIn) {
+                    val content = buildString {
+                        appendLine("---")
+                        appendLine("name: ${getSkillSlug(skill)}")
+                        appendLine("description: \"${skill.description.replace("\"", "\\\"")}\"")
+                        appendLine("category: ${skill.skillType.name.lowercase()}")
+                        appendLine("---")
+                        appendLine()
+                        appendLine(skill.instructions)
+                    }
+                    skillFile.writeText(content)
                 }
-                skillFile.writeText(content)
             } catch (e: Exception) {
                 Log.w(TAG, "Failed writing SKILL.md to disk: ${e.message}")
             }
@@ -660,10 +671,10 @@ class SkillManager @Inject constructor(
                 appendLine("  <skill name=\"$slug\" type=\"$typeTag\">$desc</skill>")
             }
             if (remainingCount > 0) {
-                appendLine("  <!-- $remainingCount additional domain skills available on-demand. To inspect or load, invoke `use_skill(name = \"...\")` -->")
+                appendLine("  <!-- $remainingCount additional domain skills available on-demand. To inspect or load, invoke `skill_view(name = \"...\")` -->")
             }
             appendLine("</available_skills>")
-            appendLine("To load a skill's full instructions or capability, invoke `use_skill(name = \"...\")`.")
+            appendLine("To load a skill's full instructions or capability, invoke `skill_view(name = \"...\")`.")
         }
     }
 

@@ -164,6 +164,11 @@ android {
                 "META-INF/notice.txt",
                 "META-INF/ASL2.0",
                 "META-INF/*.kotlin_module",
+                "META-INF/ECLIPSE_.SF",
+                "META-INF/ECLIPSE_.RSA",
+                "META-INF/ECLIPSE_.DSA",
+                "plugin.properties",
+                "about.html",
                 "assets/qnnlibs/qnnlibs.tar.xz"
             )
         }
@@ -182,9 +187,18 @@ dependencies {
     implementation("com.github.jaswanthsanjay88.bit-dependencies:ai_sd:1.1.0@aar")
     implementation(libs.onnxruntime.android)
 
-    // Image Loading
+    // Image & Vector Loading
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+    implementation(libs.coil.svg)
+    implementation(libs.coil.gif)
+
+    // Media Playback (Audio / Video Viewer)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.ui)
+
+    // In-process Git Engine (Eclipse JGit)
+    implementation(libs.jgit)
 
     // Dependency Injection
     implementation(libs.hilt.android)
@@ -218,6 +232,9 @@ dependencies {
 
     // Sora Code Editor (Gutter line numbers, syntax highlighting, undo/redo)
     implementation("io.github.Rosemoe.sora-editor:editor:0.23.6")
+
+    // Rive vector mascot runtime
+    implementation(libs.rive.android)
 
     // Reorderable LazyList for Drag-to-Reorder
     implementation("sh.calvin.reorderable:reorderable:2.4.3")
@@ -263,6 +280,9 @@ dependencies {
     implementation(libs.androidx.compose.runtime)
     implementation(libs.androidx.compose.ui.text)
     implementation(libs.androidx.navigation.compose)
+    implementation(libs.kotlinx.collections.immutable)
+    implementation(libs.androidx.metrics.performance)
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.liquid)
     implementation(libs.backdrop)
     implementation(libs.haze)
@@ -276,6 +296,7 @@ dependencies {
 
     // Debug
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 
     // Testing
     testImplementation(libs.junit)
@@ -283,6 +304,8 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:5.3.2")
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
 
     // CameraX for Vision AI
     implementation("androidx.camera:camera-core:1.4.1")

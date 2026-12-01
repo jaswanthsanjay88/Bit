@@ -255,7 +255,6 @@ fun OnboardingContent(
             ) {
                 BitBot(
                     expression = mascotExpression,
-                    hand = false,
                     bodyColor = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.size(150.dp)
                 )

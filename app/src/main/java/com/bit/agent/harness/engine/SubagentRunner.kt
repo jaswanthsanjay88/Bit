@@ -114,8 +114,9 @@ class SubagentRunner(
 
             // Live session tracking so the UI can show this subagent working for the user
             SubagentSessionBus.start(task.id, task.role, task.goal, maxSteps)
+            coroutineContext[kotlinx.coroutines.Job]?.let { SubagentSessionBus.attachJob(task.id, it) }
 
-            while (stepsCompleted < maxSteps) {
+            while (stepsCompleted < maxSteps && !SubagentSessionBus.isStopRequested(task.id)) {
                 stepsCompleted++
                 val config = ProviderConfig(
                     apiKey = apiKey,

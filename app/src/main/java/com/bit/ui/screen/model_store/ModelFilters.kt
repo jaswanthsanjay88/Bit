@@ -1,316 +1,374 @@
 package com.bit.ui.screen.model_store
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.ui.text.font.FontWeight
-import com.bit.ui.theme.Motion
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.bit.models.data.ModelCategory
 import com.bit.models.data.ModelType
-import com.bit.ui.components.ActionSwitch
-import com.bit.ui.components.ExpandCollapseIcon
+import com.bit.ui.components.ContextualSheet
+import com.bit.ui.components.DesignTokens
+import com.bit.ui.icons.TnIcons
+import com.bit.ui.theme.LocalBitHaptics
 import com.bit.utils.SizeCategory
 import com.bit.viewmodel.ModelStoreViewModel
 import com.bit.viewmodel.SortOption
-import com.bit.ui.icons.TnIcons
-import com.bit.global.Standards
-import com.bit.ui.theme.Glass
-import androidx.compose.foundation.shape.RoundedCornerShape
 
-// ── Glass FilterChip shadow wrapper ──
+enum class StoreCategoryChip(val label: String) {
+    ALL("All"),
+    LLM("LLM"),
+    IMAGE("Image"),
+    SPEECH("Speech")
+}
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FilterChip(
+internal fun StoreChip(
     selected: Boolean,
+    label: String,
     onClick: () -> Unit,
-    label: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptics = com.bit.ui.theme.LocalBitHaptics.current
-    androidx.compose.material3.FilterChip(
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalBitHaptics.current
+    FilterChip(
         selected = selected,
         onClick = {
             haptics.selection()
             onClick()
         },
-        label = label,
-        modifier = modifier,
-        leadingIcon = if (selected) {
-            {
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-        } else null,
-        colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-            containerColor = Glass.SurfaceSubtle,
-            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-            labelColor = Glass.TextSecondary,
-            selectedLabelColor = MaterialTheme.colorScheme.primary,
-            iconColor = Glass.TextSecondary,
-            selectedLeadingIconColor = MaterialTheme.colorScheme.primary
-        ),
-        border = androidx.compose.material3.FilterChipDefaults.filterChipBorder(
+        label = {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                maxLines = 1
+            )
+        },
+        shape = DesignTokens.CapsuleShape,
+        border = FilterChipDefaults.filterChipBorder(
             enabled = true,
             selected = selected,
-            borderColor = Glass.BorderSubtle,
-            selectedBorderColor = MaterialTheme.colorScheme.primary,
+            borderColor = scheme.outlineVariant.copy(alpha = 0.5f),
+            selectedBorderColor = scheme.primary.copy(alpha = 0.35f),
             borderWidth = 1.dp,
             selectedBorderWidth = 1.dp
         ),
-        shape = RoundedCornerShape(Standards.ChipCornerRadius)
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = scheme.surfaceContainerHigh.copy(alpha = 0.72f),
+            labelColor = scheme.onSurfaceVariant,
+            selectedContainerColor = scheme.secondaryContainer,
+            selectedLabelColor = scheme.onSecondaryContainer
+        ),
+        modifier = modifier
     )
 }
 
+/**
+ * Single horizontal type filter strip (`All`, `LLM`, `Image`, `Speech`) + trailing `Filters` circle button.
+ */
 @Composable
-fun SearchAppBar(
-    searchQuery: String,
-    onSearchQueryChange: (String) -> Unit,
-    onCloseSearch: () -> Unit
+fun StoreFilterStrip(
+    selectedChip: StoreCategoryChip,
+    onSelectChip: (StoreCategoryChip) -> Unit,
+    activeAdvancedFilterCount: Int,
+    onOpenFiltersSheet: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.background,
-        modifier = Modifier
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalBitHaptics.current
+    Row(
+        modifier = modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = Standards.SpacingMd, vertical = Standards.SpacingSm)
+            .padding(vertical = DesignTokens.Space4),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .background(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(24.dp)
-                )
-                .border(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                    shape = RoundedCornerShape(24.dp)
-                )
-                .padding(horizontal = 6.dp),
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space8),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(
-                onClick = onCloseSearch,
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(
-                    imageVector = TnIcons.ArrowLeft,
-                    contentDescription = "Back",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
+            StoreCategoryChip.entries.forEach { chip ->
+                StoreChip(
+                    selected = selectedChip == chip,
+                    label = chip.label,
+                    onClick = { onSelectChip(chip) }
                 )
             }
+        }
 
-            Spacer(modifier = Modifier.width(4.dp))
-
-            Icon(
-                imageVector = TnIcons.Search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            androidx.compose.foundation.text.BasicTextField(
-                value = searchQuery,
-                onValueChange = onSearchQueryChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                    color = MaterialTheme.colorScheme.onSurface
-                ),
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(vertical = 4.dp),
-                decorationBox = { innerTextField ->
-                    Box(contentAlignment = Alignment.CenterStart) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Search models or repos...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                            )
-                        }
-                        innerTextField()
-                    }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .padding(start = DesignTokens.Space4)
+                .size(DesignTokens.MinTouchTarget)
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "Filters"
                 }
-            )
-
-            if (searchQuery.isNotEmpty()) {
-                IconButton(
-                    onClick = { onSearchQueryChange("") },
-                    modifier = Modifier.size(36.dp)
-                ) {
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = if (activeAdvancedFilterCount > 0) scheme.secondaryContainer else scheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .size(DesignTokens.ChromeButtonSize)
+                    .clip(CircleShape)
+                    .clickable {
+                        haptics.selection()
+                        onOpenFiltersSheet()
+                    }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = TnIcons.X,
-                        contentDescription = "Clear search",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
+                        imageVector = TnIcons.Filter,
+                        contentDescription = null,
+                        tint = if (activeAdvancedFilterCount > 0) scheme.primary else scheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-            } else {
-                Spacer(modifier = Modifier.width(12.dp))
+            }
+            if (activeAdvancedFilterCount > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = scheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 3.dp, end = 3.dp)
+                        .size(16.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (activeAdvancedFilterCount > 9) "9+" else activeAdvancedFilterCount.toString(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = scheme.onPrimary
+                        )
+                    }
+                }
             }
         }
     }
 }
 
-// ── ModelFiltersSection ──
-
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Bottom sheet hosting Size, Sort, exact Type overrides (Vision, STT, Embedding), and NSFW toggles.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ModelFiltersSection(
-    viewModel: ModelStoreViewModel
+fun StoreFiltersSheet(
+    viewModel: ModelStoreViewModel,
+    selectedCategoryChip: StoreCategoryChip,
+    onSelectCategoryChip: (StoreCategoryChip) -> Unit,
+    onDismiss: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalBitHaptics.current
     val selectedModelType by viewModel.selectedModelType.collectAsStateWithLifecycle()
     val selectedSizeCategory by viewModel.selectedSizeCategory.collectAsStateWithLifecycle()
+    val sortBy by viewModel.sortBy.collectAsStateWithLifecycle()
+    val showNsfw by viewModel.showNsfw.collectAsStateWithLifecycle()
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = Standards.SpacingSm)
+    ContextualSheet(
+        title = "Filters & Sort",
+        onDismiss = onDismiss
     ) {
-        // Model Type Row
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = Standards.SpacingLg),
-            horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = TnIcons.LayoutGrid,
-                contentDescription = null,
-                tint = Glass.AccentPrimary,
-                modifier = Modifier.size(16.dp)
+            Text(
+                text = "Model type",
+                style = MaterialTheme.typography.labelLarge,
+                color = scheme.onSurfaceVariant
             )
-
-            Spacer(modifier = Modifier.width(4.dp))
-
-            FilterChip(
-                selected = selectedModelType == null,
-                onClick = { viewModel.filterByModelType(null) },
-                label = { Text("All Types") }
-            )
-
-            FilterChip(
-                selected = selectedModelType == ModelType.GGUF,
-                onClick = { viewModel.filterByModelType(ModelType.GGUF) },
-                label = { Text("LLM (GGUF)") }
-            )
-
-            FilterChip(
-                selected = selectedModelType == ModelType.SD,
-                onClick = { viewModel.filterByModelType(ModelType.SD) },
-                label = { Text("Image (SD)") }
-            )
-
-            FilterChip(
-                selected = selectedModelType == ModelType.TTS,
-                onClick = { viewModel.filterByModelType(ModelType.TTS) },
-                label = { Text("Speech (TTS)") }
-            )
-
-            FilterChip(
-                selected = selectedModelType == ModelType.STT,
-                onClick = { viewModel.filterByModelType(ModelType.STT) },
-                label = { Text("Speech (STT)") }
-            )
-        }
-
-        Spacer(modifier = Modifier.height(Standards.SpacingSm))
-
-        // Size Category Row (Only shown if modelType is GGUF or null)
-        if (selectedModelType == null || selectedModelType == ModelType.GGUF) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = Standards.SpacingLg),
-                horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = TnIcons.Filter,
-                    contentDescription = null,
-                    tint = Glass.AccentPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
-
-                Spacer(modifier = Modifier.width(4.dp))
-
-                FilterChip(
-                    selected = selectedSizeCategory == null,
-                    onClick = { viewModel.filterBySizeCategory(null) },
-                    label = { Text("All GGUF Sizes") }
-                )
-
-                SizeCategory.entries.forEach { size ->
-                    FilterChip(
-                        selected = selectedSizeCategory == size,
-                        onClick = {
-                            viewModel.filterBySizeCategory(
-                                if (selectedSizeCategory == size) null else size
-                            )
-                        },
-                        label = { Text(size.displayName) }
-                    )
+            TextButton(
+                onClick = {
+                    haptics.selection()
+                    onSelectCategoryChip(StoreCategoryChip.ALL)
+                    viewModel.clearAllFilters()
                 }
+            ) {
+                Text("Reset all")
             }
         }
 
-        HorizontalDivider(
-            modifier = Modifier.padding(top = Standards.SpacingSm),
-            color = Glass.BorderSubtle
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space8),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Space6)
+        ) {
+            StoreChip(
+                selected = selectedModelType == null && selectedCategoryChip == StoreCategoryChip.ALL,
+                label = "All",
+                onClick = {
+                    onSelectCategoryChip(StoreCategoryChip.ALL)
+                    viewModel.filterByModelType(null)
+                }
+            )
+            StoreChip(
+                selected = selectedModelType == ModelType.GGUF,
+                label = "LLM (GGUF)",
+                onClick = {
+                    onSelectCategoryChip(StoreCategoryChip.LLM)
+                    viewModel.filterByModelType(ModelType.GGUF)
+                }
+            )
+            StoreChip(
+                selected = selectedModelType == ModelType.VLM,
+                label = "Vision",
+                onClick = {
+                    onSelectCategoryChip(StoreCategoryChip.ALL)
+                    viewModel.filterByModelType(ModelType.VLM)
+                }
+            )
+            StoreChip(
+                selected = selectedModelType == ModelType.SD,
+                label = "Image",
+                onClick = {
+                    onSelectCategoryChip(StoreCategoryChip.IMAGE)
+                    viewModel.filterByModelType(ModelType.SD)
+                }
+            )
+            StoreChip(
+                selected = selectedModelType == ModelType.TTS,
+                label = "Speech (TTS)",
+                onClick = {
+                    onSelectCategoryChip(StoreCategoryChip.SPEECH)
+                    viewModel.filterByModelType(ModelType.TTS)
+                }
+            )
+            StoreChip(
+                selected = selectedModelType == ModelType.STT,
+                label = "Speech (STT)",
+                onClick = {
+                    onSelectCategoryChip(StoreCategoryChip.SPEECH)
+                    viewModel.filterByModelType(ModelType.STT)
+                }
+            )
+            StoreChip(
+                selected = selectedModelType == ModelType.EMBEDDING,
+                label = "Embedding",
+                onClick = {
+                    onSelectCategoryChip(StoreCategoryChip.ALL)
+                    viewModel.filterByModelType(ModelType.EMBEDDING)
+                }
+            )
+        }
+
+        HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
+
+        Text(
+            text = "Size",
+            style = MaterialTheme.typography.labelLarge,
+            color = scheme.onSurfaceVariant
         )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space8),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Space6)
+        ) {
+            StoreChip(
+                selected = selectedSizeCategory == null,
+                label = "All sizes",
+                onClick = { viewModel.filterBySizeCategory(null) }
+            )
+            SizeCategory.entries.forEach { size ->
+                StoreChip(
+                    selected = selectedSizeCategory == size,
+                    label = size.displayName,
+                    onClick = {
+                        viewModel.filterBySizeCategory(if (selectedSizeCategory == size) null else size)
+                    }
+                )
+            }
+        }
+
+        HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
+
+        Text(
+            text = "Sort by",
+            style = MaterialTheme.typography.labelLarge,
+            color = scheme.onSurfaceVariant
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space8),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Space6)
+        ) {
+            listOf(
+                SortOption.NAME to "Name",
+                SortOption.SIZE to "Size",
+                SortOption.RECENTLY_ADDED to "Recently Added"
+            ).forEach { (option, title) ->
+                StoreChip(
+                    selected = sortBy == option,
+                    label = title,
+                    onClick = { viewModel.setSortOption(option) }
+                )
+            }
+        }
+
+        HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Include unrestricted models",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = scheme.onSurface
+                )
+                Text(
+                    text = "Show models tagged unrestricted in catalog results",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = showNsfw,
+                onCheckedChange = {
+                    haptics.selection()
+                    viewModel.setShowNsfw(it)
+                }
+            )
+        }
+        Spacer(Modifier.height(DesignTokens.Space4))
     }
 }

@@ -231,12 +231,10 @@ fun TodoChecklistCard(
 
                             Spacer(modifier = Modifier.width(12.dp))
 
-                            Text(
+                            AnimatedStrikeText(
                                 text = todo.content,
-                                style = AppleTokens.Typography.rowDetail.copy(
-                                    fontSize = 13.5.sp,
-                                    textDecoration = if (todo.isCompleted) TextDecoration.LineThrough else TextDecoration.None
-                                ),
+                                isCompleted = todo.isCompleted,
+                                style = AppleTokens.Typography.rowDetail.copy(fontSize = 13.5.sp),
                                 color = if (todo.isCompleted) AppleTokens.textSecondary else AppleTokens.textPrimary,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,

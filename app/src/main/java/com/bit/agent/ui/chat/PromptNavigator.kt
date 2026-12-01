@@ -226,20 +226,22 @@ fun PromptNavigatorHost(
                     val extraW = maxExtraW.toPx()
                     val thickIdle = 2.dp.toPx()
                     val thickActive = 3.5.dp.toPx()
-                    for (i in 0 until n) {
-                        val cy = trackTop + spacingPx * (i + 0.5f)
-                        val d = (cy - smoothY) / spacingPx
-                        val g = exp(-(d * d) / (2f * sigma * sigma))
-                        val w = lerp(idleW, idleW + extraW * g, reveal)
-                        val t = lerp(thickIdle, thickActive, reveal * (0.4f + 0.6f * g))
-                        val a = lerp(0.30f, 0.40f + 0.60f * g, reveal)
-                        val isActive = reveal > 0.01f && i == activeIndex
-                        drawRoundRect(
-                            color = (if (isActive) primary else barColor).copy(alpha = if (isActive) 1f else a),
-                            topLeft = Offset(size.width - endPadPx - w, cy - t / 2f),
-                            size = Size(w, t),
-                            cornerRadius = CornerRadius(t / 2f),
-                        )
+                    if (reveal > 0.01f) {
+                        for (i in 0 until n) {
+                            val cy = trackTop + spacingPx * (i + 0.5f)
+                            val d = (cy - smoothY) / spacingPx
+                            val g = exp(-(d * d) / (2f * sigma * sigma))
+                            val w = lerp(idleW, idleW + extraW * g, reveal)
+                            val t = lerp(thickIdle, thickActive, reveal * (0.4f + 0.6f * g))
+                            val a = lerp(0f, 0.40f + 0.60f * g, reveal)
+                            val isActive = i == activeIndex
+                            drawRoundRect(
+                                color = (if (isActive) primary else barColor).copy(alpha = if (isActive) 1f else a),
+                                topLeft = Offset(size.width - endPadPx - w, cy - t / 2f),
+                                size = Size(w, t),
+                                cornerRadius = CornerRadius(t / 2f),
+                            )
+                        }
                     }
                 },
         )

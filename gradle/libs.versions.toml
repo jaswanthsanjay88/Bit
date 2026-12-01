@@ -31,16 +31,31 @@ coil = "3.4.0"
 liquid = "1.1.1"
 backdrop = "1.0.6"
 haze = "1.7.2"
+kotlinx-collections-immutable = "0.4.0"
+androidx-metrics-performance = "1.0.0"
+androidx-profileinstaller = "1.4.1"
+rive-android = "11.17.0"
+media3 = "1.5.1"
+jgit = "5.13.5.202508271544-r"
 
 androidx-espresso-core = "3.7.0"
 androidx-junit = "1.3.0"
 junit = "4.13.2"
 
 [libraries]
+kotlinx-collections-immutable = { group = "org.jetbrains.kotlinx", name = "kotlinx-collections-immutable", version.ref = "kotlinx-collections-immutable" }
+androidx-metrics-performance = { group = "androidx.metrics", name = "metrics-performance", version.ref = "androidx-metrics-performance" }
+androidx-profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "androidx-profileinstaller" }
 haze = { group = "dev.chrisbanes.haze", name = "haze", version.ref = "haze" }
 backdrop = { group = "io.github.kyant0", name = "backdrop", version.ref = "backdrop" }
+rive-android = { group = "app.rive", name = "rive-android", version.ref = "rive-android" }
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
 coil-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coil" }
+coil-svg = { module = "io.coil-kt.coil3:coil-svg", version.ref = "coil" }
+coil-gif = { module = "io.coil-kt.coil3:coil-gif", version.ref = "coil" }
+media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
+media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
+jgit = { group = "org.eclipse.jgit", name = "org.eclipse.jgit", version.ref = "jgit" }
 liquid = { module = "io.github.fletchmckee.liquid:liquid", version.ref = "liquid" }
 onnxruntime-android = { module = "com.microsoft.onnxruntime:onnxruntime-android", version.ref = "onnxruntime-android" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "androidx-activity-compose" }
@@ -87,6 +102,7 @@ junit = { group = "junit", name = "junit", version.ref = "junit" }
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
+android-test = { id = "com.android.test", version.ref = "agp" }
 google-dagger-hilt = { id = "com.google.dagger.hilt.android", version.ref = "dagger-hilt" }
 
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

@@ -72,4 +72,27 @@ class JsonRepairTest {
         assertEquals("foo/bar", obj.getString("targetPath"))
         assertTrue(obj.getBoolean("recursive"))
     }
+
+    @Test
+    fun testValidJsonWithCssBracesAndApostrophesAndPythonKeywordsIsPreservedUntouched() {
+        val html = "<!DOCTYPE html>\n<html><head><style>\n  h1 { margin: 0 0 4px; color: #fff; }\n  .btn { padding: 8px, }\n</style></head><body><script>const x = 'Player X\\'s turn'; const ok = True; const z = None;</script></body></html>"
+        val input = JSONObject().apply {
+            put("path", "index.html")
+            put("content", html)
+        }.toString()
+
+        val repaired = JsonRepair.repair(input)
+        val obj = JSONObject(repaired)
+        assertEquals("index.html", obj.getString("path"))
+        assertEquals(html, obj.getString("content"))
+    }
+
+    @Test
+    fun testUnquotedOuterKeyStillRepairedWithoutManglingInnerCssBraces() {
+        val input = """{ path: "index.html", content: "h1 { margin: 0; } body { color: #0f0; }" }"""
+        val repaired = JsonRepair.repair(input)
+        val obj = JSONObject(repaired)
+        assertEquals("index.html", obj.getString("path"))
+        assertEquals("h1 { margin: 0; } body { color: #0f0; }", obj.getString("content"))
+    }
 }

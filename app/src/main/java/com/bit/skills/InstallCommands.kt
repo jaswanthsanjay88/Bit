@@ -118,10 +118,29 @@ object InstallCommands {
                     return@withContext handleNpmPackage(context, pkgName, trimmed, skillManager, workspaceRepository)
                 }
 
-                // 2. NPX / BUNX / PNPX: `npx <pkg>`, `npx -y <pkg>`
+                // 2. NPX / BUNX / PNPX: `npx <pkg>`, `npx -y <pkg>`, or `npx skills add owner/repo`
                 head in setOf("npx", "bunx", "pnpx") -> {
-                    val pkgName = words.drop(1).firstOrNull { !it.startsWith("-") }
+                    val rest = words.drop(1)
+                    var idx = 0
+                    val valued = setOf("-p", "--package", "--registry", "--cache", "--prefix")
+                    while (idx < rest.size && rest[idx].startsWith("-")) {
+                        if (rest[idx] in valued) idx++
+                        idx++
+                    }
+                    val pkgName = rest.getOrNull(idx)
                         ?: return@withContext InstallCommandResult.Error("Could not determine package name from '${trimmed}'")
+                    val cleanSpec = pkgName.substringBefore('@').ifBlank { pkgName }.lowercase()
+                    val tailArgs = rest.drop(idx + 1)
+
+                    if (cleanSpec in setOf("skills", "add-skill", "@vercel/skills", "skills-cli")) {
+                        val source = tailArgs.dropWhile { it == "add" || it == "install" || it == "i" || it.startsWith("-") }.firstOrNull()
+                        if (!source.isNullOrBlank()) {
+                            val skillFilters = tailArgs.windowed(2)
+                                .filter { it[0] == "--skill" || it[0] == "-s" }
+                                .map { it[1] }
+                            return@withContext handleGitHubRepo(context, source, skillManager, skillFilters)
+                        }
+                    }
 
                     return@withContext handleNpmPackage(context, pkgName, trimmed, skillManager, workspaceRepository)
                 }
@@ -131,7 +150,7 @@ object InstallCommands {
                     val gitUrl = words.drop(2).firstOrNull { !it.startsWith("-") }
                         ?: return@withContext InstallCommandResult.Error("Could not determine repository URL from '${trimmed}'")
 
-                    return@withContext handleGitHubRepo(gitUrl, skillManager)
+                    return@withContext handleGitHubRepo(context, gitUrl, skillManager)
                 }
 
                 // 4. Claude Plugin command: `claude plugin install <name>`
@@ -158,7 +177,7 @@ object InstallCommands {
 
                 // 5. Direct GitHub URL or shorthand owner/repo
                 head.startsWith("https://github.com/") || head.startsWith("http://github.com/") || head.startsWith("github:") || repoShorthandRegex.matches(head) -> {
-                    return@withContext handleGitHubRepo(head, skillManager)
+                    return@withContext handleGitHubRepo(context, head, skillManager)
                 }
 
                 // 6. Bare npm package name
@@ -307,86 +326,42 @@ object InstallCommands {
     }
 
     private suspend fun handleGitHubRepo(
+        context: Context,
         urlOrShorthand: String,
-        skillManager: SkillManager
+        skillManager: SkillManager,
+        skillFilters: List<String> = emptyList()
     ): InstallCommandResult {
-        val clean = urlOrShorthand.trim()
-            .removePrefix("github:")
-            .removePrefix("https://github.com/")
-            .removePrefix("http://github.com/")
-            .removeSuffix(".git")
-            .removeSuffix("/")
+        val folderImportResult = SkillFolderImporter.importAllFromUrl(
+            context = context,
+            urlOrTarget = urlOrShorthand,
+            skillManager = skillManager,
+            skillFilters = skillFilters
+        )
+        if (folderImportResult.isSuccess) {
+            val imported = folderImportResult.getOrThrow()
+            val primary = imported.first()
+            val totalFiles = imported.sumOf { it.totalFiles }
+            val totalKb = (imported.sumOf { it.totalBytes } / 1024L).coerceAtLeast(1L)
+            val allWarnings = imported.flatMap { it.warnings }.distinct()
+            val warnText = if (allWarnings.isNotEmpty()) "\n" + allWarnings.joinToString("\n") else ""
 
-        val parts = clean.split("/")
-        if (parts.size < 2) {
-            return InstallCommandResult.Error("Enter a valid GitHub repository in owner/repo format.")
-        }
-
-        val owner = parts[0]
-        val repo = parts[1].substringBefore('#')
-
-        // Check if a subfolder was specified: /tree/<branch>/<subfolder>
-        var branch = "main"
-        var subfolder = ""
-        if (parts.size >= 4 && parts[2] in setOf("tree", "blob")) {
-            branch = parts[3]
-            subfolder = parts.drop(4).joinToString("/")
-            if (parts[2] == "blob") {
-                subfolder = subfolder.substringBeforeLast("/")
+            val msg = if (imported.size == 1) {
+                "Imported '${primary.skill.name}' (${primary.totalFiles} files, ${totalKb} KB) preserving folder structure! Accessible via /${SkillManager.getSkillSlug(primary.skill)} in chat.$warnText"
+            } else {
+                val slugs = imported.take(5).joinToString(", ") { "/${SkillManager.getSkillSlug(it.skill)}" }
+                val suffix = if (imported.size > 5) " (+${imported.size - 5} more)" else ""
+                "Imported ${imported.size} skills ($totalFiles files, ${totalKb} KB): $slugs$suffix$warnText"
             }
-        }
 
-        val repoName = (subfolder.ifBlank { repo }).replace(Regex("[^a-zA-Z0-9]+"), " ")
-            .split(" ").joinToString(" ") { it.replaceFirstChar(Char::uppercase) }
-
-        // Fetch SKILL.md or README.md from raw GitHub
-        var docContent = ""
-        val candidatePaths = if (subfolder.isNotBlank()) {
-            listOf("$subfolder/SKILL.md", "$subfolder/README.md")
-        } else {
-            listOf("SKILL.md", "skills/SKILL.md", "README.md")
-        }
-
-        for (candidate in candidatePaths) {
-            val content = fetchGitHubFile(owner, repo, candidate, branch)
-            if (content.isNotBlank()) {
-                docContent = content
-                break
-            }
-        }
-
-        val parsed = if (docContent.isNotBlank()) {
-            SkillParser.parse(docContent)
-        } else {
-            ParsedSkill(
-                name = repoName.lowercase().replace(" ", "-"),
-                description = "Agent skill imported from https://github.com/$owner/$repo",
-                category = "general",
-                body = "# Skill: $repoName\n\nRepository: https://github.com/$owner/$repo\n\nWhen activated, apply development guidelines and patterns from this repository.",
-                raw = ""
+            return InstallCommandResult.SkillResult(
+                skill = primary.skill,
+                installMessage = msg
             )
         }
 
-        val skillId = "git-${owner.lowercase()}-${repo.lowercase()}${if (subfolder.isNotBlank()) "-${subfolder.lowercase().replace('/', '-')}" else ""}"
-        val skill = Skill(
-            id = skillId,
-            name = repoName,
-            description = parsed.description,
-            icon = "code",
-            instructions = parsed.body,
-            skillType = SkillType.INSTRUCTIONAL,
-            requiresWorkspace = false,
-            enabled = true,
-            isBuiltIn = false,
-            createdAt = System.currentTimeMillis()
-        )
-
-        skillManager.addSkill(skill)
-
-        return InstallCommandResult.SkillResult(
-            skill = skill,
-            installMessage = "Imported '$repoName' skill from GitHub! Accessible via /${SkillManager.getSkillSlug(skill)} in chat."
-        )
+        val errorMsg = folderImportResult.exceptionOrNull()?.message
+            ?: "Failed to import skill folder from '$urlOrShorthand'."
+        return InstallCommandResult.Error(errorMsg)
     }
 
     private fun handleJsonSnippet(

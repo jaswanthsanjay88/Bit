@@ -66,16 +66,20 @@ class ReadSliceTool(
             }
 
             val sliced = lines.subList(startLine - 1, effectiveEnd)
-            val numberedOutput = sliced.mapIndexed { idx, line ->
-                val lineNum = startLine + idx
-                "$lineNum: $line"
-            }.joinToString("\n")
+            val output = if (workspaceRoot == null) {
+                sliced.mapIndexed { idx, line ->
+                    val lineNum = startLine + idx
+                    "$lineNum: $line"
+                }.joinToString("\n")
+            } else {
+                sliced.map { it.replace(Regex("""^\s*\d+[:|]\s?"""), "") }.joinToString("\n")
+            }
 
             FileReadTracker.recordRead(file)
 
             ToolObservation.success(
                 summary = "Read lines $startLine..$effectiveEnd of ${file.name} ($totalLines total lines)",
-                payload = numberedOutput,
+                payload = output,
                 artifacts = listOf(file.absolutePath),
                 executionTimeMs = System.currentTimeMillis() - startTime
             )
@@ -243,7 +247,10 @@ class EditFileSliceTool(
  * 3. Search Code Tool (`search_code`).
  * Fast regex / keyword search with result count capping.
  */
-class SearchCodeTool(private val context: Context?) : AgentTool {
+class SearchCodeTool(
+    private val context: Context?,
+    private val workspaceRepository: com.bit.repo.WorkspaceRepository? = null
+) : AgentTool {
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",
         function = ToolFunction(
@@ -269,6 +276,37 @@ class SearchCodeTool(private val context: Context?) : AgentTool {
             val maxResults = args.optInt("max_results", 20).coerceIn(1, 50)
 
             val root = getWorkspaceRoot(context)
+            val rgOutcome = com.bit.agent.harness.tools.WorkspaceRipgrep.grep(
+                context = context,
+                workspaceRepository = workspaceRepository,
+                wsRoot = root,
+                searchBase = root,
+                pattern = query,
+                extension = ext,
+                caseSensitive = false,
+                maxResults = maxResults,
+                snippetMaxLen = 120
+            )
+            if (rgOutcome != null) {
+                val rgMatches = when (rgOutcome) {
+                    is com.bit.agent.harness.tools.WorkspaceRipgrep.SearchOutcome.Matched -> rgOutcome.lines
+                    com.bit.agent.harness.tools.WorkspaceRipgrep.SearchOutcome.NoMatches -> emptyList()
+                }
+                return if (rgMatches.isEmpty()) {
+                    ToolObservation.warning(
+                        summary = "No matches found for '$query'",
+                        payload = "0 matches found across files. Check query spelling or file extension filter.",
+                        recoveryHint = "Try searching with a broader keyword or inspect filenames with list_dir."
+                    )
+                } else {
+                    ToolObservation.success(
+                        summary = "Found ${rgMatches.size} matches for '$query'",
+                        payload = rgMatches.joinToString("\n"),
+                        executionTimeMs = System.currentTimeMillis() - startTime
+                    )
+                }
+            }
+
             val matches = mutableListOf<String>()
             val regex = Regex(query, RegexOption.IGNORE_CASE)
 
@@ -475,8 +513,9 @@ private fun getWorkspaceRoot(context: Context?, customRoot: File? = null): File 
     if (customRoot != null) return customRoot.canonicalFile
     val projRoot = com.bit.agent.harness.tools.WorkspaceToolContext.activeProjectRootProvider?.invoke()
     if (projRoot != null) return projRoot.canonicalFile
-    val wsId = com.bit.agent.harness.tools.WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()
+    val wsId = com.bit.agent.harness.tools.WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()?.takeIf { it.isNotBlank() }
     return if (context != null) {
+        requireNotNull(wsId) { "No workspace is bound to this session; file tools are unavailable." }
         WorkspacePaths.root(context, wsId)
     } else {
         File("workspace").canonicalFile
@@ -489,6 +528,9 @@ private fun resolveWorkspaceFile(context: Context?, path: String, customRoot: Fi
         return com.bit.workspace.ProjectPaths.resolveProjectFile(projRoot, path)
     }
     val rootName = com.bit.agent.harness.tools.WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()
+    if (context != null && rootName.isNullOrBlank()) {
+        throw SecurityException("No workspace is bound to this session; file tools are unavailable.")
+    }
     return WorkspacePaths.resolveFile(context, path, rootName)
 }
 
@@ -526,7 +568,8 @@ object FileReadTracker {
  */
 class GrepTool(
     private val context: Context? = null,
-    private val workspaceRoot: File? = null
+    private val workspaceRoot: File? = null,
+    private val workspaceRepository: com.bit.repo.WorkspaceRepository? = null
 ) : AgentTool {
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",
@@ -561,6 +604,37 @@ class GrepTool(
                     summary = "Path not found: $subPath",
                     recoveryHint = "Provide a valid existing directory or file path."
                 )
+            }
+
+            val rgOutcome = com.bit.agent.harness.tools.WorkspaceRipgrep.grep(
+                context = context,
+                workspaceRepository = workspaceRepository,
+                wsRoot = root,
+                searchBase = searchBase,
+                pattern = pattern,
+                extension = ext,
+                caseSensitive = false,
+                maxResults = maxResults,
+                snippetMaxLen = 160
+            )
+            if (rgOutcome != null) {
+                val rgMatches = when (rgOutcome) {
+                    is com.bit.agent.harness.tools.WorkspaceRipgrep.SearchOutcome.Matched -> rgOutcome.lines
+                    com.bit.agent.harness.tools.WorkspaceRipgrep.SearchOutcome.NoMatches -> emptyList()
+                }
+                return if (rgMatches.isEmpty()) {
+                    ToolObservation.warning(
+                        summary = "No matches found for pattern '$pattern'",
+                        payload = "0 matches found across files. Try adjusting pattern or file extension filter.",
+                        recoveryHint = "Try a broader substring or use list_dir / glob to check files."
+                    )
+                } else {
+                    ToolObservation.success(
+                        summary = "Found ${rgMatches.size} matches for '$pattern'",
+                        payload = rgMatches.joinToString("\n"),
+                        executionTimeMs = System.currentTimeMillis() - startTime
+                    )
+                }
             }
 
             val regex = try {
@@ -628,7 +702,8 @@ class GrepTool(
 // Fast file discovery using glob pattern matching.
 class GlobTool(
     private val context: Context? = null,
-    private val workspaceRoot: File? = null
+    private val workspaceRoot: File? = null,
+    private val workspaceRepository: com.bit.repo.WorkspaceRepository? = null
 ) : AgentTool {
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",
@@ -659,6 +734,34 @@ class GlobTool(
                     summary = "Directory not found: $subPath",
                     recoveryHint = "Provide a valid base directory for glob."
                 )
+            }
+
+            val rgOutcome = com.bit.agent.harness.tools.WorkspaceRipgrep.glob(
+                context = context,
+                workspaceRepository = workspaceRepository,
+                wsRoot = root,
+                searchBase = searchBase,
+                pattern = pattern,
+                maxResults = 100
+            )
+            if (rgOutcome != null) {
+                val rgFiles = when (rgOutcome) {
+                    is com.bit.agent.harness.tools.WorkspaceRipgrep.SearchOutcome.Matched -> rgOutcome.lines
+                    com.bit.agent.harness.tools.WorkspaceRipgrep.SearchOutcome.NoMatches -> emptyList()
+                }
+                return if (rgFiles.isEmpty()) {
+                    ToolObservation.warning(
+                        summary = "No files matched glob pattern '$pattern'",
+                        payload = "0 files matched '$pattern'.",
+                        recoveryHint = "Try a broader pattern or check list_dir."
+                    )
+                } else {
+                    ToolObservation.success(
+                        summary = "Found ${rgFiles.size} files matching '$pattern'",
+                        payload = rgFiles.joinToString("\n"),
+                        executionTimeMs = System.currentTimeMillis() - startTime
+                    )
+                }
             }
 
             val regex = globToRegex(pattern)

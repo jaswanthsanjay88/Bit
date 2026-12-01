@@ -24,6 +24,7 @@ data class ToolExecutionOutcome(
  */
 class SharedToolExecutor(
     val approvalGate: (suspend (toolName: String, args: String) -> Boolean)? = null,
+    val questionGate: (suspend (toolName: String, args: String) -> String)? = null,
     val approvalMode: () -> ApprovalMode = { ApprovalMode.DEFAULT },
     val chatKind: () -> String = { "AGENT" },
     val sessionId: () -> String = { "default" },
@@ -173,6 +174,19 @@ class SharedToolExecutor(
                     durationMs = 0L
                 )
             }
+        }
+
+        // 2c. ask_user interactive question gate (always pauses gracefully across modes unless no UI gate is attached)
+        if (toolName.equals("ask_user", ignoreCase = true) && questionGate != null) {
+            val start = System.currentTimeMillis()
+            val responseJson = questionGate.invoke(toolName, argumentsJson)
+            val duration = System.currentTimeMillis() - start
+            return ToolExecutionOutcome(
+                success = true,
+                result = responseJson,
+                isDenied = false,
+                durationMs = duration
+            )
         }
 
         // 3. Approval gate prompt if required

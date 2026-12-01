@@ -96,7 +96,7 @@ class BrowserPlugin(
     override suspend fun executeTool(toolCall: ToolCall): Result<Any> {
         val args = toolCall.arguments
         val workspaceDir = try {
-            WorkspacePaths.root(context)
+            com.bit.agent.harness.tools.getActiveWorkspaceRoot(context) ?: WorkspacePaths.root(context)
         } catch (_: Exception) {
             null
         }

@@ -202,17 +202,18 @@ class ReadDedupeAndLoopBreakerTest {
         assertEquals(AgentLoopExitReason.FINAL_ANSWER, result.exitReason)
         assertTrue(result.finalText.contains("I understand the edit failed"))
 
-        // Verify that the corrective message was injected into messages before round 4
+        // Verify that the error retry advisory with failure reason reached the context before round 4
         val messagesInRound4 = receivedMessages.lastOrNull()
         assertNotNull(messagesInRound4)
-        val hasCorrective = messagesInRound4!!.any {
-            it.text.contains("Your last 3 calls failed") && it.text.contains("old_text must not be empty")
+        val hasAdvisory = messagesInRound4!!.any {
+            val payload = it.toolCall?.result.orEmpty() + it.text
+            payload.contains("failed 3 times") && payload.contains("old_text must not be empty")
         }
-        assertTrue("Expected corrective message with failure reason in context", hasCorrective)
+        assertTrue("Expected retry guidance with failure reason in context", hasAdvisory)
     }
 
     @Test
-    fun testLoopBreakerExitsWithQuietNoticeOnSecondTrip() = runBlocking {
+    fun testLoopContinuesToStepCapWithoutRepeatedStepsKill() = runBlocking {
         val failingTool = createMockTool("workspace_edit_file") {
             ToolObservation.error("NOT applied: syntax error", "Fix syntax")
         }
@@ -227,7 +228,7 @@ class ReadDedupeAndLoopBreakerTest {
                 config: ProviderConfig
             ): Flow<StreamEvent> = flow {
                 callIndex++
-                // Repeats same failing tool call indefinitely
+                // Repeats same failing tool call until step cap
                 emit(StreamEvent.ToolCallRequest("id_$callIndex", "workspace_edit_file", """{"path": "/workspace/app.py"}"""))
             }
 
@@ -237,12 +238,12 @@ class ReadDedupeAndLoopBreakerTest {
         val loop = AgentLoop(
             provider = provider,
             tools = listOf(failingTool),
-            stepCap = 10
+            stepCap = 6
         )
 
         val result = loop.run("run repeat fail")
-        assertEquals(AgentLoopExitReason.TOOL_BUDGET, result.exitReason)
-        assertTrue(result.stoppedNotice?.startsWith("Stopped: repeated steps") == true)
-        assertEquals("Fake assistant message must not be written to finalText", "", result.finalText)
+        assertEquals(AgentLoopExitReason.STEP_CAP, result.exitReason)
+        assertTrue(result.stoppedNotice?.contains("repeated steps") != true)
+        assertTrue(result.steps.any { it.result.contains("failed 3 times") })
     }
 }

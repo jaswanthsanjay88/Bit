@@ -92,6 +92,15 @@ object ProjectCommandApprovalStore {
             file.writeText(current.joinToString("\n"))
         } catch (_: Exception) {}
     }
+
+    fun removeAllowedPrefix(projectDir: File, prefix: String) {
+        try {
+            val file = File(projectDir, ".bit_allowed_prefixes")
+            if (!file.exists()) return
+            val updated = loadAllowedPrefixes(projectDir).filterNot { it == prefix.trim() }
+            if (updated.isEmpty()) file.delete() else file.writeText(updated.joinToString("\n"))
+        } catch (_: Exception) {}
+    }
 }
 
 /**
@@ -110,6 +119,7 @@ class AgentLoop(
     private val provider: LlmProvider,
     private val tools: List<AgentTool> = emptyList(),
     val approvalGate: (suspend (toolName: String, args: String) -> Boolean)? = null,
+    val questionGate: (suspend (toolName: String, args: String) -> String)? = null,
     private val stepCap: Int? = null,
     private val maxToolCallsPerTurn: Int? = null,
     private val toolExecutor: (suspend (toolName: String, args: String) -> ToolObservation)? = null,
@@ -264,6 +274,7 @@ class AgentLoop(
 
         val sharedToolExecutor = SharedToolExecutor(
             approvalGate = approvalGate,
+            questionGate = questionGate,
             approvalMode = { approvalMode },
             chatKind = { chatKindProvider?.invoke() ?: "AGENT" },
             sessionId = { sessionId },
@@ -1071,14 +1082,15 @@ class AgentLoop(
                 // ask_user rules: reject on general/news queries or generic workspace boilerplate
                 if (req.name.equals("ask_user", ignoreCase = true)) {
                     val questionText = try {
-                        JSONObject(repairedArgs).optString("question").ifBlank { repairedArgs }
+                        com.bit.agent.harness.tools.AskUserTool.summaryTextForQuestionCheck(repairedArgs)
                     } catch (_: Exception) {
                         repairedArgs
                     }
-                    val isGenericWorkspaceQuestion = questionText.contains("workspace", ignoreCase = true) ||
+                    val isGenericWorkspaceQuestion =
                         questionText.contains("create a new file", ignoreCase = true) ||
-                        questionText.contains("run tests", ignoreCase = true) ||
-                        questionText.contains("explore existing code", ignoreCase = true)
+                        questionText.contains("run tests now", ignoreCase = true) ||
+                        questionText.contains("explore existing code", ignoreCase = true) ||
+                        questionText.contains("what would you like to work on", ignoreCase = true)
 
                     if (isGeneralOrNews || isGenericWorkspaceQuestion) {
                         val rejectionMsg = "Clarification is not permitted for general Q&A or news queries. Please provide a direct, comprehensive final answer now using the available search results."

@@ -2,6 +2,7 @@ package com.bit.agent.loop
 
 import com.bit.agent.harness.tools.WorkspaceToolContext
 import com.bit.workspace.WorkspacePaths
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -28,6 +29,11 @@ class DrawerAndWorkspaceBindingTest {
     @Before
     fun setup() {
         appFilesDir = tempFolder.newFolder("app_files")
+        WorkspaceToolContext.activeWorkspaceIdProvider = null
+    }
+
+    @After
+    fun teardown() {
         WorkspaceToolContext.activeWorkspaceIdProvider = null
     }
 

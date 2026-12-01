@@ -56,6 +56,7 @@ data class TaskRecord(
 
 object RunRecovery {
     const val CONTINUE_PROMPT = "Resume the interrupted task from saved progress. Completed tool results are authoritative. Inspect uncertain outcomes before further actions; do not repeat completed operations."
+    const val CONTINUE_OUTPUT_PROMPT = "Continue exactly where your previous response was cut off. Do not repeat any text you already wrote; start from the next unfinished sentence."
     const val UNCERTAIN_TOOL_RESULT = "Interrupted: outcome unknown. Inspect the current state before taking another action. Do not blindly repeat this operation."
 
     fun resolvePrompt(customPrompt: String?): String =

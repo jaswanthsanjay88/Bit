@@ -11,6 +11,7 @@ import com.bit.agent.harness.event.TurnSegment
 import com.bit.agent.harness.event.TurnUi
 import com.bit.agent.harness.state.AgentHarnessState
 import com.bit.agent.harness.state.TaskPlan
+import com.bit.agent.harness.model.ResearchTrace
 import com.bit.agent.loop.AgentLoop
 import com.bit.api.debug.StreamDebugLog
 import com.bit.agent.run.TaskRecord
@@ -25,8 +26,12 @@ import com.bit.ui.components.QuestionRequest
 import com.bit.ui.screen.home.parseThinkingTags
 import com.bit.viewmodel.AgentActivityState
 import com.bit.viewmodel.AgentRunStatus
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import org.json.JSONObject
 import java.io.File
+import java.net.URI
 import java.util.Locale
 
 /**
@@ -108,7 +113,9 @@ object RunStreamMapper {
         harnessPlan: TaskPlan?,
         streamingAnswer: String,
         hasSnapshot: Boolean,
-        isCancelledByUser: Boolean = false
+        isCancelledByUser: Boolean = false,
+        liveTrace: ResearchTrace? = null,
+        subagentSessions: List<com.bit.agent.harness.engine.SubagentSessionBus.LiveSubagent> = emptyList()
     ): MappedRunStream {
         val persistedSteps = priorAssistantMessages.flatMap { it.toolChainSteps.orEmpty() }
             .filterNot { isHiddenInternalTool(it.toolName) }
@@ -178,7 +185,21 @@ object RunStreamMapper {
                     val text = seg.text.trim()
                     if (hasLaterExecution && text.isNotEmpty()) {
                         sawIntentSinceLastAction = true
-                        rawItems.add(RunStreamItem.Intent(id = seg.id, text = text, isLive = seg.isLive && isGenerating))
+                        // Emit each paragraph separately so narration never blobs together across steps
+                        val paragraphs = text.split(Regex("""\n{2,}""")).map { it.trim() }.filter { it.isNotEmpty() }
+                        if (paragraphs.size <= 1) {
+                            rawItems.add(RunStreamItem.Intent(id = seg.id, text = text, isLive = seg.isLive && isGenerating))
+                        } else {
+                            paragraphs.forEachIndexed { pIdx, para ->
+                                rawItems.add(
+                                    RunStreamItem.Intent(
+                                        id = "${seg.id}_p$pIdx",
+                                        text = para,
+                                        isLive = seg.isLive && isGenerating && pIdx == paragraphs.lastIndex
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
                 is TurnSegment.Tool -> {
@@ -273,27 +294,97 @@ object RunStreamMapper {
         if (effectiveApproval != null) {
             val toolName = effectiveApproval.toolName
             val normalizedArgs = ShellSafetyPolicy.normalizeToContainerPath(effectiveApproval.toolArguments)
-            val isQuestion = toolName.equals("ask_user", ignoreCase = true)
-            val cmd = if (isShellTool(toolName)) {
-                ShellSafetyPolicy.normalizeToContainerPath(AgentLoop.extractCommandString(normalizedArgs))
-            } else null
-            val canAlways = !isQuestion && ShellSafetyPolicy.canAlwaysAllow(toolName, cmd ?: normalizedArgs)
-            rawItems.add(
-                RunStreamItem.Approval(
-                    id = "approval_${effectiveApproval.activeStep.id}",
-                    intentSentence = formatApprovalIntent(
+            if (isWebSearchToolName(toolName.lowercase())) {
+                val queries = extractQueriesFromArgs(normalizedArgs)
+                val canAlways = ShellSafetyPolicy.canAlwaysAllow(toolName, normalizedArgs)
+                rawItems.add(
+                    RunStreamItem.WebSearch(
+                        id = "approval_${effectiveApproval.activeStep.id}",
+                        queries = queries.ifEmpty { listOf(effectiveApproval.activeStep.description.ifBlank { "web search" }) }.toImmutableList(),
+                        status = WebSearchStatus.PendingApproval,
+                        sources = persistentListOf(),
+                        approvalId = "approval_${effectiveApproval.activeStep.id}",
+                        canAlwaysAllow = canAlways
+                    )
+                )
+            } else {
+                val isQuestion = toolName.equals("ask_user", ignoreCase = true)
+                val cmd = if (isShellTool(toolName)) {
+                    ShellSafetyPolicy.normalizeToContainerPath(AgentLoop.extractCommandString(normalizedArgs))
+                } else null
+                val canAlways = !isQuestion && ShellSafetyPolicy.canAlwaysAllow(toolName, cmd ?: normalizedArgs)
+                val phrase = if (!isQuestion) {
+                    com.bit.agent.approval.ToolPhraseRegistry.describe(toolName, normalizedArgs, cmd)
+                } else null
+                rawItems.add(
+                    RunStreamItem.Approval(
+                        id = "approval_${effectiveApproval.activeStep.id}",
+                        intentSentence = phrase?.question ?: formatApprovalIntent(
+                            toolName = toolName,
+                            rawArgs = normalizedArgs,
+                            command = cmd,
+                            isQuestion = isQuestion,
+                            description = effectiveApproval.activeStep.description
+                        ),
+                        commandOrAction = formatApprovalCommand(toolName, normalizedArgs, cmd, isQuestion),
                         toolName = toolName,
-                        rawArgs = normalizedArgs,
-                        command = cmd,
+                        isDestructive = phrase?.riskTier == com.bit.agent.approval.ApprovalRiskTier.HIGH || (!isQuestion && !canAlways),
+                        canAlwaysAllow = canAlways,
                         isQuestion = isQuestion,
-                        description = effectiveApproval.activeStep.description
-                    ),
-                    commandOrAction = formatApprovalCommand(toolName, normalizedArgs, cmd, isQuestion),
-                    toolName = toolName,
-                    isDestructive = !isQuestion && !canAlways,
-                    canAlwaysAllow = canAlways,
-                    isQuestion = isQuestion,
-                    questionRequest = if (isQuestion) parseQuestionRequest(effectiveApproval) else null
+                        questionRequest = if (isQuestion) parseQuestionRequest(effectiveApproval) else null,
+                        targetSummary = phrase?.target.orEmpty(),
+                        riskTier = phrase?.riskTier ?: com.bit.agent.approval.ApprovalRiskTier.MEDIUM,
+                        destructiveVerb = phrase?.destructiveVerb ?: "Continue",
+                        canAlwaysAllowProject = phrase?.canAlwaysAllowProject ?: false
+                    )
+                )
+            }
+        }
+
+        if (liveTrace != null) {
+            enrichWebSearchWithLiveTrace(rawItems, liveTrace, isGenerating, isCancelledByUser, runId)
+        } else if (!isGenerating && isCancelledByUser) {
+            markRunningWebSearchesStopped(rawItems)
+        }
+
+        if (subagentSessions.isNotEmpty()) {
+            val nowMs = System.currentTimeMillis()
+            subagentSessions.forEach { sub ->
+                val st = when {
+                    sub.isRunning -> SubagentRunStatus.Running
+                    sub.status.equals("FAILED", ignoreCase = true) -> SubagentRunStatus.Failed
+                    else -> SubagentRunStatus.Done
+                }
+                val elapsed = (((sub.endedAtMs ?: nowMs) - sub.startedAtMs).coerceAtLeast(0L)) / 1000L
+                val title = sub.missionPrompt.trim().lines().firstOrNull { it.isNotBlank() }?.take(72)
+                    ?.ifBlank { sub.role } ?: sub.role
+                rawItems.add(
+                    RunStreamItem.SubAgent(
+                        id = "${runId}_subagent_${sub.id}",
+                        sessionId = sub.id,
+                        title = title,
+                        status = st,
+                        elapsedSec = elapsed
+                    )
+                )
+            }
+        }
+
+        if (isGenerating && rawItems.isEmpty() && streamingAnswer.isBlank()) {
+            rawItems.add(
+                RunStreamItem.Starting(
+                    id = "${runId}_starting",
+                    label = "Setting up environment"
+                )
+            )
+        }
+
+        if (isGenerating && activityState.showSwitchModel) {
+            rawItems.add(
+                RunStreamItem.Stalled(
+                    id = "${runId}_stalled",
+                    stepLabel = activityState.statusText.ifBlank { "Waiting for model response" },
+                    stalledForSec = activityState.elapsedSec
                 )
             )
         }
@@ -309,10 +400,15 @@ object RunStreamMapper {
             )
         }
 
-        val compacted = compactStreamItems(rawItems)
+        val compacted = compactStreamItems(rawItems, isLiveStream = isGenerating)
         val fileChanges = SessionChangesTracker.extractTurnFileChanges(
             persistedSteps + liveStepsToChainData(turnUi?.steps.orEmpty())
         )
+        val liveViewable = detectPrimaryViewable(fileChanges, streamingAnswer)
+        val changesCard = if (!isGenerating && effectiveApproval == null) {
+            buildChangesCard("${runId}_changes", fileChanges, liveViewable, hasSnapshot)
+        } else null
+        val lastPersistedMetrics = priorAssistantMessages.lastOrNull()?.decodingMetrics
         val summary = if (!isGenerating && effectiveApproval == null && (compacted.isNotEmpty() || fileChanges.isNotEmpty())) {
             val totalStepCount = rawDetailSteps.size.coerceAtLeast(if (compacted.any { it is RunStreamItem.Thinking }) 1 else 0)
             RunStreamItem.Summary(
@@ -322,9 +418,12 @@ object RunStreamMapper {
                 filesChangedCount = fileChanges.count { !it.isDirectory },
                 primaryViewable = detectPrimaryViewable(fileChanges, streamingAnswer),
                 hasSnapshot = hasSnapshot,
-                steps = mergeConsecutiveDetailSteps(rawDetailSteps),
-                fileChanges = fileChanges,
-                wasStopped = isCancelledByUser
+                steps = mergeConsecutiveDetailSteps(rawDetailSteps).toImmutableList(),
+                fileChanges = fileChanges.toImmutableList(),
+                wasStopped = isCancelledByUser,
+                totalTokens = lastPersistedMetrics?.totalTokens ?: 0,
+                tokensPerSec = lastPersistedMetrics?.tokensPerSecond ?: activityState.tokensPerSecond,
+                cachedTokens = lastPersistedMetrics?.cachedTokens ?: 0
             )
         } else null
 
@@ -348,9 +447,10 @@ object RunStreamMapper {
         }
 
         return MappedRunStream(
-            bodyItems = compacted,
+            bodyItems = compacted.toImmutableList(),
             finalReplyText = trailingReply,
-            summary = summary
+            summary = summary,
+            changesCard = changesCard
         )
     }
 
@@ -363,7 +463,7 @@ object RunStreamMapper {
     ): MappedRunStream {
         val assistants = group.assistantMessages
         if (assistants.isEmpty() && group.internalNoticesCount == 0) {
-            return MappedRunStream(emptyList(), null, null)
+            return MappedRunStream(persistentListOf(), null, null)
         }
 
         val rawItems = mutableListOf<RunStreamItem>()
@@ -400,7 +500,8 @@ object RunStreamMapper {
             )
         }
 
-        // Map tool calls in chronological order, inserting Resumed dividers between merged continuation turns.
+        // Map tool calls in chronological order; intermediate pre-final turn narration becomes Intent rows
+        // right before its tool batch and never leaks into the final assistant reply.
         assistants.forEachIndexed { turnIdx, msg ->
             if (turnIdx > 0) {
                 rawItems.add(
@@ -413,6 +514,20 @@ object RunStreamMapper {
                 )
             }
             val msgSteps = msg.toolChainSteps.orEmpty().filterNot { isHiddenInternalTool(it.toolName) }
+            if (turnIdx < assistants.lastIndex && msgSteps.isNotEmpty()) {
+                val intermediateNarration = parseThinkingTags(msg.content.content).actualContent
+                    .removeSuffix("\n\n_Stopped_").removeSuffix("_Stopped_")
+                    .trim()
+                if (intermediateNarration.isNotBlank()) {
+                    rawItems.add(
+                        RunStreamItem.Intent(
+                            id = "${group.id}_intent_turn_$turnIdx",
+                            text = intermediateNarration,
+                            isLive = false
+                        )
+                    )
+                }
+            }
             msgSteps.forEachIndexed { idx, s ->
                 val stepId = s.toolCallId ?: "${group.id}_${turnIdx}_$idx"
                 rawDetailSteps.add(formatChainStep(s, id = stepId))
@@ -426,6 +541,9 @@ object RunStreamMapper {
                         id = stepId
                     )
                 )
+            }
+            msg.researchTrace?.let { persistedTrace ->
+                enrichWebSearchWithLiveTrace(rawItems, persistedTrace, isGenerating = false, isCancelledByUser = msg.interrupted, runId = "${group.id}_t$turnIdx")
             }
         }
 
@@ -457,9 +575,12 @@ object RunStreamMapper {
             )
         }
 
-        val compacted = compactStreamItems(rawItems)
+        val compacted = compactStreamItems(rawItems, isLiveStream = false)
         val allRawSteps = assistants.flatMap { it.toolChainSteps.orEmpty() }.filterNot { isHiddenInternalTool(it.toolName) }
         val fileChanges = SessionChangesTracker.extractTurnFileChanges(allRawSteps)
+        val combinedAnswer = lastAssistant?.let { parseThinkingTags(it.content.content).actualContent }?.trim().orEmpty()
+        val changesViewable = detectPrimaryViewable(fileChanges, combinedAnswer)
+        val changesCard = buildChangesCard("${group.id}_changes", fileChanges, changesViewable, hasSnapshot)
         val hasActivity = compacted.isNotEmpty() || fileChanges.isNotEmpty() || wasStopped || wasFailed
 
         val totalMs = assistants.sumOf { msg ->
@@ -467,7 +588,8 @@ object RunStreamMapper {
                 ?: msg.toolChainSteps.orEmpty().sumOf { it.executionTimeMs }
         }.coerceAtLeast(1000L)
         val durationSec = (totalMs / 1000L).coerceAtLeast(1L)
-        val combinedAnswer = assistants.joinToString("\n") { parseThinkingTags(it.content.content).actualContent }.trim()
+        // Final reply comes strictly from the final assistant turn unless it has no content and prior had none.
+        val lastMetrics = lastAssistant?.decodingMetrics
 
         val summary = if (hasActivity) {
             RunStreamItem.Summary(
@@ -477,16 +599,20 @@ object RunStreamMapper {
                 filesChangedCount = fileChanges.count { !it.isDirectory },
                 primaryViewable = detectPrimaryViewable(fileChanges, combinedAnswer),
                 hasSnapshot = hasSnapshot,
-                steps = mergeConsecutiveDetailSteps(rawDetailSteps),
-                fileChanges = fileChanges,
-                wasStopped = wasStopped
+                steps = mergeConsecutiveDetailSteps(rawDetailSteps).toImmutableList(),
+                fileChanges = fileChanges.toImmutableList(),
+                wasStopped = wasStopped,
+                totalTokens = lastMetrics?.totalTokens ?: 0,
+                tokensPerSec = lastMetrics?.tokensPerSecond ?: 0f,
+                cachedTokens = lastMetrics?.cachedTokens ?: 0
             )
         } else null
 
         return MappedRunStream(
-            bodyItems = compacted,
+            bodyItems = compacted.toImmutableList(),
             finalReplyText = combinedAnswer.takeIf { it.isNotBlank() },
-            summary = summary
+            summary = summary,
+            changesCard = changesCard
         )
     }
 
@@ -540,6 +666,8 @@ object RunStreamMapper {
             }
             val activeToolStep = turnUi?.steps?.lastOrNull { it.status == StepStatus.Running }
             val currentLabel = when {
+                activeToolStep != null && isWebSearchToolName(activeToolStep.tool.lowercase().trim()) ->
+                    "Searching the web"
                 activeToolStep != null -> {
                     val s = formatToolStep(activeToolStep)
                     if (s.target.isNotBlank()) "${s.verb} ${s.target}" else s.humanSentence
@@ -574,51 +702,147 @@ object RunStreamMapper {
     }
 
     /**
-     * Merges consecutive read/list actions into `ActionGroup` ("Read 4 files"),
-     * consecutive search actions into `ActionGroup` ("Searched 3 times"),
-     * and consecutive identical `Divider`s with counts ("Resumed ×3").
-     * Write, edit, shell, approval, intent, and non-matching items break groups.
+     * Merges consecutive explore reads/lists/searches/skills/MCP reads into [RunStreamItem.ActionGroup],
+     * consecutive web searches into one [RunStreamItem.WebSearch], live consecutive edits into [RunStreamItem.EditGroup],
+     * and consecutive identical [RunStreamItem.Divider]s with counts ("Resumed ×3").
+     * Write, shell, approval, subagent, intent, and non-matching items break explore groups.
      */
-    internal fun compactStreamItems(items: List<RunStreamItem>): List<RunStreamItem> {
+    internal fun compactStreamItems(
+        items: List<RunStreamItem>,
+        isLiveStream: Boolean = false
+    ): List<RunStreamItem> {
         if (items.size <= 1) return items
         val out = mutableListOf<RunStreamItem>()
         var i = 0
         while (i < items.size) {
             val item = items[i]
             when {
-                item is RunStreamItem.Action && (item.kind == ActionKind.FileRead || item.kind == ActionKind.Search) -> {
-                    val groupKind = item.kind
+                item is RunStreamItem.WebSearch -> {
+                    var mergedQueries = item.queries.toMutableList()
+                    var mergedSources = item.sources.toMutableList()
+                    var mergedStatus = item.status
+                    var minStart = item.startedAt
+                    var maxEnd = item.endedAt
+                    var groupCount = item.groupCount
+                    var j = i + 1
+                    while (j < items.size) {
+                        val next = items[j]
+                        if (next is RunStreamItem.WebSearch && canMergeWebSearches(mergedStatus, next.status)) {
+                            next.queries.forEach { q -> if (q.isNotBlank() && q !in mergedQueries) mergedQueries.add(q) }
+                            mergeSourcesInto(mergedSources, next.sources)
+                            mergedStatus = combineWebSearchStatus(mergedStatus, next.status)
+                            if (minStart == 0L || (next.startedAt in 1L until minStart)) minStart = next.startedAt
+                            maxEnd = listOfNotNull(maxEnd, next.endedAt).maxOrNull()
+                            groupCount += next.groupCount
+                            j++
+                        } else if (next is RunStreamItem.Action && next.rawToolName.lowercase() in WEB_FETCH_TOOLS) {
+                            val fetchedUrl = next.detailCommandOrPath.orEmpty()
+                            if (fetchedUrl.isNotBlank()) {
+                                val readSt = when (next.status) {
+                                    ActionStatus.Running -> WebSourceReadStatus.Reading
+                                    ActionStatus.Failed -> WebSourceReadStatus.Failed
+                                    ActionStatus.Done -> WebSourceReadStatus.Read
+                                }
+                                applyUrlReadStatus(mergedSources, fetchedUrl, readSt)
+                                if (next.status == ActionStatus.Running && mergedStatus is WebSearchStatus.Searching) {
+                                    mergedStatus = WebSearchStatus.Reading
+                                }
+                                if (maxEnd != null && next.durationMs > 0L) {
+                                    maxEnd = maxEnd + next.durationMs
+                                }
+                            }
+                            j++
+                        } else break
+                    }
+                    val reindexed = mergedSources.mapIndexed { idx, s -> s.copy(index = idx + 1) }.toImmutableList()
+                    out.add(
+                        item.copy(
+                            id = if (groupCount > 1) "websearch_group_${item.id}_$groupCount" else item.id,
+                            queries = mergedQueries.toImmutableList(),
+                            status = mergedStatus,
+                            sources = reindexed,
+                            startedAt = minStart,
+                            endedAt = maxEnd,
+                            groupCount = groupCount
+                        )
+                    )
+                    i = j
+                }
+                item is RunStreamItem.Edit && isLiveStream -> {
                     val run = mutableListOf(item)
                     var j = i + 1
                     while (j < items.size) {
                         val next = items[j]
-                        if (next is RunStreamItem.Action && next.kind == groupKind && next.status == item.status) {
+                        if (next is RunStreamItem.Edit) {
                             run.add(next)
                             j++
+                        } else break
+                    }
+                    val isTrailingBurst = (j == items.size)
+                    val anyRunning = run.any { it.status == ActionStatus.Running }
+                    if (run.size >= 2 && (isTrailingBurst || anyRunning)) {
+                        val currentFile = run.lastOrNull { it.status == ActionStatus.Running }?.fileName
+                            ?: run.last().fileName
+                        val st = when {
+                            run.any { it.status == ActionStatus.Failed } -> ActionStatus.Failed
+                            anyRunning -> ActionStatus.Running
+                            else -> ActionStatus.Done
+                        }
+                        out.add(
+                            RunStreamItem.EditGroup(
+                                id = "edit_group_${run.first().id}_${run.size}",
+                                edits = run.toImmutableList(),
+                                currentFileName = currentFile,
+                                status = st,
+                                elapsedLabel = null
+                            )
+                        )
+                    } else {
+                        out.addAll(run)
+                    }
+                    i = j
+                }
+                item is RunStreamItem.Action && isGroupableExploreAction(item) -> {
+                    val run = mutableListOf(item)
+                    var j = i + 1
+                    while (j < items.size) {
+                        val next = items[j]
+                        if (next is RunStreamItem.Action && isGroupableExploreAction(next)) {
+                            val compat = (item.status == ActionStatus.Failed) == (next.status == ActionStatus.Failed)
+                            if (compat) {
+                                run.add(next)
+                                j++
+                            } else break
                         } else break
                     }
                     if (run.size >= 2) {
                         val allDone = run.none { it.status == ActionStatus.Running }
                         val anyFailed = run.any { it.status == ActionStatus.Failed }
-                        val title = when (groupKind) {
-                            ActionKind.FileRead -> if (allDone) "Read ${run.size} files" else "Reading ${run.size} files"
-                            ActionKind.Search -> if (allDone) "Searched ${run.size} times" else "Searching ${run.size} times"
-                            else -> item.verb
-                        }
+                        val allWeb = run.all { it.kind == ActionKind.Web }
+                        val (title, gVerb, gTarget) = buildExploreGroupTitle(run, allDone, allWeb)
                         val totalDurationMs = run.sumOf { it.durationMs }
                         out.add(
                             RunStreamItem.ActionGroup(
                                 id = "group_${run.first().id}_${run.size}",
                                 title = title,
-                                kind = groupKind,
-                                actions = run,
+                                kind = run.first().kind,
+                                actions = run.toImmutableList(),
                                 status = when {
                                     anyFailed -> ActionStatus.Failed
                                     allDone -> ActionStatus.Done
                                     else -> ActionStatus.Running
                                 },
                                 elapsedLabel = formatDurationMs(totalDurationMs),
-                                resultSummary = null
+                                resultSummary = run.firstOrNull()?.takeIf { run.all { a -> a.kind == ActionKind.FileRead } }?.target?.let {
+                                    if (it.contains('/')) it.substringBeforeLast('/') else null
+                                },
+                                screenshotPaths = if (allWeb) {
+                                    run.flatMap { it.screenshotPaths }.distinct().toImmutableList()
+                                } else {
+                                    persistentListOf()
+                                },
+                                groupVerb = gVerb,
+                                groupTarget = gTarget
                             )
                         )
                     } else {
@@ -653,6 +877,53 @@ object RunStreamMapper {
         return out
     }
 
+    private fun isGroupableExploreAction(action: RunStreamItem.Action): Boolean {
+        if (isGroupableReadOnlyKind(action.kind)) return true
+        val norm = action.rawToolName.lowercase().trim()
+        return norm.startsWith("mcp_") &&
+            !norm.contains("write") &&
+            !norm.contains("edit") &&
+            !norm.contains("delete") &&
+            !norm.contains("create") &&
+            !norm.contains("exec") &&
+            !norm.contains("run")
+    }
+
+    private fun buildExploreGroupTitle(
+        run: List<RunStreamItem.Action>,
+        allDone: Boolean,
+        allWeb: Boolean
+    ): Triple<String, String, String> {
+        if (allWeb) {
+            val allBrowserScripts = run.all { it.verb.contains("in browser", ignoreCase = true) }
+            val verb = when {
+                allBrowserScripts -> if (allDone) "Ran in browser" else "Running in browser"
+                else -> if (allDone) "Checked page" else "Checking page"
+            }
+            val target = "×${run.size}"
+            return Triple("$verb $target", verb, target)
+        }
+        val fileCount = run.count { it.kind == ActionKind.FileRead }
+        val searchCount = run.count { it.kind == ActionKind.Search }
+        val skillCount = run.count { it.kind == ActionKind.Skill }
+        val pageCount = run.count { it.kind == ActionKind.Web }
+        val otherCount = run.size - fileCount - searchCount - skillCount - pageCount
+
+        val parts = buildList {
+            if (fileCount > 0) add("$fileCount ${if (fileCount == 1) "file" else "files"}")
+            if (searchCount > 0) add("$searchCount ${if (searchCount == 1) "search" else "searches"}")
+            if (skillCount > 0) add("$skillCount ${if (skillCount == 1) "skill" else "skills"}")
+            if (pageCount > 0) add("$pageCount ${if (pageCount == 1) "page" else "pages"}")
+            if (otherCount > 0) add("$otherCount ${if (otherCount == 1) "tool read" else "tool reads"}")
+        }
+        val summary = parts.joinToString(", ")
+        return if (allDone) {
+            Triple("Explored $summary", "Explored", summary)
+        } else {
+            Triple("Exploring", "Exploring", "")
+        }
+    }
+
     internal fun stepToStreamItem(
         tool: String,
         rawArgs: String,
@@ -670,6 +941,15 @@ object RunStreamMapper {
             ActionStatus.Running -> StepStatus.Running
             ActionStatus.Done -> StepStatus.Done
             ActionStatus.Failed -> StepStatus.Failed
+        }
+        if (isWebSearchToolName(norm)) {
+            return buildWebSearchItem(
+                id = id,
+                rawArgs = rawArgs,
+                output = output,
+                durationMs = durationMs,
+                status = status
+            )
         }
         val formatted = formatRawStep(id, tool, rawArgs, output, stepStatus, durationMs)
 
@@ -693,6 +973,14 @@ object RunStreamMapper {
             )
         }
 
+        val isImgGen = norm.contains("generate_image") || norm.contains("image_gen")
+        val shots = if (formatted.kind == ActionKind.Web || isImgGen) {
+            extractScreenshotPaths(norm, rawArgs, output)
+        } else persistentListOf()
+        val fileSizeLabel = if (formatted.kind == ActionKind.FileRead) {
+            extractFileSizeLabel(formatted.filePath, output)
+        } else null
+        val cmdExit = if (formatted.kind == ActionKind.Terminal) extractCommandExitCode(output) else null
         return RunStreamItem.Action(
             id = id,
             kind = formatted.kind,
@@ -704,8 +992,31 @@ object RunStreamMapper {
             detailCommandOrPath = formatted.commandText ?: formatted.filePath ?: formatted.detailBody,
             detailOutput = output?.takeIf { it.isNotBlank() },
             rawToolName = tool,
-            durationMs = durationMs
+            durationMs = durationMs,
+            screenshotPaths = shots,
+            commandExitCode = cmdExit,
+            isImageGen = isImgGen,
+            imagePreviewPath = if (isImgGen) shots.firstOrNull() else null,
+            fileSizeLabel = fileSizeLabel
         )
+    }
+
+    private fun extractFileSizeLabel(path: String?, output: String?): String? {
+        if (!path.isNullOrBlank()) {
+            val f = runCatching { java.io.File(path) }.getOrNull()
+            if (f != null && f.exists() && f.isFile) {
+                val len = f.length()
+                return when {
+                    len >= 1_048_576L -> String.format("%.1f MB", len / 1_048_576.0)
+                    len >= 1024L -> "${len / 1024} KB"
+                    else -> "$len B"
+                }
+            }
+        }
+        val bytes = output?.length ?: 0
+        return if (bytes > 0) {
+            if (bytes >= 1024) "${bytes / 1024} KB" else "$bytes B"
+        } else null
     }
 
     private fun RunStepUi.resultSummaryForEdit(added: Int, removed: Int, status: ActionStatus): String? {
@@ -774,7 +1085,7 @@ object RunStreamMapper {
             }
             return RunStreamItem.Plan(
                 id = "${runId}_plan",
-                items = mapped,
+                items = mapped.toImmutableList(),
                 completedCount = mapped.count { it.state == PlanStepState.DONE },
                 totalCount = mapped.size,
                 isLive = isLive
@@ -793,7 +1104,7 @@ object RunStreamMapper {
             }
             return RunStreamItem.Plan(
                 id = "${runId}_plan",
-                items = mapped,
+                items = mapped.toImmutableList(),
                 completedCount = mapped.count { it.state == PlanStepState.DONE },
                 totalCount = mapped.size,
                 isLive = isLive
@@ -928,13 +1239,14 @@ object RunStreamMapper {
                 val cmd = AgentLoop.extractCommandString(rawArgs).ifBlank { rawArgs }
                 val normalizedCmd = ShellSafetyPolicy.normalizeToContainerPath(cmd).trim()
                 val verb = if (isRunning) "Running" else "Ran"
+                val collapsedTarget = sanitizeCollapsedShellTarget(normalizedCmd)
                 RunStepUi(
                     id = id,
                     tool = tool,
                     kind = ActionKind.Terminal,
                     verb = verb,
-                    target = normalizedCmd,
-                    humanSentence = "$verb $normalizedCmd".trim(),
+                    target = collapsedTarget,
+                    humanSentence = "$verb $collapsedTarget".trim(),
                     detailTitle = "Command",
                     detailBody = normalizedCmd,
                     outputText = output,
@@ -946,17 +1258,23 @@ object RunStreamMapper {
                 )
             }
             norm.startsWith("browser_") || norm == "web_fetch" || norm == "scrape_web" || norm == "fetch_page" -> {
-                val url = arg("url", "target", "query").ifBlank { rawArgs }
-                val verb = if (isRunning) "Fetching" else "Fetched"
+                val url = arg("url", "target", "query")
+                val cleanTarget = sanitizeUrlOrTarget(url)
+                val (verb, displayTarget) = when (norm) {
+                    "browser_screenshot" -> (if (isRunning) "Checking layout" else "Checked layout") to ""
+                    "browser_click", "browser_type", "browser_scroll", "browser_eval" ->
+                        (if (isRunning) "Running in browser" else "Ran in browser") to cleanTarget
+                    else -> (if (isRunning) "Checking page" else "Checked page") to cleanTarget
+                }
                 RunStepUi(
                     id = id,
                     tool = tool,
                     kind = ActionKind.Web,
                     verb = verb,
-                    target = url,
-                    humanSentence = "$verb $url",
-                    detailTitle = "URL",
-                    detailBody = url,
+                    target = displayTarget,
+                    humanSentence = if (displayTarget.isNotBlank()) "$verb $displayTarget" else verb,
+                    detailTitle = if (norm in setOf("browser_click", "browser_type", "browser_scroll", "browser_eval")) "Browser action" else "URL",
+                    detailBody = url.ifBlank { rawArgs },
                     outputText = output,
                     status = status,
                     durationMs = durationMs,
@@ -964,7 +1282,7 @@ object RunStreamMapper {
                 )
             }
             norm.contains("search") || norm.contains("grep") || norm.contains("find") -> {
-                val query = arg("query", "pattern", "q", "url").ifBlank { rawArgs }
+                val query = sanitizeCollapsedTarget(arg("query", "pattern", "q", "url"))
                 val verb = if (isRunning) "Searching" else "Searched"
                 RunStepUi(
                     id = id,
@@ -972,9 +1290,9 @@ object RunStreamMapper {
                     kind = ActionKind.Search,
                     verb = verb,
                     target = query,
-                    humanSentence = "$verb $query",
+                    humanSentence = if (query.isNotBlank()) "$verb $query" else verb,
                     detailTitle = "Query",
-                    detailBody = query,
+                    detailBody = arg("query", "pattern", "q", "url").ifBlank { rawArgs },
                     outputText = output,
                     status = status,
                     durationMs = durationMs,
@@ -982,7 +1300,7 @@ object RunStreamMapper {
                 )
             }
             norm.contains("subagent") || norm.contains("delegate") -> {
-                val role = arg("role", "task", "prompt").ifBlank { "sub-agent" }
+                val role = sanitizeCollapsedTarget(arg("role", "task", "prompt")).ifBlank { "sub-agent" }
                 val verb = if (isRunning) "Running sub-agent" else "Ran sub-agent"
                 RunStepUi(
                     id = id,
@@ -1090,9 +1408,109 @@ object RunStreamMapper {
                     ?: text.lines().count { it.isNotBlank() }
                 "$arrCount ${if (arrCount == 1) "result" else "results"}"
             }
-            ActionKind.Web -> text.lines().firstOrNull { it.isNotBlank() }?.take(80)
-            else -> text.lines().firstOrNull { it.isNotBlank() }?.take(80)
+            ActionKind.Web -> {
+                if (normTool == "browser_screenshot") null
+                else text.lines().firstOrNull { it.isNotBlank() && !it.trimStart().startsWith("{") }?.take(80)
+            }
+            else -> text.lines().firstOrNull { it.isNotBlank() && !it.trimStart().startsWith("{") }?.take(80)
         }
+    }
+
+    private fun isGroupableReadOnlyKind(kind: ActionKind): Boolean =
+        kind == ActionKind.FileRead || kind == ActionKind.Search || kind == ActionKind.Web || kind == ActionKind.Skill
+
+    private fun extractScreenshotPaths(
+        normTool: String,
+        rawArgs: String,
+        output: String?
+    ): ImmutableList<String> {
+        val candidates = mutableListOf<String>()
+        val isScreenshotTool = normTool in setOf(
+            "browser_screenshot",
+            "take_screenshot",
+            "screenshot",
+            "generate_image",
+            "image_generation"
+        )
+        if (!isScreenshotTool) return persistentListOf()
+
+        val imgRegex = Regex("""([/\w.\-:]+\.(?:png|jpe?g|webp))""", RegexOption.IGNORE_CASE)
+        output?.let { text ->
+            runCatching { JSONObject(text) }.getOrNull()?.let { j ->
+                listOf("path", "screenshotPath", "imagePath", "file", "filePath").forEach { k ->
+                    j.optString(k).takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+                }
+            }
+            imgRegex.findAll(text).forEach { m -> candidates.add(m.groupValues[1]) }
+        }
+        if (candidates.isEmpty()) {
+            runCatching { JSONObject(rawArgs) }.getOrNull()?.let { j ->
+                listOf("path", "outputPath", "screenshotPath").forEach { k ->
+                    j.optString(k).takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+                }
+            }
+        }
+        return candidates.map { it.trim() }.filter { it.isNotBlank() }.distinct().toImmutableList()
+    }
+
+    private fun sanitizeCollapsedTarget(raw: String): String {
+        val t = raw.trim().replace('\n', ' ')
+        if (t.isBlank() || t.startsWith("{") || t.startsWith("[")) return ""
+        return t.take(64)
+    }
+
+    private fun sanitizeCollapsedShellTarget(cmd: String): String {
+        val single = cmd.trim().lines().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        if (single.isBlank() || single.startsWith("{") || single.startsWith("[")) return "command"
+        return shortenCommandMiddle(single, maxLen = 40)
+    }
+
+    internal fun shortenCommandMiddle(cmd: String, maxLen: Int = 44): String {
+        val single = cmd.trim().replace(Regex("\\s+"), " ")
+        if (single.length <= maxLen) return single
+        val keep = (maxLen - 1).coerceAtLeast(10)
+        val head = keep / 2 + 2
+        val tail = (keep - head).coerceAtLeast(4)
+        return "${single.take(head).trimEnd()}…${single.takeLast(tail).trimStart()}"
+    }
+
+    private fun extractCommandExitCode(output: String?): Int? {
+        val text = output?.trim().orEmpty()
+        if (text.isBlank()) return null
+        val json = runCatching { JSONObject(text) }.getOrNull()
+        return json?.let { j ->
+            when {
+                j.has("exitCode") -> j.optInt("exitCode", -999).takeIf { it != -999 }
+                j.has("exit_code") -> j.optInt("exit_code", -999).takeIf { it != -999 }
+                else -> null
+            }
+        } ?: Regex("""(?i)"?exit[_\s]*(?:code|status)"?\s*[:=]\s*(-?\d+)""").find(text)?.groupValues?.get(1)?.toIntOrNull()
+    }
+
+    private fun buildChangesCard(
+        id: String,
+        fileChanges: List<SessionFileChange>,
+        primaryViewable: ViewableArtifact? = null,
+        hasUndoSnapshot: Boolean = false
+    ): RunStreamItem.ChangesCard? {
+        val visible = fileChanges.filter { !it.isDirectory }
+        if (visible.isEmpty()) return null
+        val preview = visible.take(5).toImmutableList()
+        return RunStreamItem.ChangesCard(
+            id = id,
+            totalFiles = visible.size,
+            files = preview,
+            moreCount = (visible.size - preview.size).coerceAtLeast(0),
+            allFiles = visible.toImmutableList(),
+            primaryViewable = primaryViewable,
+            hasUndoSnapshot = hasUndoSnapshot
+        )
+    }
+
+    private fun sanitizeUrlOrTarget(raw: String): String {
+        val t = raw.trim()
+        if (t.isBlank() || t.startsWith("{") || t.startsWith("[")) return ""
+        return t.removePrefix("https://").removePrefix("http://").take(48)
     }
 
     internal fun formatDividerLabel(kind: DividerKind, count: Int): String = when (kind) {
@@ -1235,11 +1653,8 @@ object RunStreamMapper {
             .removePrefix("workspace/")
     }
 
-    private fun formatDurationMs(ms: Long): String? = when {
-        ms <= 0L -> null
-        ms < 1000L -> String.format(Locale.US, "%.1fs", (ms / 1000.0).coerceAtLeast(0.1))
-        else -> "${(ms / 1000L).coerceAtLeast(1L)}s"
-    }
+    private fun formatDurationMs(ms: Long): String? =
+        if (ms < 3000L) null else "${ms / 1000L}s"
 
     private fun toActionStatus(status: StepStatus): ActionStatus = when (status) {
         StepStatus.Failed -> ActionStatus.Failed
@@ -1316,5 +1731,291 @@ object RunStreamMapper {
     private fun isShellTool(toolName: String): Boolean {
         val norm = toolName.lowercase().trim()
         return norm.contains("shell") || norm in setOf("bash", "exec", "terminal", "run_command")
+    }
+
+    private val WEB_FETCH_TOOLS = setOf("web_fetch", "fetch_page", "scrape_web", "fetch_url")
+
+    internal fun isWebSearchToolName(norm: String): Boolean =
+        norm == "web_search" || norm == "search_web"
+
+    fun collectWebSources(items: List<RunStreamItem>): ImmutableList<WebSource> {
+        val merged = mutableListOf<WebSource>()
+        items.filterIsInstance<RunStreamItem.WebSearch>().forEach { ws ->
+            mergeSourcesInto(merged, ws.sources)
+        }
+        return merged.mapIndexed { idx, s -> s.copy(index = idx + 1) }.toImmutableList()
+    }
+
+    private fun buildWebSearchItem(
+        id: String,
+        rawArgs: String,
+        output: String?,
+        durationMs: Long,
+        status: ActionStatus
+    ): RunStreamItem.WebSearch {
+        val queries = extractQueriesFromArgs(rawArgs).toMutableList()
+        val json = runCatching { JSONObject(output.orEmpty().trim()) }.getOrNull()
+        val jsonQuery = json?.optString("query")?.trim()?.takeIf { it.isNotBlank() }
+        if (jsonQuery != null && queries.none { it.equals(jsonQuery, ignoreCase = true) }) {
+            queries.add(0, jsonQuery)
+        }
+        val primaryQuery = queries.firstOrNull().orEmpty()
+        val parsedSources = parseWebSourcesFromOutput(output)
+        val jsonStatus = json?.optString("status")?.trim().orEmpty()
+        val jsonError = json?.optString("error")?.trim()?.takeIf { it.isNotBlank() }
+
+        val webStatus = when {
+            status == ActionStatus.Running -> {
+                if (parsedSources.any { it.readStatus == WebSourceReadStatus.Reading }) {
+                    WebSearchStatus.Reading
+                } else {
+                    WebSearchStatus.Searching
+                }
+            }
+            status == ActionStatus.Failed || jsonStatus.equals("ERROR", ignoreCase = true) -> {
+                val failure = classifyWebSearchFailure(jsonError ?: output.orEmpty(), primaryQuery, parsedSources.size)
+                WebSearchStatus.Failed(failure)
+            }
+            else -> WebSearchStatus.Done
+        }
+
+        val startedAt = 1L
+        val endedAt = if (status != ActionStatus.Running && durationMs > 0L) startedAt + durationMs else null
+
+        return RunStreamItem.WebSearch(
+            id = id,
+            queries = queries.ifEmpty { if (primaryQuery.isNotBlank()) listOf(primaryQuery) else listOf("web") }.toImmutableList(),
+            status = webStatus,
+            sources = parsedSources.toImmutableList(),
+            startedAt = startedAt,
+            endedAt = endedAt
+        )
+    }
+
+    private fun enrichWebSearchWithLiveTrace(
+        rawItems: MutableList<RunStreamItem>,
+        trace: ResearchTrace,
+        isGenerating: Boolean,
+        isCancelledByUser: Boolean,
+        runId: String
+    ) {
+        val traceQueries = trace.phases.flatMap { it.queries }.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val traceSources = mutableListOf<WebSource>()
+        trace.phases.forEach { phase ->
+            val activeUrl = phase.activeFetchingUrl
+            phase.sources.forEach { src ->
+                val url = src.url.trim()
+                if (url.isNotBlank()) {
+                    val domain = src.domain.ifBlank { domainFromUrl(url) }
+                    val publisher = publisherFromDomain(domain)
+                    val readStatus = when {
+                        activeUrl != null && url.equals(activeUrl, ignoreCase = true) -> WebSourceReadStatus.Reading
+                        src.fetched -> WebSourceReadStatus.Read
+                        else -> WebSourceReadStatus.Found
+                    }
+                    traceSources.add(
+                        WebSource(
+                            id = url,
+                            index = traceSources.size + 1,
+                            title = src.title.ifBlank { publisher }.trim(),
+                            url = url,
+                            domain = domain,
+                            publisher = publisher,
+                            snippet = src.snippet.trim(),
+                            readStatus = readStatus
+                        )
+                    )
+                }
+            }
+        }
+        val activeFetch = trace.phases.firstNotNullOfOrNull { it.activeFetchingUrl }
+        val existingIdx = rawItems.indexOfLast { it is RunStreamItem.WebSearch }
+        if (existingIdx >= 0) {
+            val existing = rawItems[existingIdx] as RunStreamItem.WebSearch
+            val mergedQueries = (existing.queries + traceQueries).distinct().toImmutableList()
+            val mergedSources = existing.sources.toMutableList()
+            mergeSourcesInto(mergedSources, traceSources)
+            val updatedStatus = when {
+                existing.status is WebSearchStatus.PendingApproval -> existing.status
+                isCancelledByUser -> WebSearchStatus.Stopped
+                !isGenerating && existing.status is WebSearchStatus.Failed -> existing.status
+                !isGenerating && traceSources.isEmpty() && existing.sources.isEmpty() && !trace.isRunning ->
+                    existing.status
+                isGenerating && activeFetch != null -> WebSearchStatus.Reading
+                !trace.isRunning && existing.status is WebSearchStatus.Searching -> WebSearchStatus.Done
+                else -> existing.status
+            }
+            rawItems[existingIdx] = existing.copy(
+                queries = mergedQueries,
+                sources = mergedSources.mapIndexed { idx, s -> s.copy(index = idx + 1) }.toImmutableList(),
+                status = updatedStatus,
+                endedAt = existing.endedAt ?: if (trace.durationMs > 0L) existing.startedAt + trace.durationMs else null
+            )
+        } else if (traceQueries.isNotEmpty() || traceSources.isNotEmpty()) {
+            val st = when {
+                isCancelledByUser -> WebSearchStatus.Stopped
+                isGenerating && activeFetch != null -> WebSearchStatus.Reading
+                isGenerating -> WebSearchStatus.Searching
+                else -> WebSearchStatus.Done
+            }
+            rawItems.add(
+                RunStreamItem.WebSearch(
+                    id = "trace_search_$runId",
+                    queries = traceQueries.ifEmpty { listOf("web") }.toImmutableList(),
+                    status = st,
+                    sources = traceSources.mapIndexed { idx, s -> s.copy(index = idx + 1) }.toImmutableList(),
+                    startedAt = 1L,
+                    endedAt = if (trace.durationMs > 0L) 1L + trace.durationMs else null
+                )
+            )
+        }
+    }
+
+    private fun markRunningWebSearchesStopped(rawItems: MutableList<RunStreamItem>) {
+        for (idx in rawItems.indices) {
+            val item = rawItems[idx]
+            if (item is RunStreamItem.WebSearch && (item.status is WebSearchStatus.Searching || item.status is WebSearchStatus.Reading)) {
+                rawItems[idx] = item.copy(status = WebSearchStatus.Stopped)
+            }
+        }
+    }
+
+    private fun canMergeWebSearches(a: WebSearchStatus, b: WebSearchStatus): Boolean =
+        a !is WebSearchStatus.PendingApproval && b !is WebSearchStatus.PendingApproval &&
+            a !is WebSearchStatus.Failed && b !is WebSearchStatus.Failed
+
+    private fun combineWebSearchStatus(a: WebSearchStatus, b: WebSearchStatus): WebSearchStatus = when {
+        a is WebSearchStatus.Stopped || b is WebSearchStatus.Stopped -> WebSearchStatus.Stopped
+        b is WebSearchStatus.Reading || a is WebSearchStatus.Reading -> WebSearchStatus.Reading
+        b is WebSearchStatus.Searching || a is WebSearchStatus.Searching -> WebSearchStatus.Searching
+        else -> WebSearchStatus.Done
+    }
+
+    private fun mergeSourcesInto(target: MutableList<WebSource>, incoming: List<WebSource>) {
+        val byUrl = target.associateBy { it.url.lowercase() }.toMutableMap()
+        for (src in incoming) {
+            val key = src.url.lowercase()
+            val prev = byUrl[key]
+            if (prev == null) {
+                target.add(src)
+                byUrl[key] = src
+            } else {
+                val bestStatus = when {
+                    src.readStatus == WebSourceReadStatus.Read || prev.readStatus == WebSourceReadStatus.Read -> WebSourceReadStatus.Read
+                    src.readStatus == WebSourceReadStatus.Reading || prev.readStatus == WebSourceReadStatus.Reading -> WebSourceReadStatus.Reading
+                    src.readStatus == WebSourceReadStatus.Failed || prev.readStatus == WebSourceReadStatus.Failed -> WebSourceReadStatus.Failed
+                    else -> src.readStatus
+                }
+                val merged = prev.copy(
+                    title = if (prev.title.length >= src.title.length) prev.title else src.title,
+                    snippet = if (prev.snippet.length >= src.snippet.length) prev.snippet else src.snippet,
+                    publishedAt = prev.publishedAt ?: src.publishedAt,
+                    iconUrl = prev.iconUrl ?: src.iconUrl,
+                    readStatus = bestStatus
+                )
+                val pos = target.indexOfFirst { it.url.equals(prev.url, ignoreCase = true) }
+                if (pos >= 0) target[pos] = merged
+                byUrl[key] = merged
+            }
+        }
+    }
+
+    private fun applyUrlReadStatus(target: MutableList<WebSource>, url: String, status: WebSourceReadStatus) {
+        val pos = target.indexOfFirst { it.url.equals(url, ignoreCase = true) }
+        if (pos >= 0) {
+            target[pos] = target[pos].copy(readStatus = status)
+        }
+    }
+
+    private fun extractQueriesFromArgs(rawArgs: String): List<String> {
+        val json = runCatching { JSONObject(rawArgs) }.getOrNull() ?: return emptyList()
+        val list = mutableListOf<String>()
+        json.optJSONArray("queries")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                arr.optString(i).trim().takeIf { it.isNotBlank() }?.let { list.add(it) }
+            }
+        }
+        listOf("query", "q", "search_query").forEach { key ->
+            json.optString(key).trim().takeIf { it.isNotBlank() && it !in list }?.let { list.add(0, it) }
+        }
+        return list.distinct()
+    }
+
+    private fun parseWebSourcesFromOutput(output: String?): List<WebSource> {
+        val raw = output?.trim().orEmpty()
+        if (raw.isBlank()) return emptyList()
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList()
+        val results = json.optJSONArray("results") ?: return emptyList()
+        val out = mutableListOf<WebSource>()
+        for (i in 0 until results.length()) {
+            val item = results.optJSONObject(i) ?: continue
+            val url = item.optString("url").trim()
+            if (url.isBlank()) continue
+            val domain = item.optString("domain").trim().ifBlank { domainFromUrl(url) }
+            val publisher = item.optString("publisher").trim().ifBlank { publisherFromDomain(domain) }
+            val title = item.optString("title").trim().ifBlank { publisher }
+            val snippet = item.optString("snippet").trim().ifBlank { item.optString("content").trim().take(240) }
+            val publishedAt = listOf("publishedDate", "publishedAt", "published_at", "date")
+                .firstNotNullOfOrNull { k -> item.optString(k).trim().takeIf { it.isNotBlank() } }
+            val iconUrl = listOf("iconUrl", "icon_url", "favicon")
+                .firstNotNullOfOrNull { k -> item.optString(k).trim().takeIf { it.startsWith("http", ignoreCase = true) } }
+            val fetched = item.optBoolean("fetched", false) || item.optBoolean("scraped", false)
+            val fetchErr = item.optBoolean("fetchFailed", false) || item.optString("readStatus").equals("failed", ignoreCase = true)
+            val readStatus = when {
+                fetchErr -> WebSourceReadStatus.Failed
+                fetched || item.optString("content").trim().isNotBlank() -> WebSourceReadStatus.Read
+                else -> WebSourceReadStatus.Found
+            }
+            out.add(
+                WebSource(
+                    id = url,
+                    index = out.size + 1,
+                    title = title,
+                    url = url,
+                    domain = domain,
+                    publisher = publisher,
+                    snippet = snippet,
+                    publishedAt = publishedAt,
+                    iconUrl = iconUrl,
+                    readStatus = readStatus
+                )
+            )
+        }
+        return out
+    }
+
+    private fun classifyWebSearchFailure(rawError: String, query: String, sourceCount: Int): WebSearchFailure {
+        val low = rawError.lowercase()
+        return when {
+            low.contains("unknownhost") || low.contains("unable to resolve") ||
+                low.contains("network is unreachable") || low.contains("no address associated") ||
+                low.contains("offline") || low.contains("failed to connect") ||
+                low.contains("connection refused") -> WebSearchFailure.NoInternet
+            low.contains("no results") || low.contains("nothing found") ||
+                (sourceCount == 0 && low.contains("empty")) -> WebSearchFailure.NoResults(query)
+            else -> WebSearchFailure.ProviderError(toPlainSearchFailureReason(rawError))
+        }
+    }
+
+    private fun toPlainSearchFailureReason(raw: String): String {
+        val clean = raw.lines().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            .removePrefix("java.lang.Exception:")
+            .removePrefix("java.io.IOException:")
+            .trim()
+        return when {
+            clean.isBlank() -> "search provider did not respond"
+            clean.contains("429") || clean.contains("rate limit", ignoreCase = true) -> "search rate limit reached"
+            clean.contains("timeout", ignoreCase = true) || clean.contains("timed out", ignoreCase = true) -> "request timed out"
+            else -> clean.take(100)
+        }
+    }
+
+    private fun domainFromUrl(url: String): String =
+        runCatching { URI(url).host?.removePrefix("www.") ?: "" }.getOrDefault("")
+            .ifBlank { url.removePrefix("https://").removePrefix("http://").substringBefore("/").removePrefix("www.") }
+
+    private fun publisherFromDomain(domain: String): String {
+        val host = domain.substringBefore(".").replaceFirstChar { it.uppercaseChar() }
+        return host.ifBlank { domain }
     }
 }

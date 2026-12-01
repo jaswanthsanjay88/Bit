@@ -96,16 +96,11 @@ fun ConnectGitHubScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("GitHub Integration", fontWeight = FontWeight.SemiBold) },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(imageVector = TnIcons.ArrowLeft, contentDescription = "Back")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                )
+            com.bit.ui.components.BitHeaderRow(
+                title = "GitHub Integration",
+                onBack = onNavigateBack,
+                backIcon = TnIcons.ArrowLeft,
+                backgroundColor = MaterialTheme.colorScheme.surface
             )
         }
     ) { innerPadding ->

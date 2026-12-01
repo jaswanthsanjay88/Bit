@@ -1,12 +1,13 @@
 package com.bit.api.util
 
 object ProviderRetryPolicy {
-    const val MAX_ATTEMPTS = 6
-    const val MAX_RETRIES = 5
+    const val MAX_ATTEMPTS = 3
+    const val MAX_RETRIES = 2
 
-    fun delayMillis(attempt: Int): Long = when {
-        attempt <= 3 -> 5_000L
-        else -> 30_000L
+    fun delayMillis(attempt: Int): Long = when (attempt) {
+        1 -> 1_000L
+        2 -> 2_000L
+        else -> 4_000L
     }
 
     fun shouldRetryHttp(

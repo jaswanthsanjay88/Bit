@@ -38,10 +38,16 @@ internal data class AnthropicRequest(
 )
 
 @Serializable
+internal data class AnthropicCacheControl(
+    val type: String = "ephemeral"
+)
+
+@Serializable
 internal data class AnthropicTool(
     val name: String,
     val description: String,
-    @SerialName("input_schema") val inputSchema: JsonObject
+    @SerialName("input_schema") val inputSchema: JsonObject,
+    @SerialName("cache_control") val cacheControl: AnthropicCacheControl? = null
 )
 
 @Serializable
@@ -73,7 +79,8 @@ internal data class AnthropicContentPart(
     val name: String? = null,
     val input: JsonObject? = null,
     @SerialName("tool_use_id") val toolUseId: String? = null,
-    val content: String? = null
+    val content: String? = null,
+    @SerialName("cache_control") val cacheControl: AnthropicCacheControl? = null
 )
 
 @Serializable
@@ -210,7 +217,7 @@ class AnthropicProvider : LlmProvider {
         val family = classifyClaudeFamily(modelName)
         val allowsSamplingParams = family != ClaudeFamily.CURRENT_ADAPTIVE
 
-        val anthropicTools = config.tools?.map { td ->
+        val anthropicTools = config.tools?.mapIndexed { index, td ->
             AnthropicTool(
                 name = td.function.name,
                 description = td.function.description,
@@ -238,13 +245,41 @@ class AnthropicProvider : LlmProvider {
                             td.function.parameters.required.map { JsonPrimitive(it) }
                         )
                     )
-                )
+                ),
+                cacheControl = if (index == config.tools.lastIndex) AnthropicCacheControl() else null
             )
+        }
+
+        val cachedApiMessages = if (anthropicTools.isNullOrEmpty() && apiMessages.isNotEmpty()) {
+            apiMessages.mapIndexed { msgIdx, msg ->
+                if (msgIdx == apiMessages.lastIndex && msg.content.isNotEmpty()) {
+                    val updatedContent = msg.content.mapIndexed { partIdx, part ->
+                        if (partIdx == msg.content.lastIndex) part.copy(cacheControl = AnthropicCacheControl())
+                        else part
+                    }
+                    msg.copy(content = updatedContent)
+                } else msg
+            }
+        } else if (!anthropicTools.isNullOrEmpty() && apiMessages.size >= 2) {
+            val targetUserIdx = apiMessages.indexOfLast { it.role == "user" && it != apiMessages.last() }
+            if (targetUserIdx >= 0) {
+                apiMessages.mapIndexed { msgIdx, msg ->
+                    if (msgIdx == targetUserIdx && msg.content.isNotEmpty()) {
+                        val updatedContent = msg.content.mapIndexed { partIdx, part ->
+                            if (partIdx == msg.content.lastIndex) part.copy(cacheControl = AnthropicCacheControl())
+                            else part
+                        }
+                        msg.copy(content = updatedContent)
+                    } else msg
+                }
+            } else apiMessages
+        } else {
+            apiMessages
         }
 
         val requestBody = AnthropicRequest(
             model = modelName,
-            messages = apiMessages,
+            messages = cachedApiMessages,
             system = config.systemPrompt,
             thinking = thinking,
             outputConfig = outputConfig,
@@ -263,6 +298,7 @@ class AnthropicProvider : LlmProvider {
             val headers = mutableMapOf("Content-Type" to "application/json")
             headers["x-api-key"] = config.apiKey
             headers["anthropic-version"] = "2023-06-01"
+            headers["anthropic-beta"] = "prompt-caching-2024-07-31"
             val requestBodyJson = json.encodeToString(AnthropicRequest.serializer(), requestBody)
             Log.d("BitAPI", "[Anthropic] REQ → $baseUrl/messages | model=$modelName | msgs=${apiMessages.size} | thinking=${thinking != null} | tools=${anthropicTools?.size ?: 0}")
             val maxAttempts = ProviderRetryPolicy.MAX_ATTEMPTS
@@ -296,6 +332,7 @@ class AnthropicProvider : LlmProvider {
                     var toolUseArgs = StringBuilder()
                     var thinkingSignature: String? = null
                     var messageInputTokens = 0
+                    var messageCachedTokens = 0
 
                     sseLoop@ while (currentCoroutineContext().isActive) {
                         try {
@@ -325,7 +362,10 @@ class AnthropicProvider : LlmProvider {
                                         break@sseLoop
                                     }
                                     "message_start" -> {
-                                        event.message?.usage?.inputTokens?.let { messageInputTokens = it }
+                                        event.message?.usage?.let { u ->
+                                            messageInputTokens = u.inputTokens ?: 0
+                                            messageCachedTokens = u.cacheReadInputTokens ?: 0
+                                        }
                                     }
                                     "content_block_start" -> {
                                         event.contentBlock?.let { block ->
@@ -372,7 +412,7 @@ class AnthropicProvider : LlmProvider {
                                             val outputTokens = u.outputTokens ?: 0
                                             val promptTokens = messageInputTokens + (u.inputTokens ?: 0)
                                             val total = promptTokens + outputTokens
-                                            val cached = u.cacheReadInputTokens ?: 0
+                                            val cached = if ((u.cacheReadInputTokens ?: 0) > 0) (u.cacheReadInputTokens ?: 0) else messageCachedTokens
                                             Log.d("BitAPI", "Anthropic Usage: prompt=$promptTokens, completion=$outputTokens, cached=$cached, total=$total")
                                             emit(
                                                 StreamEvent.UsageUpdate(

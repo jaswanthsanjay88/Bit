@@ -372,18 +372,50 @@ object SkillExportImport {
 
     /**
      * Import a skill from an online URL (GitHub repository URL, raw GitHub URL, or direct SKILL.md/JSON link).
+     * If context and skillManager are provided, downloads the full skill folder preserving directory structure.
      */
-    suspend fun importFromUrl(url: String): ImportResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    suspend fun importFromUrl(
+        url: String,
+        context: Context? = null,
+        skillManager: com.bit.skills.SkillManager? = null,
+        onProgress: ((filesDownloaded: Int, totalFiles: Int, bytesDownloaded: Long, currentFile: String) -> Unit)? = null
+    ): ImportResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val trimmedUrl = url.trim()
         if (trimmedUrl.isBlank()) return@withContext ImportResult.Error("URL cannot be empty")
 
-        // 1. Check if it's a GitHub URL
+        // 1. Try full folder import via SkillFolderImporter if context and skillManager are available
+        val isGitHubInput = trimmedUrl.contains("github.com") ||
+            trimmedUrl.startsWith("github:") ||
+            trimmedUrl.matches(Regex("""^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+.*"""))
+        if (context != null && skillManager != null && isGitHubInput) {
+            val folderRes = com.bit.skills.SkillFolderImporter.importAllFromUrl(
+                context = context,
+                urlOrTarget = trimmedUrl,
+                skillManager = skillManager,
+                onProgress = onProgress
+            )
+            return@withContext if (folderRes.isSuccess) {
+                val imported = folderRes.getOrThrow()
+                val primary = imported.first()
+                val totalFiles = imported.sumOf { it.totalFiles }
+                val label = if (imported.size == 1) {
+                    "folder (${primary.totalFiles} files)"
+                } else {
+                    "${imported.size} skills ($totalFiles files)"
+                }
+                ImportResult.Success(primary.skill, format = label)
+            } else {
+                ImportResult.Error(folderRes.exceptionOrNull()?.message ?: "Failed to import GitHub skill folder")
+            }
+        }
+
+        // 2. Check if it's a GitHub URL (single file fallback)
         val githubInfo = parseGitHubUrl(trimmedUrl)
         if (githubInfo != null) {
             return@withContext importFromGitHub(githubInfo)
         }
 
-        // 2. Direct HTTP download
+        // 3. Direct HTTP download
         try {
             val content = downloadText(trimmedUrl) ?: return@withContext ImportResult.Error("Could not fetch content from URL")
             importFromString(content)

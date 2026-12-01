@@ -1,68 +1,48 @@
 package com.bit.ui.screen.model_store
 
-import com.bit.data.AppMode
-
-import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.clickable
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.Alignment
-import androidx.compose.material3.Surface
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Tab
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import com.bit.global.Standards
-import com.bit.ui.theme.Motion
-import com.bit.viewmodel.ModelStoreViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bit.data.AppMode
+import com.bit.service.ModelDownloadService
+import com.bit.ui.components.DockSymbols
+import com.bit.ui.components.FloatingGlassCircleButton
+import com.bit.ui.components.GlassPerformanceHost
+import com.bit.ui.components.LensNavBar
+import com.bit.ui.components.LocalBackdrop
+import com.bit.ui.components.NavItem
+import com.bit.ui.components.PageChrome
+import com.bit.ui.components.TabContentHost
+import com.bit.ui.components.pageChromeTopContentPadding
+import com.bit.ui.components.rememberCollapseProgress
 import com.bit.ui.icons.TnIcons
-
-import androidx.compose.material3.Icon
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.SecondaryTabRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
+import com.bit.viewmodel.LLMModelViewModel
+import com.bit.viewmodel.ModelStoreViewModel
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
 enum class StoreTab {
     MODELS, INSTALLED, PROVIDERS, ADVANCED
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelStoreScreen(
     onNavigateBack: () -> Unit,
-    llmModelViewModel: com.bit.viewmodel.LLMModelViewModel,
+    llmModelViewModel: LLMModelViewModel,
     viewModel: ModelStoreViewModel = hiltViewModel()
 ) {
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
@@ -73,261 +53,262 @@ fun ModelStoreScreen(
     val installedModels by viewModel.installedModels.collectAsStateWithLifecycle()
     val deviceInfo by viewModel.deviceInfo.collectAsStateWithLifecycle()
     val deleteInProgress by viewModel.deleteInProgress.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
-    var searchQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
-    val haptics = com.bit.ui.theme.LocalBitHaptics.current
+    var isInstalledEditMode by remember { mutableStateOf(false) }
+    var importLocalTick by remember { mutableIntStateOf(0) }
+    var addProviderTick by remember { mutableIntStateOf(0) }
+    var addRepoTick by remember { mutableIntStateOf(0) }
+    var providersDetailActive by remember { mutableStateOf(false) }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            Column {
-                if (showSearch) {
-                    SearchAppBar(searchQuery = searchQuery, onSearchQueryChange = {
-                        searchQuery = it
-                        viewModel.filterModels(it)
-                        viewModel.setExplorerQuery(it)
-                        viewModel.searchExplorerRepositories()
-                    }, onCloseSearch = {
-                        haptics.pop()
-                        showSearch = false
-                        searchQuery = ""
-                        viewModel.filterModels("")
-                        viewModel.setExplorerQuery("")
-                    })
-                } else {
-                    TopAppBar(
-                        title = {
-                            Text(
-                                "Model Store",
-                                color = MaterialTheme.colorScheme.onBackground,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        },
-                        navigationIcon = {
-                            FilledTonalIconButton(
-                                onClick = {
-                                    haptics.pop()
-                                    onNavigateBack()
-                                },
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                                )
-                            ) {
-                                Icon(
-                                    imageVector = TnIcons.ArrowLeft,
-                                    contentDescription = "Back",
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        },
-                        actions = {
-                            if (selectedTab == StoreTab.MODELS) {
-                                Row {
-                                    FilledTonalIconButton(
-                                        onClick = {
-                                            haptics.pop()
-                                            viewModel.refreshModels()
-                                        },
-                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                                        )
-                                    ) {
-                                        Icon(
-                                            imageVector = TnIcons.Refresh,
-                                            contentDescription = "Refresh",
-                                            tint = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    FilledTonalIconButton(
-                                        onClick = {
-                                            haptics.pop()
-                                            showSearch = true
-                                        },
-                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                                        )
-                                    ) {
-                                        Icon(
-                                            imageVector = TnIcons.Search,
-                                            contentDescription = "Search",
-                                            tint = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.background
-                        )
-                    )
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    val visibleTabs = remember {
+        listOf(StoreTab.MODELS, StoreTab.INSTALLED, StoreTab.PROVIDERS, StoreTab.ADVANCED)
+    }
+
+    LaunchedEffect(visibleTabs) {
+        if (selectedTab !in visibleTabs) {
+            viewModel.selectTab(visibleTabs.first())
+        }
+    }
+
+    // Separate scroll states per tab so switching tabs preserves position & collapse progress
+    val storeListState = rememberLazyListState()
+    val installedListState = rememberLazyListState()
+    val providersListState = rememberLazyListState()
+    val advancedListState = rememberLazyListState()
+
+    val activeListState = when (selectedTab) {
+        StoreTab.MODELS -> storeListState
+        StoreTab.INSTALLED -> installedListState
+        StoreTab.PROVIDERS -> providersListState
+        StoreTab.ADVANCED -> advancedListState
+    }
+    val collapseProgress by rememberCollapseProgress(activeListState)
+
+    val pageBackdropBg = MaterialTheme.colorScheme.background
+    val storeBackdrop = rememberLayerBackdrop {
+        drawRect(pageBackdropBg)
+        drawContent()
+    }
+    val topPadding = pageChromeTopContentPadding()
+
+    val activeDownloads = remember(downloadStates) {
+        downloadStates.values.filter {
+            it is ModelDownloadService.DownloadState.Downloading ||
+                it is ModelDownloadService.DownloadState.Extracting ||
+                it is ModelDownloadService.DownloadState.Processing ||
+                it is ModelDownloadService.DownloadState.Verifying
+        }
+    }
+    val activeWorkLabel = remember(activeDownloads) {
+        when (val first = activeDownloads.firstOrNull()) {
+            is ModelDownloadService.DownloadState.Downloading -> {
+                val pct = (first.progress * 100f).toInt().coerceIn(0, 100)
+                if (activeDownloads.size > 1) "Downloading ${activeDownloads.size} models ($pct%)"
+                else "Downloading · $pct%"
             }
-        }) { padding ->
+            is ModelDownloadService.DownloadState.Extracting -> "Extracting model…"
+            is ModelDownloadService.DownloadState.Processing -> "Processing model…"
+            is ModelDownloadService.DownloadState.Verifying -> "Verifying download…"
+            else -> null
+        }
+    }
+
+    val navItems = remember(visibleTabs, activeDownloads.size) {
+        visibleTabs.map { tab ->
+            when (tab) {
+                StoreTab.MODELS -> NavItem(
+                    id = "models",
+                    label = "Store",
+                    icon = DockSymbols.StorefrontOutlined,
+                    selectedIcon = DockSymbols.StorefrontFilled,
+                    badge = activeDownloads.size
+                )
+                StoreTab.INSTALLED -> NavItem(
+                    id = "installed",
+                    label = "Installed",
+                    icon = DockSymbols.CheckCircleOutlined,
+                    selectedIcon = DockSymbols.CheckCircleFilled
+                )
+                StoreTab.PROVIDERS -> NavItem(
+                    id = "providers",
+                    label = "Providers",
+                    icon = DockSymbols.CloudOutlined,
+                    selectedIcon = DockSymbols.CloudFilled
+                )
+                StoreTab.ADVANCED -> NavItem(
+                    id = "advanced",
+                    label = "Advanced",
+                    icon = DockSymbols.TuneOutlined,
+                    selectedIcon = DockSymbols.TuneFilled
+                )
+            }
+        }
+    }
+
+    GlassPerformanceHost(enabled = true) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .background(pageBackdropBg)
         ) {
-            // Dynamic visible tabs based on AppMode
-            val visibleTabs = remember { listOf(StoreTab.MODELS, StoreTab.INSTALLED, StoreTab.PROVIDERS, StoreTab.ADVANCED) }
+            // Layer 1: Full-bleed tab content captured for Liquid Glass dock & chrome refraction.
+            // Explicitly provide null LocalBackdrop inside so no child accidentally draws from its own ancestor LayerBackdrop.
+            CompositionLocalProvider(LocalBackdrop provides null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .layerBackdrop(storeBackdrop)
+                ) {
+                    TabContentHost(
+                        currentTab = selectedTab,
+                        tabOrder = visibleTabs,
+                        modifier = Modifier.fillMaxSize()
+                    ) { tab ->
+                        when (tab) {
+                            StoreTab.MODELS -> ModelsTab(
+                                models = models,
+                                isLoading = isLoading,
+                                error = error,
+                                downloadStates = downloadStates,
+                                installedModelIds = installedModels.map { it.id }.toSet(),
+                                viewModel = viewModel,
+                                listState = storeListState,
+                                topContentPadding = topPadding,
+                                collapseProgress = collapseProgress,
+                                onDownload = { viewModel.downloadModel(it) },
+                                onCancelDownload = { modelId -> viewModel.cancelDownload(modelId) },
+                                onPauseDownload = { modelId -> viewModel.pauseDownload(modelId) },
+                                onResumeDownload = { modelId, modelName -> viewModel.resumeDownload(modelId, modelName) },
+                                onRetry = { viewModel.refreshModels() }
+                            )
 
-            LaunchedEffect(visibleTabs) {
-                if (selectedTab !in visibleTabs) {
-                    viewModel.selectTab(visibleTabs.first())
+                            StoreTab.INSTALLED -> InstalledModelsTab(
+                                models = installedModels,
+                                deleteInProgress = deleteInProgress,
+                                onDelete = { viewModel.deleteModel(it) },
+                                viewModel = viewModel,
+                                llmModelViewModel = llmModelViewModel,
+                                listState = installedListState,
+                                topContentPadding = topPadding,
+                                collapseProgress = collapseProgress,
+                                isEditMode = isInstalledEditMode,
+                                importTriggerTick = importLocalTick,
+                                onBrowseStore = { viewModel.selectTab(StoreTab.MODELS) }
+                            )
+
+                            StoreTab.PROVIDERS -> ProvidersTab(
+                                viewModel = viewModel,
+                                llmModelViewModel = llmModelViewModel,
+                                listState = providersListState,
+                                topContentPadding = topPadding,
+                                collapseProgress = collapseProgress,
+                                addTriggerTick = addProviderTick,
+                                onDetailActiveChanged = { providersDetailActive = it }
+                            )
+
+                            StoreTab.ADVANCED -> AdvancedTab(
+                                deviceInfo = deviceInfo,
+                                viewModel = viewModel,
+                                listState = advancedListState,
+                                topContentPadding = topPadding,
+                                collapseProgress = collapseProgress,
+                                addRepoTriggerTick = addRepoTick
+                            )
+                        }
+                    }
                 }
             }
 
-            // Tab Content with extra bottom padding so content scrolls above dock
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = 88.dp)
-            ) {
-                AnimatedContent(
-                    targetState = selectedTab,
-                    transitionSpec = {
-                        if (targetState.ordinal > initialState.ordinal) {
-                            (slideInHorizontally(
-                                animationSpec = tween(300, easing = Motion.EmphasizedDecelerate),
-                                initialOffsetX = { (it * 0.20f).toInt() }
-                            ) + fadeIn(tween(200, easing = Motion.EmphasizedDecelerate))) togetherWith
-                            (slideOutHorizontally(
-                                animationSpec = tween(250, easing = Motion.EmphasizedAccelerate),
-                                targetOffsetX = { -(it * 0.12f).toInt() }
-                            ) + fadeOut(tween(150, easing = Motion.EmphasizedAccelerate)))
-                        } else {
-                            (slideInHorizontally(
-                                animationSpec = tween(300, easing = Motion.EmphasizedDecelerate),
-                                initialOffsetX = { -(it * 0.20f).toInt() }
-                            ) + fadeIn(tween(200, easing = Motion.EmphasizedDecelerate))) togetherWith
-                            (slideOutHorizontally(
-                                animationSpec = tween(250, easing = Motion.EmphasizedAccelerate),
-                                targetOffsetX = { (it * 0.12f).toInt() }
-                            ) + fadeOut(tween(150, easing = Motion.EmphasizedAccelerate)))
+            // Layer 2: Floating top chrome & bottom dock outside .layerBackdrop(storeBackdrop)
+            CompositionLocalProvider(LocalBackdrop provides storeBackdrop) {
+                if (!(selectedTab == StoreTab.PROVIDERS && providersDetailActive)) {
+                    val chromeTitle = when (selectedTab) {
+                        StoreTab.MODELS -> "Model Store"
+                        StoreTab.INSTALLED -> "Installed"
+                        StoreTab.PROVIDERS -> "Providers"
+                        StoreTab.ADVANCED -> "Advanced"
+                    }
+
+                    PageChrome(
+                        title = chromeTitle,
+                        collapseProgress = collapseProgress,
+                        onBack = onNavigateBack,
+                        backdrop = storeBackdrop,
+                        isSearchOpen = showSearch && selectedTab == StoreTab.MODELS,
+                        searchQuery = searchQuery,
+                        onSearchQueryChange = { viewModel.filterModels(it) },
+                        onToggleSearch = if (selectedTab == StoreTab.MODELS) {
+                            {
+                                showSearch = !showSearch
+                                if (!showSearch) viewModel.filterModels("")
+                            }
+                        } else null,
+                        isRefreshing = isLoading && selectedTab == StoreTab.MODELS,
+                        onRefresh = if (selectedTab == StoreTab.MODELS) {
+                            { viewModel.refreshModels() }
+                        } else null,
+                        extraActions = {
+                            when (selectedTab) {
+                                StoreTab.INSTALLED -> {
+                                    if (installedModels.size > 1) {
+                                        FloatingGlassCircleButton(
+                                            icon = if (isInstalledEditMode) TnIcons.Check else TnIcons.Edit,
+                                            contentDescription = if (isInstalledEditMode) "Done reordering" else "Edit order",
+                                            backdrop = storeBackdrop,
+                                            onClick = { isInstalledEditMode = !isInstalledEditMode }
+                                        )
+                                    }
+                                    FloatingGlassCircleButton(
+                                        icon = TnIcons.Plus,
+                                        contentDescription = "Import local model",
+                                        backdrop = storeBackdrop,
+                                        onClick = { importLocalTick++ }
+                                    )
+                                }
+                                StoreTab.PROVIDERS -> {
+                                    FloatingGlassCircleButton(
+                                        icon = TnIcons.Plus,
+                                        contentDescription = "Add provider",
+                                        backdrop = storeBackdrop,
+                                        onClick = { addProviderTick++ }
+                                    )
+                                }
+                                StoreTab.ADVANCED -> {
+                                    FloatingGlassCircleButton(
+                                        icon = TnIcons.Plus,
+                                        contentDescription = "Add repository",
+                                        backdrop = storeBackdrop,
+                                        onClick = { addRepoTick++ }
+                                    )
+                                }
+                                else -> {}
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                }
+
+                // Floating liquid glass bottom dock
+                LensNavBar(
+                    items = navItems,
+                    selectedIndex = visibleTabs.indexOf(selectedTab).coerceAtLeast(0),
+                    onSelect = { idx ->
+                        visibleTabs.getOrNull(idx)?.let { nextTab ->
+                            if (nextTab != StoreTab.MODELS && showSearch) {
+                                showSearch = false
+                            }
+                            viewModel.selectTab(nextTab)
                         }
                     },
-                    label = "tab_content",
-                    modifier = Modifier.fillMaxSize()
-                ) { tab ->
-                    when (tab) {
-                        StoreTab.MODELS -> ModelsTab(
-                            models = models,
-                            isLoading = isLoading,
-                            error = error,
-                            downloadStates = downloadStates,
-                            installedModelIds = installedModels.map { it.id }.toSet(),
-                            viewModel = viewModel,
-                            onDownload = { viewModel.downloadModel(it) },
-                            onCancelDownload = { modelId -> viewModel.cancelDownload(modelId) },
-                            onPauseDownload = { modelId -> viewModel.pauseDownload(modelId) },
-                            onResumeDownload = { modelId, modelName -> viewModel.resumeDownload(modelId, modelName) },
-                            onRetry = { viewModel.refreshModels() })
-
-                        StoreTab.INSTALLED -> InstalledModelsTab(
-                            models = installedModels,
-                            deleteInProgress = deleteInProgress,
-                            onDelete = { viewModel.deleteModel(it) },
-                            viewModel = viewModel,
-                            llmModelViewModel = llmModelViewModel
-                        )
-
-                        StoreTab.PROVIDERS -> ProvidersTab(
-                            viewModel = viewModel,
-                            llmModelViewModel = llmModelViewModel
-                        )
-
-                        StoreTab.ADVANCED -> AdvancedTab(
-                            deviceInfo = deviceInfo, viewModel = viewModel
-                        )
-                    }
-                }
-            }
-
-                        // ── Apple-Inspired Floating Bottom Dock ──
-            Surface(
-                shape = RoundedCornerShape(32.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                ),
-                shadowElevation = 10.dp,
-                tonalElevation = 6.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    visibleTabs.forEach { tab ->
-                        val isSelected = selectedTab == tab
-                        val (title, icon) = when (tab) {
-                            StoreTab.MODELS -> "Store" to TnIcons.Sparkles
-                            StoreTab.INSTALLED -> "Installed" to TnIcons.CircleCheck
-                            StoreTab.PROVIDERS -> "Providers" to TnIcons.Cloud
-                            StoreTab.ADVANCED -> "Advanced" to TnIcons.Settings
-                        }
-
-                        val tabBg by animateColorAsState(
-                            targetValue = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
-                            else androidx.compose.ui.graphics.Color.Transparent,
-                            animationSpec = tween(220),
-                            label = "dock_tab_bg"
-                        )
-                        val tabContentColor by animateColorAsState(
-                            targetValue = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            animationSpec = tween(220),
-                            label = "dock_tab_content"
-                        )
-
-                        Surface(
-                            shape = RoundedCornerShape(24.dp),
-                            color = tabBg,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(24.dp))
-                                .clickable {
-                                    haptics.selection()
-                                    viewModel.selectTab(tab)
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .padding(vertical = 8.dp, horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = title,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = tabContentColor
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = tabContentColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
+                    backdrop = storeBackdrop,
+                    activeWorkLabel = activeWorkLabel,
+                    onActiveWorkClick = if (activeDownloads.isNotEmpty()) {
+                        { viewModel.selectTab(StoreTab.MODELS) }
+                    } else null,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
             }
         }
     }

@@ -129,7 +129,7 @@ fun MemoryOverlayBottomSheet(
                         )
                     },
                     trailingContent = {
-                        Switch(
+                        BitSwitch(
                             checked = isMemoryEnabled,
                             onCheckedChange = onMemoryEnabledChange
                         )

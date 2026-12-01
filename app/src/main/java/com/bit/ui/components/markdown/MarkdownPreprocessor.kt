@@ -31,10 +31,30 @@ object MarkdownPreprocessor {
         return restoreCodeBlocks(textWithProtectedTags, codePlaceholders)
     }
 
+    /**
+     * Streaming-safe preprocessing that keeps trailing/leading whitespace on live deltas intact.
+     */
+    fun toRenderableMarkdownTextPreservingStreaming(raw: String): String {
+        if (raw.isEmpty()) return raw
+        val clean = stripRawToolCallTagsPreservingWhitespace(raw)
+        if (clean.isEmpty()) return ""
+        val (textWithoutCode, codePlaceholders) = extractCodeBlocks(clean)
+        val textWithProtectedTags = protectLiteralAngleBracketTags(textWithoutCode)
+        return restoreCodeBlocks(textWithProtectedTags, codePlaceholders)
+    }
+
     fun stripRawToolCallTags(text: String): String {
         if (text.isBlank()) return text
         // Single Source of Truth: uses model-family tool parser registry to extract prose and strip all tool markup
         return com.bit.api.toolparse.parsers.CompositeToolParser().extract(text).text
+    }
+
+    /**
+     * Streaming-safe variant that preserves leading/trailing spaces between streamed deltas.
+     */
+    fun stripRawToolCallTagsPreservingWhitespace(text: String): String {
+        if (text.isEmpty()) return text
+        return com.bit.api.toolparse.parsers.CompositeToolParser().extractPreservingWhitespace(text)
     }
 
     /**

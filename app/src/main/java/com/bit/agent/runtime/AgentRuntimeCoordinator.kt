@@ -3,7 +3,6 @@ package com.bit.agent.runtime
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.lang.ref.WeakReference
 
 /**
  * Information on an action needed (approval or ask_user) that can be answered
@@ -14,6 +13,7 @@ data class AgentPendingAlert(
     val toolName: String,
     val headline: String,
     val detail: String? = null,
+    val chatTitle: String? = null,
     val isQuestion: Boolean = false,
     val options: List<String> = emptyList(),
     val timestamp: Long = System.currentTimeMillis()
@@ -21,7 +21,7 @@ data class AgentPendingAlert(
 
 /**
  * Thread-safe runtime bridge between ChatViewModel / AgentLoop, BitAgentService,
- * and AgentNotificationActionReceiver.
+ * NotificationHelper, and AgentNotificationActionReceiver.
  */
 object AgentRuntimeCoordinator {
 
@@ -34,21 +34,60 @@ object AgentRuntimeCoordinator {
     private val _pendingAlert = MutableStateFlow<AgentPendingAlert?>(null)
     val pendingAlert: StateFlow<AgentPendingAlert?> = _pendingAlert.asStateFlow()
 
-    // Callbacks registered by active ChatViewModel
     @Volatile
-    private var approveCallback: ((rememberForSession: Boolean) -> Unit)? = null
+    var isAppForeground: Boolean = true
+        private set
+
     @Volatile
-    private var denyCallback: (() -> Unit)? = null
+    var visibleChatId: String? = null
+        private set
+
+    // Callbacks registered by active ChatViewModel (chat-targeted when sessionId is passed)
     @Volatile
-    private var answerCallback: ((answer: String) -> Unit)? = null
+    private var approveCallback: ((rememberForSession: Boolean, targetChatId: String?) -> Unit)? = null
     @Volatile
-    private var stopCallback: (() -> Unit)? = null
+    private var denyCallback: ((targetChatId: String?) -> Unit)? = null
+    @Volatile
+    private var answerCallback: ((answer: String, targetChatId: String?) -> Unit)? = null
+    @Volatile
+    private var stopCallback: ((targetChatId: String?) -> Unit)? = null
+
+    fun setForegroundVisibility(foreground: Boolean) {
+        isAppForeground = foreground
+    }
+
+    fun setVisibleChat(chatId: String?) {
+        visibleChatId = chatId
+    }
+
+    /**
+     * Suppresses OS notifications while the user is actively looking at that exact chat
+     * in the foreground. Any backgrounded app or non-visible chat alerts still notify.
+     */
+    fun shouldNotifyForChat(chatId: String?): Boolean {
+        if (!isAppForeground) return true
+        val visible = visibleChatId
+        if (chatId.isNullOrBlank() || visible.isNullOrBlank()) return false
+        return visible != chatId
+    }
 
     fun registerListeners(
         onApprove: (rememberForSession: Boolean) -> Unit,
         onDeny: () -> Unit,
         onAnswer: (answer: String) -> Unit,
         onStop: () -> Unit
+    ) {
+        approveCallback = { remember, _ -> onApprove(remember) }
+        denyCallback = { _ -> onDeny() }
+        answerCallback = { answer, _ -> onAnswer(answer) }
+        stopCallback = { _ -> onStop() }
+    }
+
+    fun registerChatListeners(
+        onApprove: (rememberForSession: Boolean, targetChatId: String?) -> Unit,
+        onDeny: (targetChatId: String?) -> Unit,
+        onAnswer: (answer: String, targetChatId: String?) -> Unit,
+        onStop: (targetChatId: String?) -> Unit
     ) {
         approveCallback = onApprove
         denyCallback = onDeny
@@ -84,25 +123,33 @@ object AgentRuntimeCoordinator {
     }
 
     // Direct invocation by notification action receivers
-    fun handleApprove(rememberForSession: Boolean) {
-        approveCallback?.invoke(rememberForSession)
-        clearPendingAlert()
+    fun handleApprove(rememberForSession: Boolean, targetChatId: String? = null) {
+        approveCallback?.invoke(rememberForSession, targetChatId)
+        if (targetChatId == null || _pendingAlert.value?.sessionId == targetChatId) {
+            clearPendingAlert()
+        }
     }
 
-    fun handleDeny() {
-        denyCallback?.invoke()
-        clearPendingAlert()
+    fun handleDeny(targetChatId: String? = null) {
+        denyCallback?.invoke(targetChatId)
+        if (targetChatId == null || _pendingAlert.value?.sessionId == targetChatId) {
+            clearPendingAlert()
+        }
     }
 
-    fun handleAnswer(answer: String) {
-        answerCallback?.invoke(answer)
-        clearPendingAlert()
+    fun handleAnswer(answer: String, targetChatId: String? = null) {
+        answerCallback?.invoke(answer, targetChatId)
+        if (targetChatId == null || _pendingAlert.value?.sessionId == targetChatId) {
+            clearPendingAlert()
+        }
     }
 
-    fun handleStop() {
-        if (!_isAgentRunning.value) return
-        stopCallback?.invoke()
-        setRunning(false, "Stopped")
-        clearPendingAlert()
+    fun handleStop(targetChatId: String? = null) {
+        if (!_isAgentRunning.value && targetChatId == null) return
+        stopCallback?.invoke(targetChatId)
+        if (targetChatId == null || _pendingAlert.value?.sessionId == targetChatId) {
+            if (targetChatId == null) setRunning(false, "Stopped")
+            clearPendingAlert()
+        }
     }
 }

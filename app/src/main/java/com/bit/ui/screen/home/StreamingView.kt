@@ -210,11 +210,11 @@ internal fun EmptyMessagesState(
         horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.Center
     ) {
-        // Bit Bot Mascot Hero
-        com.bit.ui.bitbot.InteractiveBitBot(
+        // Bit Bot Mascot Hero (96 dp customizable avatar, soft idle blink)
+        com.bit.ui.bitbot.CustomizableBitAvatar(
             expression = com.bit.ui.bitbot.BitExpression.Neutral,
-            modifier = Modifier.size(48.dp),
-            bodyColor = colorScheme.onSurface
+            size = 96.dp,
+            contentDescription = "BIT agent mascot"
         )
 
         Spacer(modifier = Modifier.height(22.dp))

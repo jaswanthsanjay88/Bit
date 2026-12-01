@@ -86,23 +86,52 @@ class SkillViewTool(
                 SkillManager.getSkillSlug(it).equals(cleanSlug, ignoreCase = true) ||
                 it.name.equals(cleanSlug, ignoreCase = true)
             }
+            val diskSlugCandidates = listOfNotNull(
+                cleanSlug,
+                matched?.let { SkillManager.getSkillSlug(it) },
+                matched?.id?.removePrefix("skill-")
+            ).distinct()
+
+            val resolvedSlug = diskSlugCandidates.firstOrNull { resolveDiskSkillDir(it) != null }
+                ?: matched?.let { SkillManager.getSkillSlug(it) }
+                ?: cleanSlug
+            val prootSkillPath = "/skills/$resolvedSlug"
 
             val content = if (relFile.isNotBlank()) {
                 // Level 3: Referenced file inspection
-                loadReferencedFile(cleanSlug, relFile)
+                val rawRef = diskSlugCandidates.firstNotNullOfOrNull { s -> loadReferencedFile(s, relFile) }
                     ?: return ToolObservation.error(
                         summary = "Referenced file '$relFile' in skill '$cleanSlug' not found.",
                         recoveryHint = "Check available reference filenames or inspect the main skill instructions first."
                     )
+                com.bit.skills.SkillVariables.expand(rawRef, prootSkillPath, prootSkillPath, "/workspace")
             } else {
-                // Level 2: Full SKILL.md / instructions
-                matched?.instructions?.ifBlank { null }
-                    ?: loadSkillFromAssetsOrDisk(cleanSlug)
+                // Level 2: Full SKILL.md / instructions (AndroidHarness header-first layout)
+                val body = diskSlugCandidates.firstNotNullOfOrNull { s -> loadSkillFromAssetsOrDisk(s) }
+                    ?: matched?.instructions?.ifBlank { null }
                     ?: matched?.description
                     ?: return ToolObservation.error(
                         summary = "Skill '$cleanSlug' is not installed or available.",
                         recoveryHint = "Run skills_list to view available skills."
                     )
+                val extraFiles = diskSlugCandidates.flatMap { s -> listSkillFiles(s) }.distinct().take(40)
+                val expandedBody = com.bit.skills.SkillVariables.expand(body, prootSkillPath, prootSkillPath, "/workspace")
+                val hostNote = com.bit.skills.SkillHostNotes.forBody(expandedBody)
+                buildString {
+                    appendLine("Skill folder (Linux PRoot): $prootSkillPath")
+                    val diskDir = resolveDiskSkillDir(resolvedSlug)
+                    if (diskDir != null) {
+                        appendLine("Host directory: ${diskDir.absolutePath}")
+                    }
+                    appendLine("Scripts, data, and reference files for this skill live inside $prootSkillPath — run scripts directly from there instead of searching '/'.")
+                    if (extraFiles.isNotEmpty()) {
+                        appendLine("Bundled supporting files (pass file=\"...\" to skill_view or run in $prootSkillPath):")
+                        extraFiles.forEach { appendLine("- $it") }
+                    }
+                    appendLine()
+                    if (hostNote.isNotBlank()) append(hostNote)
+                    append(expandedBody.trimEnd())
+                }.trimEnd()
             }
 
             // Security check: neutralise text attempting to grant tools or elevate permissions
@@ -130,8 +159,8 @@ class SkillViewTool(
 
     private fun loadReferencedFile(slug: String, relPath: String): String? {
         val safeRel = relPath.replace("..", "").trimStart('/')
-        // 1. Try disk
-        val diskBase = context?.filesDir?.resolve("skills")?.resolve(slug)
+        // 1. Try disk (case-insensitive / alias safe)
+        val diskBase = resolveDiskSkillDir(slug)
         if (diskBase != null) {
             val file = diskBase.resolve(safeRel)
             if (file.exists() && file.isFile) {
@@ -149,7 +178,7 @@ class SkillViewTool(
     }
 
     private fun loadSkillFromAssetsOrDisk(slug: String): String? {
-        val diskBase = context?.filesDir?.resolve("skills")?.resolve(slug)
+        val diskBase = resolveDiskSkillDir(slug)
         if (diskBase != null) {
             val skillFile = diskBase.resolve("SKILL.md")
             if (skillFile.exists() && skillFile.isFile) {
@@ -163,6 +192,22 @@ class SkillViewTool(
         }.getOrNull()
         if (text != null) return text
         return null
+    }
+
+    private fun resolveDiskSkillDir(slug: String): File? {
+        val root = context?.filesDir?.resolve("skills") ?: return null
+        val exact = root.resolve(slug)
+        if (exact.exists() && exact.isDirectory) return exact
+        return root.listFiles()?.firstOrNull { it.isDirectory && it.name.equals(slug, ignoreCase = true) }
+    }
+
+    private fun listSkillFiles(slug: String): List<String> {
+        val diskBase = resolveDiskSkillDir(slug) ?: return emptyList()
+        return diskBase.walkTopDown()
+            .filter { it.isFile && !it.name.equals("SKILL.md", ignoreCase = true) && !it.name.equals("skill.md", ignoreCase = true) }
+            .map { it.relativeTo(diskBase).path.replace('\\', '/') }
+            .sorted()
+            .toList()
     }
 
     /**
@@ -216,8 +261,18 @@ class SkillsListTool(
 
         val allSkills = mgr?.skills?.value.orEmpty()
         val filtered = if (query.isNotBlank()) {
-            allSkills.filter {
-                it.name.lowercase().contains(query) || it.description.lowercase().contains(query)
+            val qNorm = query.replace('-', ' ').replace('_', ' ')
+            allSkills.filter { skill ->
+                val slug = SkillManager.getSkillSlug(skill).lowercase()
+                val name = skill.name.lowercase()
+                val desc = skill.description.lowercase()
+                val id = skill.id.lowercase()
+                slug.contains(query) ||
+                    slug.replace('-', ' ').contains(qNorm) ||
+                    name.contains(query) ||
+                    name.contains(qNorm) ||
+                    id.contains(query) ||
+                    desc.contains(query)
             }
         } else allSkills
 

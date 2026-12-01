@@ -3,59 +3,49 @@ package com.bit.ui.screen.model_store
 import android.app.ActivityManager
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.bit.global.Standards
-import com.bit.ui.components.ActionButton
-import com.bit.ui.components.StandardCard
+import com.bit.ui.components.DesignTokens
+import com.bit.ui.components.MemoryGauge
+import com.bit.ui.components.StoreSectionHeader
 import com.bit.ui.icons.TnIcons
+import com.bit.ui.motion.LocalBitMotionPolicy
+import com.bit.ui.theme.LocalBitHaptics
 import com.bit.ui.theme.Motion
-import kotlinx.coroutines.launch
+import com.bit.ui.theme.extendedColors
+import java.util.Locale
 
 /**
- * Hardware Inference Headroom Estimator Card.
- * Displays real-time device RAM metrics, safe model budget, and capacity tier.
+ * Collapsible "This device" RAM headroom estimator with [MemoryGauge] and "How this works" disclosure.
  */
 @Composable
 fun HardwareHeadroomCard(
@@ -63,9 +53,15 @@ fun HardwareHeadroomCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val ext = MaterialTheme.extendedColors
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+    val haptics = LocalBitHaptics.current
+
     var totalRamMB by remember { mutableLongStateOf(0L) }
     var availRamMB by remember { mutableLongStateOf(0L) }
-    var expanded by remember { mutableStateOf(false) }
+    var sectionExpanded by remember { mutableStateOf(true) }
+    var detailsExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         try {
@@ -76,113 +72,185 @@ fun HardwareHeadroomCard(
                 totalRamMB = memInfo.totalMem / (1024 * 1024)
                 availRamMB = memInfo.availMem / (1024 * 1024)
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     val usedRamMB = (totalRamMB - availRamMB).coerceAtLeast(0L)
-    val ramUsagePercent = if (totalRamMB > 0) (usedRamMB.toFloat() / totalRamMB.toFloat()).coerceIn(0f, 1f) else 0.5f
+    val ramUsageRatio = if (totalRamMB > 0) (usedRamMB.toFloat() / totalRamMB.toFloat()).coerceIn(0f, 1f) else 0f
     val safeModelBudgetMB = (availRamMB * 0.65f).toInt()
     val safeModelBudgetGB = safeModelBudgetMB / 1024f
 
-    val capabilityVerdict = when {
-        availRamMB >= 6000 -> "Optimal: Can run 7B Q4_K_M or 3B Q8_0 comfortably"
-        availRamMB >= 3200 -> "Good: Can run 1B - 3B models with full KV cache"
-        availRamMB >= 1800 -> "Moderate: Recommended 1B models or compact quantization"
-        else -> "Constrained: Recommended 0.5B models or cloud endpoints"
+    val (tierLabel, tierHint, isHealthyTier) = when {
+        availRamMB >= 6000 -> Triple("Optimal", "Can run 7B Q4_K_M or 3B Q8_0 comfortably", true)
+        availRamMB >= 3200 -> Triple("Good fit", "Can run 1B to 3B models with full KV cache", true)
+        availRamMB >= 1800 -> Triple("Compact", "Recommended 1B models or compact quantization", false)
+        else -> Triple("Tight", "Recommended 0.5B models or cloud endpoints", false)
     }
 
-    StandardCard(
-        title = "Inference Headroom & Memory",
-        icon = TnIcons.Gauge,
-        trailing = {
-            ActionButton(
-                onClickListener = { expanded = !expanded },
-                icon = if (expanded) TnIcons.ChevronUp else TnIcons.ChevronDown,
-                contentDescription = if (expanded) "Collapse" else "Expand"
-            )
-        }
+    val gaugeColor = when {
+        ramUsageRatio >= 0.90f -> scheme.error
+        ramUsageRatio >= 0.78f -> ext.warning
+        else -> scheme.primary
+    }
+
+    val sectionChevronRot by animateFloatAsState(
+        targetValue = if (sectionExpanded) 180f else 0f,
+        animationSpec = if (reduceMotion) snap() else tween(200),
+        label = "device_chevron"
+    )
+    val howChevronRot by animateFloatAsState(
+        targetValue = if (detailsExpanded) 180f else 0f,
+        animationSpec = if (reduceMotion) snap() else tween(200),
+        label = "how_chevron"
+    )
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Space6)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // RAM Progress Bar Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "RAM Utilization",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "${(ramUsagePercent * 100).toInt()}% (${String.format("%.1f", usedRamMB / 1024f)} GB / ${String.format("%.1f", totalRamMB / 1024f)} GB)",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
+        StoreSectionHeader(
+            title = "This device",
+            modifier = Modifier
+                .clip(DesignTokens.ShapeTile)
+                .clickable {
+                    haptics.selection()
+                    sectionExpanded = !sectionExpanded
+                },
+            trailing = {
+                Icon(
+                    imageVector = TnIcons.ChevronDown,
+                    contentDescription = if (sectionExpanded) "Collapse This device" else "Expand This device",
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer { rotationZ = sectionChevronRot }
                 )
             }
+        )
 
-            LinearProgressIndicator(
-                progress = { ramUsagePercent },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-                color = if (ramUsagePercent > 0.85f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-
-            // Safe Headroom Stat Pill
+        AnimatedVisibility(
+            visible = sectionExpanded,
+            enter = Motion.Enter,
+            exit = Motion.Exit
+        ) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f),
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                ),
+                shape = DesignTokens.ShapeGroup,
+                color = scheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(DesignTokens.Space20),
+                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Space12)
                 ) {
-                    Icon(
-                        TnIcons.CircleCheck,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = "Safe Model Weight Budget: ~${String.format("%.1f", safeModelBudgetGB)} GB",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
+                            text = "Memory in use",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.onSurfaceVariant
                         )
                         Text(
-                            text = capabilityVerdict,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = if (totalRamMB > 0L) {
+                                "${String.format(Locale.US, "%.1f", usedRamMB / 1024f)} of ${String.format(Locale.US, "%.1f", totalRamMB / 1024f)} GB in use"
+                            } else "Reading memory…",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFeatureSettings = "tnum",
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = scheme.onSurface
                         )
                     }
-                }
-            }
 
-            AnimatedVisibility(
-                visible = expanded,
-                enter = Motion.Enter,
-                exit = Motion.Exit
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(top = 4.dp)
-                ) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                    HeadroomStatRow("Available Headroom", "${String.format("%.1f", availRamMB / 1024f)} GB Free")
-                    HeadroomStatRow("KV Cache Allocation", "~${(safeModelBudgetMB * 0.35f).toInt()} MB reserved")
-                    HeadroomStatRow("Recommended Context", if (availRamMB >= 4000) "4096 - 8192 tokens" else "2048 tokens")
+                    MemoryGauge(
+                        usedRatio = ramUsageRatio,
+                        barColor = gaugeColor
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Space2)) {
+                            Text(
+                                text = "Safe model budget",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = scheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "~${String.format(Locale.US, "%.1f", safeModelBudgetGB)} GB",
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = scheme.onSurface
+                            )
+                        }
+
+                        RowCapabilityChip(
+                            text = tierLabel,
+                            container = if (isHealthyTier) ext.positiveContainer else ext.warningContainer,
+                            content = if (isHealthyTier) ext.onPositiveContainer else ext.onWarningContainer
+                        )
+                    }
+
+                    Text(
+                        text = tierHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+
+                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(DesignTokens.ShapeTile)
+                            .clickable {
+                                haptics.selection()
+                                detailsExpanded = !detailsExpanded
+                            }
+                            .padding(vertical = DesignTokens.Space4),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "How this works",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = scheme.primary
+                        )
+                        Icon(
+                            imageVector = TnIcons.ChevronDown,
+                            contentDescription = if (detailsExpanded) "Hide details" else "Show details",
+                            tint = scheme.primary,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .graphicsLayer { rotationZ = howChevronRot }
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = detailsExpanded,
+                        enter = Motion.Enter,
+                        exit = Motion.Exit
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Space8)
+                        ) {
+                            HeadroomStatRow("Available RAM now", "${String.format(Locale.US, "%.1f", availRamMB / 1024f)} GB")
+                            HeadroomStatRow("KV cache reservation", "~${(safeModelBudgetMB * 0.35f).toInt()} MB")
+                            HeadroomStatRow("Recommended context", if (availRamMB >= 4000) "4096 – 8192 tokens" else "2048 tokens")
+                            deviceInfo["SoC"]?.let { soc ->
+                                HeadroomStatRow("Processor", soc)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -203,15 +271,17 @@ private fun HeadroomStatRow(label: String, value: String) {
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFeatureSettings = "tnum",
+                fontWeight = FontWeight.SemiBold
+            ),
             color = MaterialTheme.colorScheme.onSurface
         )
     }
 }
 
 /**
- * Architecture & Research Quick Filters row for Model Explorer.
+ * Architecture quick filters for the Hugging Face explorer.
  */
 @Composable
 fun ArchitectureFilterRow(
@@ -234,25 +304,13 @@ fun ArchitectureFilterRow(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space8)
     ) {
         filters.forEach { (name, keyword) ->
-            val isSelected = selectedArchitecture == name
-            FilterChip(
-                selected = isSelected,
-                onClick = { onSelectArchitecture(name, keyword) },
-                label = {
-                    Text(
-                        text = name,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                ),
-                shape = RoundedCornerShape(8.dp)
+            StoreChip(
+                selected = selectedArchitecture == name,
+                label = name,
+                onClick = { onSelectArchitecture(name, keyword) }
             )
         }
     }

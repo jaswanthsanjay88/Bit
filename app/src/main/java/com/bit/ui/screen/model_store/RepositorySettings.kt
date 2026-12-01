@@ -2,27 +2,24 @@ package com.bit.ui.screen.model_store
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
-import com.bit.ui.theme.Motion
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.text.style.TextOverflow
-import com.bit.repo.RepositoryValidator
-import com.bit.repo.ValidationResult
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.scrollable
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,9 +27,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,10 +41,10 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,70 +52,112 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import com.bit.global.Standards
 import com.bit.models.data.HFModelRepository
 import com.bit.models.data.ModelCategory
 import com.bit.models.data.ModelType
 import com.bit.models.data.RepositorySource
-import com.bit.models.ui.ActionIcon
-import com.bit.models.ui.ActionItem
 import com.bit.repo.HuggingFaceExplorerRepo
-import com.bit.ui.components.ActionButton
-import com.bit.ui.components.ActionSwitch
-import com.bit.ui.components.CaptionText
-import com.bit.ui.components.MultiActionButton
-import com.bit.ui.components.SectionHeader
-import com.bit.ui.components.StandardCard
-import com.bit.ui.components.StatusBadge
+import com.bit.repo.RepositoryValidator
+import com.bit.repo.ValidationResult
+import com.bit.ui.components.DesignTokens
+import com.bit.ui.components.LargePageTitle
+import com.bit.ui.components.ModelAvatarTile
+import com.bit.ui.components.StoreSectionHeader
+import com.bit.ui.components.formatAbbreviatedCount
+import com.bit.ui.icons.TnIcons
+import com.bit.ui.motion.LocalBitMotionPolicy
+import com.bit.ui.theme.LocalBitHaptics
+import com.bit.ui.theme.Motion
+import com.bit.ui.theme.extendedColors
 import com.bit.ui.theme.maple
 import com.bit.viewmodel.ModelStoreViewModel
-import com.bit.ui.icons.TnIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 // ── AdvancedTab ──
 
 @Composable
 internal fun AdvancedTab(
-    deviceInfo: Map<String, String>, viewModel: ModelStoreViewModel
+    deviceInfo: Map<String, String>,
+    viewModel: ModelStoreViewModel,
+    listState: LazyListState = rememberLazyListState(),
+    topContentPadding: Dp = DesignTokens.Space16,
+    collapseProgress: Float = 0f,
+    addRepoTriggerTick: Int = 0
 ) {
+    val scheme = MaterialTheme.colorScheme
     val repositories by viewModel.repositories.collectAsStateWithLifecycle(emptyList())
     val validationResults by viewModel.validationResults.collectAsStateWithLifecycle()
     val explorerQuery by viewModel.explorerQuery.collectAsStateWithLifecycle()
     val explorerResults by viewModel.explorerResults.collectAsStateWithLifecycle()
     val isExplorerLoading by viewModel.isExplorerLoading.collectAsStateWithLifecycle()
     val explorerError by viewModel.explorerError.collectAsStateWithLifecycle()
-    val existingRepoPaths = repositories.map { it.repoPath.lowercase() }.toSet()
+    val explorerRepoFiles by viewModel.explorerRepoFiles.collectAsStateWithLifecycle()
+    val existingRepoPaths = remember(repositories) { repositories.map { it.repoPath.lowercase() }.toSet() }
     var showAddDialog by remember { mutableStateOf(false) }
     var editingRepository by remember { mutableStateOf<HFModelRepository?>(null) }
     val uniqueRepositories = remember(repositories) { repositories.distinctBy { it.id } }
 
+    LaunchedEffect(addRepoTriggerTick) {
+        if (addRepoTriggerTick > 0) {
+            showAddDialog = true
+        }
+    }
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = Standards.SpacingLg, vertical = Standards.SpacingSm),
-        verticalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(scheme.background),
+        contentPadding = PaddingValues(
+            start = DesignTokens.Space16,
+            end = DesignTokens.Space16,
+            top = topContentPadding,
+            bottom = DesignTokens.BottomDockReservedPadding
+        ),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Space20)
     ) {
-        // Hardware Inference Headroom & Real-time RAM
-        item {
-            HardwareHeadroomCard()
+        item(key = "advanced_large_title", contentType = "page_title") {
+            LargePageTitle(
+                title = "Advanced",
+                collapseProgress = collapseProgress
+            )
         }
 
-        // Explorer Repositories Card with Architecture Filters & Badges
-        item {
+        // Collapsible "This device" RAM headroom estimator
+        item(key = "advanced_device_headroom", contentType = "device_headroom") {
+            HardwareHeadroomCard(deviceInfo = deviceInfo)
+        }
+
+        // Collapsible "Discover on Hugging Face" Explorer
+        item(key = "advanced_hf_explorer", contentType = "hf_explorer") {
             ExplorerRepositoriesCard(
                 query = explorerQuery,
                 results = explorerResults,
                 isLoading = isExplorerLoading,
                 error = explorerError,
                 existingRepoPaths = existingRepoPaths,
-                repoFiles = viewModel.explorerRepoFiles.collectAsStateWithLifecycle().value,
+                repoFiles = explorerRepoFiles,
                 onQueryChange = viewModel::setExplorerQuery,
                 onSearch = viewModel::searchExplorerRepositories,
                 onAdd = viewModel::addExplorerRepository,
@@ -123,29 +166,53 @@ internal fun AdvancedTab(
             )
         }
 
-        // Repositories Section
-        item {
-            SectionHeader(
-                title = "Hugging Face Repositories",
-                action = {
-                    ActionButton(
-                        onClickListener = { showAddDialog = true },
-                        icon = TnIcons.Plus,
-                        contentDescription = "Add Repository"
-                    )
-                }
-            )
-        }
+        // Saved Hugging Face Repositories grouped cleanly
+        item(key = "advanced_repos_section", contentType = "hf_repos") {
+            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Space8)) {
+                StoreSectionHeader(
+                    title = "Hugging Face repositories",
+                    trailing = {
+                        Text(
+                            text = "Add",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = scheme.primary,
+                            modifier = Modifier
+                                .clip(DesignTokens.CapsuleShape)
+                                .clickable { showAddDialog = true }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                )
 
-        items(uniqueRepositories, key = { it.id }) { repo ->
-            RepositoryCard(
-                repository = repo,
-                validationResult = validationResults[repo.id],
-                onToggle = { viewModel.toggleRepository(repo.id) },
-                onEdit = { editingRepository = repo },
-                onValidate = { viewModel.validateRepository(repo) },
-                onDelete = { viewModel.removeRepository(repo.id) }
-            )
+                if (uniqueRepositories.isEmpty()) {
+                    Text(
+                        text = "No custom Hugging Face repositories added yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = DesignTokens.Space4)
+                    )
+                } else {
+                    Surface(
+                        shape = DesignTokens.ShapeGroup,
+                        color = scheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            uniqueRepositories.forEachIndexed { idx, repo ->
+                                RepositoryCard(
+                                    repository = repo,
+                                    validationResult = validationResults[repo.id],
+                                    showDivider = idx != uniqueRepositories.lastIndex,
+                                    onToggle = { viewModel.toggleRepository(repo.id) },
+                                    onEdit = { editingRepository = repo },
+                                    onValidate = { viewModel.validateRepository(repo) },
+                                    onDelete = { viewModel.removeRepository(repo.id) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -184,27 +251,113 @@ internal fun ExplorerRepositoriesCard(
     onFetchRepoFiles: (String) -> Unit,
     onDownloadModel: (HuggingFaceExplorerRepo, com.bit.network.HuggingFaceFileResponse) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalBitHaptics.current
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
     var expanded by remember { mutableStateOf(true) }
     var selectedArch by remember { mutableStateOf("All") }
 
-    StandardCard(
-        title = "HuggingFace Model Explorer",
-        icon = TnIcons.Search,
-        trailing = {
-            ActionButton(
-                onClickListener = { expanded = !expanded },
-                icon = if (expanded) TnIcons.ChevronUp else TnIcons.ChevronDown,
-                contentDescription = if (expanded) "Collapse" else "Expand"
-            )
-        }
-    ) {
+    val sectionChevronRot by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = if (reduceMotion) snap() else tween(200),
+        label = "hf_section_chevron"
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Space8)) {
+        StoreSectionHeader(
+            title = "Discover on Hugging Face",
+            modifier = Modifier
+                .clip(DesignTokens.ShapeTile)
+                .clickable {
+                    haptics.selection()
+                    expanded = !expanded
+                },
+            trailing = {
+                Icon(
+                    imageVector = TnIcons.ChevronDown,
+                    contentDescription = if (expanded) "Collapse Hugging Face" else "Expand Hugging Face",
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer { rotationZ = sectionChevronRot }
+                )
+            }
+        )
+
         AnimatedVisibility(
             visible = expanded,
             enter = Motion.Enter,
             exit = Motion.Exit
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(Standards.SpacingSm)) {
-                // ── Research Architecture Filters ──
+            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Space12)) {
+                // 40 dp borderless glass-tinted search capsule
+                Surface(
+                    shape = DesignTokens.CapsuleShape,
+                    color = scheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = DesignTokens.Space16),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space8)
+                    ) {
+                        Icon(
+                            imageVector = TnIcons.Search,
+                            contentDescription = null,
+                            tint = scheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (query.isEmpty()) {
+                                Text(
+                                    text = "Search Hugging Face GGUF models...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = scheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = query,
+                                onValueChange = onQueryChange,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface),
+                                cursorBrush = SolidColor(scheme.primary),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (query.isNotEmpty()) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onQueryChange("")
+                                        onSearch()
+                                    }
+                            ) {
+                                Icon(
+                                    imageVector = TnIcons.X,
+                                    contentDescription = "Clear search",
+                                    tint = scheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Single horizontal architecture type filter strip
                 ArchitectureFilterRow(
                     selectedArchitecture = selectedArch,
                     onSelectArchitecture = { displayName, keyword ->
@@ -214,106 +367,65 @@ internal fun ExplorerRepositoriesCard(
                     }
                 )
 
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Search HuggingFace models") },
-                    placeholder = { Text("e.g. qwen, stable-diffusion, mistral, whisper") },
-                    singleLine = true,
-                    trailingIcon = {
-                        ActionButton(
-                            onClickListener = onSearch,
-                            icon = TnIcons.Search,
-                            contentDescription = "Search"
-                        )
-                    }
-                )
-
-                // ── Status Row ──
+                // Concise status strip
                 AnimatedContent(
                     targetState = Triple(isLoading, error, results.size),
-                    transitionSpec = {
-                        fadeIn(Motion.entrance()) togetherWith fadeOut(Motion.exit())
-                    },
+                    transitionSpec = { fadeIn(Motion.entrance()) togetherWith fadeOut(Motion.exit()) },
                     label = "explorer_status"
                 ) { (loading, err, count) ->
                     when {
-                        loading -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Standards.SpacingXs)
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(10.dp),
-                                    strokeWidth = 1.5.dp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                CaptionText(text = "Searching HuggingFace...")
-                            }
-                        }
-                        !err.isNullOrBlank() -> {
-                            CaptionText(
-                                text = err,
-                                color = MaterialTheme.colorScheme.error
+                        loading -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space8)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 1.8.dp,
+                                color = scheme.primary
+                            )
+                            Text(
+                                text = "Searching Hugging Face…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
                             )
                         }
-                        query.isBlank() -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Standards.SpacingXs)
-                            ) {
-                                Icon(
-                                    imageVector = TnIcons.TrendingUp,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Trending GGUF Models on HuggingFace",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                        count > 0 -> {
-                            CaptionText(text = "$count result${if (count != 1) "s" else ""} found for '$query'")
-                        }
+                        !err.isNullOrBlank() -> Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.error
+                        )
+                        query.isBlank() -> Text(
+                            text = "Trending GGUF models",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = scheme.onSurfaceVariant
+                        )
+                        count > 0 -> Text(
+                            text = "$count result${if (count != 1) "s" else ""}",
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                            color = scheme.onSurfaceVariant
+                        )
                         else -> Spacer(modifier = Modifier.height(0.dp))
                     }
                 }
 
-                // ── Results ──
+                // Single flat inset grouped surface (no nested card borders!)
                 val displayedResults = results.take(20)
-                displayedResults.forEachIndexed { index, repo ->
-                    val isAdded = existingRepoPaths.contains(repo.id.lowercase())
-
-                    var visible by remember(repo.id) { mutableStateOf(false) }
-                    LaunchedEffect(repo.id) {
-                        delay(index * 60L)
-                        visible = true
-                    }
-
-                    AnimatedVisibility(
-                        visible = visible,
-                        enter = slideInVertically(
-                            initialOffsetY = { it / 2 },
-                            animationSpec = Motion.content()
-                        ) + fadeIn(Motion.content())
+                if (displayedResults.isNotEmpty()) {
+                    Surface(
+                        shape = DesignTokens.ShapeGroup,
+                        color = scheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column {
-                            ExplorerResultRow(
-                                repo = repo,
-                                isAdded = isAdded,
-                                repoFiles = repoFiles[repo.id],
-                                onAdd = { onAdd(repo) },
-                                onFetchFiles = { onFetchRepoFiles(repo.id) },
-                                onDownloadFile = { file -> onDownloadModel(repo, file) }
-                            )
-                            if (index < displayedResults.lastIndex) {
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            displayedResults.forEachIndexed { index, repo ->
+                                ExplorerResultRow(
+                                    repo = repo,
+                                    isAdded = existingRepoPaths.contains(repo.id.lowercase()),
+                                    repoFiles = repoFiles[repo.id],
+                                    showDivider = index < displayedResults.lastIndex,
+                                    onAdd = { onAdd(repo) },
+                                    onFetchFiles = { onFetchRepoFiles(repo.id) },
+                                    onDownloadFile = { file -> onDownloadModel(repo, file) }
                                 )
                             }
                         }
@@ -331,199 +443,225 @@ internal fun ExplorerResultRow(
     repo: HuggingFaceExplorerRepo,
     isAdded: Boolean,
     repoFiles: List<com.bit.network.HuggingFaceFileResponse>?,
+    showDivider: Boolean,
     onAdd: () -> Unit,
     onFetchFiles: () -> Unit,
     onDownloadFile: (com.bit.network.HuggingFaceFileResponse) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val ext = MaterialTheme.extendedColors
+    val haptics = LocalBitHaptics.current
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
     var expanded by remember { mutableStateOf(false) }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-        shape = RoundedCornerShape(Standards.CardSmallCornerRadius),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-        ),
-        onClick = {
-            expanded = !expanded
-            if (expanded && repoFiles == null) {
-                onFetchFiles()
-            }
-        }
-    ) {
-        Column {
-            Row(
-                modifier = Modifier.padding(Standards.CardPadding),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
+    val chevronRot by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = if (reduceMotion) snap() else tween(200),
+        label = "explorer_row_chevron"
+    )
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = DesignTokens.ListRowMinHeight)
+                .clickable {
+                    haptics.selection()
+                    expanded = !expanded
+                    if (expanded && repoFiles == null) {
+                        onFetchFiles()
+                    }
+                }
+                .padding(horizontal = DesignTokens.Space16, vertical = DesignTokens.Space12),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space12)
+        ) {
+            ModelAvatarTile(
+                name = repo.id.substringAfterLast("/"),
+                id = repo.id,
+                modelType = ModelType.GGUF
+            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.Space2)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = repo.id,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Normal
+                    ),
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space6),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = repo.id,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "${formatAbbreviatedCount(repo.downloads)} downloads · ${formatAbbreviatedCount(repo.likes)} likes",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = scheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(Standards.SpacingXs),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CaptionText(text = "${repo.downloads} downloads")
-                        CaptionText(text = "·")
-                        CaptionText(text = "${repo.likes} likes")
-                        if (repo.gated) {
-                            CaptionText(text = "·")
-                            StatusBadge(text = "Gated", isActive = true)
-                        }
+                    if (repo.gated) {
+                        RowCapabilityChip(
+                            text = "Gated",
+                            container = ext.warningContainer,
+                            content = ext.onWarningContainer
+                        )
                     }
                 }
+            }
 
-                if (isAdded) {
+            if (!isAdded) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            haptics.action()
+                            onAdd()
+                        }
+                ) {
                     Icon(
-                        imageVector = TnIcons.CircleCheck,
-                        contentDescription = "Added",
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                        modifier = Modifier.size(Standards.ActionIconSize)
-                    )
-                } else {
-                    ActionButton(
-                        onClickListener = {
-                            expanded = !expanded
-                            if (expanded && repoFiles == null) {
-                                onFetchFiles()
-                            }
-                        },
-                        icon = if (expanded) TnIcons.ChevronUp else TnIcons.ChevronDown,
-                        contentDescription = "Show files"
+                        imageVector = TnIcons.Plus,
+                        contentDescription = "Save ${repo.id} repository",
+                        tint = scheme.primary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
+            } else {
+                Icon(
+                    imageVector = TnIcons.Check,
+                    contentDescription = "Saved",
+                    tint = ext.positive,
+                    modifier = Modifier.size(16.dp)
+                )
             }
-            
-            AnimatedVisibility(visible = expanded) {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = Standards.CardPadding, vertical = Standards.SpacingSm)) {
-                    if (repoFiles == null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(Standards.SpacingSm),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.width(Standards.SpacingSm))
-                            CaptionText(text = "Fetching files...")
-                        }
-                    } else {
-                        val ggufFiles = repoFiles.filter { it.path.endsWith(".gguf", ignoreCase = true) }
-                        if (ggufFiles.isEmpty()) {
-                            CaptionText(
-                                text = "No GGUF files found.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.padding(Standards.SpacingSm)
-                            )
-                        } else {
-                            ggufFiles.forEach { file ->
-                                val fileName = file.path.substringAfterLast("/")
-                                val sizeMB = (file.size ?: 0L) / (1024f * 1024f)
-                                val sizeGB = sizeMB / 1024f
-                                val quantLabel = when {
-                                    fileName.contains("q4_k_m", ignoreCase = true) -> "Q4_K_M • Balanced"
-                                    fileName.contains("q5_k_m", ignoreCase = true) -> "Q5_K_M • Recommended"
-                                    fileName.contains("q8_0", ignoreCase = true) -> "Q8_0 • Near Lossless"
-                                    fileName.contains("q6_k", ignoreCase = true) -> "Q6_K • High Quality"
-                                    fileName.contains("q3_k", ignoreCase = true) || fileName.contains("iq3", ignoreCase = true) -> "Q3 • Compact"
-                                    fileName.contains("q2_k", ignoreCase = true) || fileName.contains("iq2", ignoreCase = true) -> "Q2 • Minimal RAM"
-                                    fileName.contains("f16", ignoreCase = true) || fileName.contains("fp16", ignoreCase = true) -> "FP16 • Full Precision"
-                                    else -> null
-                                }
 
-                                Row(
+            Icon(
+                imageVector = TnIcons.ChevronDown,
+                contentDescription = if (expanded) "Collapse files" else "Show GGUF files",
+                tint = scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer { rotationZ = chevronRot }
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = DesignTokens.DividerInsetWithIcon,
+                        end = DesignTokens.Space16,
+                        bottom = DesignTokens.Space12
+                    ),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.Space8)
+            ) {
+                if (repoFiles == null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space8),
+                        modifier = Modifier.padding(vertical = DesignTokens.Space6)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = scheme.primary
+                        )
+                        Text(
+                            text = "Loading GGUF files…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    val ggufFiles = repoFiles.filter { it.path.endsWith(".gguf", ignoreCase = true) }
+                    if (ggufFiles.isEmpty()) {
+                        Text(
+                            text = "No GGUF files in this repository.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant
+                        )
+                    } else {
+                        ggufFiles.forEach { file ->
+                            val fileName = file.path.substringAfterLast("/")
+                            val sizeBytes = file.size ?: 0L
+                            val sizeLabel = if (sizeBytes > 0L) {
+                                val gb = sizeBytes / (1024.0 * 1024.0 * 1024.0)
+                                if (gb >= 1.0) String.format(Locale.US, "%.2f GB", gb)
+                                else String.format(Locale.US, "%.0f MB", sizeBytes / (1024.0 * 1024.0))
+                            } else "--"
+                            val quantLabel = when {
+                                fileName.contains("q4_k_m", ignoreCase = true) -> "Q4_K_M · Balanced"
+                                fileName.contains("q5_k_m", ignoreCase = true) -> "Q5_K_M · Quality"
+                                fileName.contains("q8_0", ignoreCase = true) -> "Q8_0 · Crisp"
+                                fileName.contains("q6_k", ignoreCase = true) -> "Q6_K"
+                                fileName.contains("q3_k", ignoreCase = true) || fileName.contains("iq3", ignoreCase = true) -> "Q3 · Compact"
+                                fileName.contains("q2_k", ignoreCase = true) || fileName.contains("iq2", ignoreCase = true) -> "Q2 · Light"
+                                fileName.contains("f16", ignoreCase = true) || fileName.contains("fp16", ignoreCase = true) -> "FP16"
+                                else -> null
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(DesignTokens.ShapeTile)
+                                    .background(scheme.surfaceContainerHigh.copy(alpha = 0.6f))
+                                    .clickable {
+                                        haptics.action()
+                                        onDownloadFile(file)
+                                    }
+                                    .padding(horizontal = DesignTokens.Space12, vertical = DesignTokens.Space8),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = Standards.SpacingXs),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .weight(1f)
+                                        .padding(end = DesignTokens.Space8),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(end = 8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = fileName,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        @OptIn(ExperimentalLayoutApi::class)
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            if (quantLabel != null) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(4.dp),
-                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                                ) {
-                                                    Text(
-                                                        text = quantLabel,
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                        softWrap = false,
-                                                        maxLines = 1
-                                                    )
-                                                }
-                                            }
-                                            Surface(
-                                                shape = RoundedCornerShape(4.dp),
-                                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)
-                                            ) {
-                                                Text(
-                                                    text = if (sizeGB >= 1f) String.format("%.2f GB", sizeGB) else String.format("%.0f MB", sizeMB),
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                    softWrap = false,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                            Surface(
-                                                shape = RoundedCornerShape(4.dp),
-                                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)
-                                            ) {
-                                                Text(
-                                                    text = String.format("~%.1f GB RAM", sizeGB * 1.25f),
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                    softWrap = false,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Box(
-                                        modifier = Modifier.size(44.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        ActionButton(
-                                            onClickListener = { onDownloadFile(file) },
-                                            icon = TnIcons.Download,
-                                            contentDescription = "Download $fileName"
-                                        )
-                                    }
+                                    Text(
+                                        text = fileName,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = scheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (quantLabel != null) "$quantLabel · $sizeLabel" else sizeLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = scheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
                                 }
+                                Icon(
+                                    imageVector = TnIcons.Download,
+                                    contentDescription = "Download $fileName",
+                                    tint = scheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
                 }
             }
+        }
+
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = DesignTokens.DividerInsetWithIcon, end = DesignTokens.Space16),
+                thickness = 0.5.dp,
+                color = scheme.outlineVariant.copy(alpha = 0.45f)
+            )
         }
     }
 }
@@ -535,119 +673,112 @@ internal fun ExplorerResultRow(
 internal fun RepositoryCard(
     repository: HFModelRepository,
     validationResult: ValidationResult?,
+    showDivider: Boolean = false,
     onToggle: () -> Unit,
     onEdit: () -> Unit,
     onValidate: () -> Unit,
     onDelete: () -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-        shape = RoundedCornerShape(Standards.CardSmallCornerRadius),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-        ),
-        onClick = onValidate
-    ) {
-        Column(
-            modifier = Modifier.padding(Standards.CardPadding),
-            verticalArrangement = Arrangement.spacedBy(Standards.SpacingXs)
-        ) {
-            // Row 1: validation dot + name + actions + switch
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
-            ) {
-                // Validation status dot
-                val dotColor = when (validationResult) {
-                    is ValidationResult.Valid -> MaterialTheme.colorScheme.primary
-                    is ValidationResult.Invalid -> MaterialTheme.colorScheme.error
-                    is ValidationResult.Checking -> MaterialTheme.colorScheme.tertiary
-                    null -> MaterialTheme.colorScheme.outlineVariant
-                }
-                if (validationResult is ValidationResult.Checking) {
-                    LoadingIndicator(
-                        modifier = Modifier.size(10.dp),
-                        color = dotColor
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .background(dotColor, RoundedCornerShape(50))
-                    )
-                }
+    val scheme = MaterialTheme.colorScheme
+    val ext = MaterialTheme.extendedColors
+    val haptics = LocalBitHaptics.current
 
-                // Repo name
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = DesignTokens.ListRowMinHeight)
+                .clickable {
+                    haptics.selection()
+                    onValidate()
+                }
+                .padding(horizontal = DesignTokens.Space16, vertical = DesignTokens.Space12),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space12)
+        ) {
+            val statusColor = when (validationResult) {
+                is ValidationResult.Valid -> ext.positive
+                is ValidationResult.Invalid -> scheme.error
+                is ValidationResult.Checking -> scheme.primary
+                null -> scheme.outline
+            }
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(statusColor)
+            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
                     text = repository.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+                    color = if (repository.isEnabled) scheme.onSurface else scheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = if (repository.isEnabled) MaterialTheme.colorScheme.onSurface
-                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                    overflow = TextOverflow.Ellipsis
                 )
-
-                // Grouped Edit + Delete
-                MultiActionButton(
-                    actions = listOf(
-                        ActionItem(
-                            icon = ActionIcon.Vector(TnIcons.Edit),
-                            onClick = onEdit,
-                            contentDescription = "Edit"
-                        ),
-                        ActionItem(
-                            icon = ActionIcon.Vector(TnIcons.Trash),
-                            onClick = onDelete,
-                            contentDescription = "Delete"
-                        )
-                    )
-                )
-
-                // Toggle
-                ActionSwitch(
-                    checked = repository.isEnabled,
-                    onCheckedChange = { onToggle() }
-                )
-            }
-
-            // Row 2: repo path + category + GGUF count (inline)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Standards.SpacingXs),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = repository.repoPath,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = maple,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-
-                CaptionText(text = "·")
-                CaptionText(text = if (repository.source == RepositorySource.CUSTOM_API) "API" else repository.category.displayName)
-
-                if (validationResult is ValidationResult.Valid) {
-                    CaptionText(text = "·")
-                    CaptionText(
-                        text = "${validationResult.ggufFileCount} ${validationResult.label}",
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                } else if (validationResult is ValidationResult.Invalid) {
-                    CaptionText(text = "·")
-                    CaptionText(
-                        text = validationResult.reason,
-                        color = MaterialTheme.colorScheme.error
-                    )
+                val statusDetail = when (validationResult) {
+                    is ValidationResult.Valid -> "${validationResult.ggufFileCount} ${validationResult.label}"
+                    is ValidationResult.Invalid -> validationResult.reason
+                    is ValidationResult.Checking -> "Checking…"
+                    null -> if (repository.source == RepositorySource.CUSTOM_API) "API" else repository.category.displayName
                 }
+                Text(
+                    text = "${repository.repoPath} · $statusDetail",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (validationResult is ValidationResult.Invalid) scheme.error else scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onEdit)
+            ) {
+                Icon(
+                    imageVector = TnIcons.Edit,
+                    contentDescription = "Edit repository",
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDelete)
+            ) {
+                Icon(
+                    imageVector = TnIcons.Trash,
+                    contentDescription = "Delete repository",
+                    tint = scheme.error,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            Switch(
+                checked = repository.isEnabled,
+                onCheckedChange = {
+                    haptics.selection()
+                    onToggle()
+                }
+            )
+        }
+
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = DesignTokens.Space32 + DesignTokens.Space4, end = DesignTokens.Space16),
+                thickness = 0.5.dp,
+                color = scheme.outlineVariant.copy(alpha = 0.45f)
+            )
         }
     }
 }

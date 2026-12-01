@@ -1,29 +1,18 @@
-# Baseline Profile for BIT
-# Startup & Navigation
-Lcom/bit/NVApplication;
-Lcom/bit/MainActivity;
-Lcom/bit/ui/screen/home/HomeScreenKt;
-Lcom/bit/ui/screen/home/HomeDrawerScreenKt;
-Lcom/bit/ui/screen/home/HomeBottomBarKt;
-Lcom/bit/ui/screen/home/MessageBubblesKt;
-Lcom/bit/ui/screen/home/MessageBubbleItemKt;
-Lcom/bit/viewmodel/ChatViewModel;
-Lcom/bit/viewmodel/ChatListViewModel;
-Lcom/bit/worker/ChatManager;
-Lcom/bit/repo/ums/UmsChatRepository;
-Lcom/bit/data/AppSettingsDataStore;
-Lcom/bit/data/VaultManager;
-Lcom/bit/state/AppStateManager;
-
-# Compose Core & Foundation
-Landroidx/compose/runtime/Composer;
-Landroidx/compose/runtime/RecomposeScopeImpl;
-Landroidx/compose/runtime/SnapshotStateKt;
-Landroidx/compose/foundation/lazy/LazyListState;
-Landroidx/compose/foundation/lazy/LazyColumnKt;
-Landroidx/compose/material3/ModalDrawerSheetKt;
-Landroidx/compose/material3/NavigationDrawerItemKt;
-Landroidx/compose/material3/MaterialThemeKt;
-Landroidx/compose/animation/core/Animatable;
-Landroidx/compose/animation/core/TweenSpec;
-Landroidx/compose/animation/AnimatedVisibilityKt;
+HSPLcom/bit/activity/MainActivity;->**(**)**
+HSPLcom/bit/ui/theme/BitThemeKt;->**(**)**
+HSPLcom/bit/ui/theme/BitExtendedColorsKt;->**(**)**
+HSPLcom/bit/ui/screen/home/HomeScreenKt;->**(**)**
+HSPLcom/bit/ui/screen/home/HomeTopBarKt;->**(**)**
+HSPLcom/bit/ui/screen/home/HomeBottomBarKt;->**(**)**
+HSPLcom/bit/ui/screen/home/BodyContentKt;->**(**)**
+HSPLcom/bit/ui/screen/home/MessageBubblesKt;->**(**)**
+HSPLcom/bit/ui/screen/home/MessageActionsKt;->**(**)**
+HSPLcom/bit/ui/run/RunStreamKt;->**(**)**
+HSPLcom/bit/ui/run/LiveActivityLineKt;->**(**)**
+HSPLcom/bit/ui/run/RunStreamMapper;->**(**)**
+HSPLcom/bit/ui/run/RunStreamItem**;->**(**)**
+HSPLcom/bit/ui/run/LiveActivity**;->**(**)**
+HSPLcom/bit/ui/components/MarkdownTextKt;->**(**)**
+HSPLcom/bit/ui/components/markdown/StreamingMarkdownRenderState;->**(**)**
+HSPLcom/bit/ui/components/markdown/IncrementalStreamingMarkdownKt;->**(**)**
+HSPLcom/bit/viewmodel/ChatViewModel;->**(**)**

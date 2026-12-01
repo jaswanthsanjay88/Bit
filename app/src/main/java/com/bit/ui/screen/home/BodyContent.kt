@@ -26,7 +26,13 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
+import com.bit.ui.components.GlassElevation
+import com.bit.ui.components.GlassSurface
 import com.bit.ui.components.MarkdownText
+import com.bit.ui.components.bitLiquidGlass
+import com.bit.ui.components.scrollVelocityMotionBlur
+import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
@@ -35,14 +41,27 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bit.ui.search.SearchAnswerMapper
+import com.bit.ui.search.SearchChartCard
+import com.bit.ui.components.LocalCitationPublishers
+import com.bit.ui.components.LocalValidCitationIndices
+import com.bit.ui.run.WebSource
+import com.bit.ui.run.WebSourcesSection
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import com.bit.models.ModelType
 import com.bit.models.messages.ContentType
 import com.bit.models.messages.MessageContent
@@ -62,7 +81,6 @@ import com.bit.ui.components.EditMessageDialog
 import com.bit.ui.components.MessageActionBottomSheet
 import com.bit.ui.theme.Motion
 import com.bit.ui.run.LiveActivity
-import com.bit.ui.run.LiveActivityLine
 import com.bit.ui.run.MappedRunStream
 import com.bit.ui.run.RunStreamCallbacks
 import com.bit.ui.run.RunStreamItem
@@ -322,10 +340,12 @@ fun BodyContent(
     chatViewModel: ChatViewModel,
     llmModelViewModel: LLMModelViewModel,
     liquidState: LiquidState? = null,
+    backdrop: com.kyant.backdrop.Backdrop? = null,
     onModelSelectedNavigate: (Model) -> Unit = {},
     onOpenModelStore: () -> Unit = {},
     bit: com.bit.ui.bitbot.BitController? = null,
-    currentStepText: String? = null
+    currentStepText: String? = null,
+    composerReservedBottom: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val messages = chatViewModel.messages
     val streaming by chatViewModel.streamingState.collectAsStateWithLifecycle()
@@ -335,6 +355,8 @@ fun BodyContent(
     val liveThinkingUi by chatViewModel.thinkingUi.collectAsStateWithLifecycle()
     val liveStreamingTurnId by chatViewModel.streamingTurnId.collectAsStateWithLifecycle()
     val expandedBlockTurnIds by chatViewModel.expandedBlockTurnIds.collectAsStateWithLifecycle()
+    val expandedStreamItemIds by chatViewModel.expandedStreamItemIds.collectAsStateWithLifecycle()
+    val messageFeedback by chatViewModel.messageFeedback.collectAsStateWithLifecycle()
     val pendingApproval by chatViewModel.pendingApproval.collectAsStateWithLifecycle()
     val harnessState by chatViewModel.harnessState.collectAsStateWithLifecycle()
     val subagentSessions by com.bit.agent.harness.engine.SubagentSessionBus.sessions.collectAsStateWithLifecycle()
@@ -343,6 +365,12 @@ fun BodyContent(
         subagentSessions.values.filter { it.isRunning }.sortedBy { it.startedAtMs }
     }
     val openSubagent = com.bit.ui.screen.subagent.LocalSubagentNav.current
+    val planModeEnabled by chatViewModel.planModeEnabled.collectAsStateWithLifecycle()
+    val dualPlanningEnabled by chatViewModel.dualPlanningEnabled.collectAsStateWithLifecycle()
+    val activePlanUi by chatViewModel.activePlanUiState.collectAsStateWithLifecycle()
+    val showPlanPage by chatViewModel.showPlanPage.collectAsStateWithLifecycle()
+    var filesPageFiles by remember { mutableStateOf<ImmutableList<com.bit.agent.harness.coding.SessionFileChange>?>(null) }
+    var filesPageInitialPath by remember { mutableStateOf<String?>(null) }
     val rag by chatViewModel.ragState.collectAsStateWithLifecycle()
     val config by chatViewModel.chatConfigState.collectAsStateWithLifecycle()
     val promptEditState by chatViewModel.promptEditState.collectAsStateWithLifecycle()
@@ -358,6 +386,12 @@ fun BodyContent(
     val activeBrowserTitle by com.bit.browser.BitBrowserEngine.activeTitle.collectAsStateWithLifecycle()
     val isAgentMode by chatViewModel.isAgentMode.collectAsStateWithLifecycle()
     val activityState by chatViewModel.activityState.collectAsStateWithLifecycle()
+    val savedMemoryChanges by chatViewModel.lastTurnSavedMemoryChanges.collectAsStateWithLifecycle()
+    val showRememberedActivity by chatViewModel.showRememberedActivity.collectAsStateWithLifecycle()
+    val completedQuestions by chatViewModel.completedQuestionSummaries.collectAsStateWithLifecycle()
+    var reviewingQuestions by remember { mutableStateOf<com.bit.agent.harness.tools.AskUserCompletedSummary?>(null) }
+    val memorySuggestion by chatViewModel.lowConfidenceMemorySuggestion.collectAsStateWithLifecycle()
+    var inspectingMemoryChanges by remember { mutableStateOf<List<com.bit.memory.v2.MemoryChangeRecord>>(emptyList()) }
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -369,6 +403,7 @@ fun BodyContent(
     val listState = rememberLazyListState()
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
     val highlightedChipsByMsg = remember { mutableStateMapOf<String, Int?>() }
+    val expandedWebSourcesByMsg = remember { mutableStateMapOf<String, Set<String>>() }
     var wasGenerating by remember { mutableStateOf(chatState.isGenerating) }
     var userScrolledUp by remember { mutableStateOf(false) }
     var unseenActivityCount by remember { mutableIntStateOf(0) }
@@ -458,7 +493,8 @@ fun BodyContent(
     LaunchedEffect(messages.size, currentCid) {
         if (messages.isNotEmpty()) {
             if (!initialAnchorDone) {
-                listState.scrollToItem(messages.size - 1)
+                val targetIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                listState.scrollToItem(targetIndex)
                 initialAnchorDone = true
                 userScrolledUp = false
             } else if (!userScrolledUp) {
@@ -484,9 +520,22 @@ fun BodyContent(
         }
     }
 
+    // Keep `isAtBottom` in derivedStateOf so reading listState doesn't force extra BodyContent recompositions.
+    val isAtBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0) return@derivedStateOf true
+            val lastItem = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf false
+            if (lastItem.index < total - 1) return@derivedStateOf false
+            val itemBottom = lastItem.offset + lastItem.size
+            val viewportEnd = info.viewportEndOffset - info.afterContentPadding
+            (itemBottom - viewportEnd) <= followThresholdPx
+        }
+    }
+
     // Coalesced Follow mode (Invariants I4, I6):
-    // Computes overflow = (last item bottom + afterContentPadding) - viewport end.
-    // Applies non-animated scrollBy coalesced at most once per frame via snapshotFlow + withFrameNanos.
+    // Sticks to bottom ONLY while streaming and user has not scrolled away, using non-animated scroll.
     LaunchedEffect(chatState.isGenerating, userScrolledUp) {
         if (!chatState.isGenerating || userScrolledUp) return@LaunchedEffect
 
@@ -556,6 +605,7 @@ fun BodyContent(
         latestGroup,
         chatState.isGenerating,
         liveTurnUiState,
+        liveResearchTrace,
         activityState,
         pendingApproval,
         harnessState,
@@ -579,7 +629,9 @@ fun BodyContent(
             harnessPlan = null,
             streamingAnswer = streaming.assistantMessage,
             hasSnapshot = snapshotExists,
-            isCancelledByUser = liveTurnUiState?.stopReason?.contains("Stopped", ignoreCase = true) == true
+            isCancelledByUser = liveTurnUiState?.stopReason?.contains("Stopped", ignoreCase = true) == true,
+            liveTrace = liveResearchTrace,
+            subagentSessions = subagentSessions.values.sortedBy { it.startedAtMs }
         )
     }
 
@@ -622,7 +674,20 @@ fun BodyContent(
         }
     }
 
-    // Haptics once on active run state transitions (never on routine steps or scroll recomposition)
+    val avatarPrefs = com.bit.ui.theme.LocalAvatarPrefs.current
+    var runStartMs by remember(currentCid) { mutableLongStateOf(0L) }
+    var lastProgressMs by remember(currentCid) { mutableLongStateOf(0L) }
+    LaunchedEffect(currentCid, chatState.isGenerating) {
+        if (chatState.isGenerating) {
+            val now = System.currentTimeMillis()
+            if (runStartMs == 0L) runStartMs = now
+            lastProgressMs = now
+        } else {
+            runStartMs = 0L
+        }
+    }
+
+    // Haptics once on active run state transitions when avatar phase haptics is off
     val liveActivityKey = when (liveActivity) {
         is LiveActivity.Idle -> "idle"
         is LiveActivity.Running -> "running"
@@ -630,12 +695,19 @@ fun BodyContent(
         is LiveActivity.Stalled -> "stalled"
         is LiveActivity.Failed -> "failed"
     }
-    LaunchedEffect(liveActivityKey) {
-        when (liveActivity) {
-            is LiveActivity.Waiting -> haptics.reject()
-            is LiveActivity.Stalled -> haptics.thud()
-            is LiveActivity.Failed -> haptics.reject()
-            else -> Unit
+    LaunchedEffect(liveStepSig, liveStreamLen, liveActivityKey) {
+        if (chatState.isGenerating) {
+            lastProgressMs = System.currentTimeMillis()
+        }
+    }
+    LaunchedEffect(liveActivityKey, avatarPrefs.phaseHapticsEnabled) {
+        if (!avatarPrefs.phaseHapticsEnabled) {
+            when (liveActivity) {
+                is LiveActivity.Waiting -> haptics.reject()
+                is LiveActivity.Stalled -> haptics.thud()
+                is LiveActivity.Failed -> haptics.reject()
+                else -> Unit
+            }
         }
     }
 
@@ -656,23 +728,48 @@ fun BodyContent(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(
-                top = paddingValues.calculateTopPadding(),
-                bottom = paddingValues.calculateBottomPadding()
-            )
+    // UI-only projection of a completed Plan-mode response into PlanCreated + PlanReadyCard + PlanPage
+    LaunchedEffect(latestGroup?.id, latestGroup?.assistantMessages?.lastOrNull()?.msgId, chatState.isGenerating, planModeEnabled) {
+        if (planModeEnabled && !dualPlanningEnabled && !chatState.isGenerating) {
+            val latest = latestGroup ?: return@LaunchedEffect
+            val lastReply = latest.assistantMessages.lastOrNull()?.content?.content?.trim().orEmpty()
+            if (lastReply.isNotBlank()) {
+                val headingTitle = Regex("""(?m)^#+\s+(.+)$""").find(lastReply)?.groupValues?.get(1)?.trim()
+                val promptTitle = latest.userMessage?.content?.content?.trim()?.lines()?.firstOrNull()?.take(56)
+                val title = (headingTitle ?: promptTitle ?: "Execution Plan").take(64)
+                chatViewModel.publishPlanFromAssistantReply(
+                    planId = latest.id,
+                    title = title,
+                    markdownBody = lastReply
+                )
+            }
+        }
+    }
+
+    val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val reservedBottom = maxOf(
+        paddingValues.calculateBottomPadding(),
+        composerReservedBottom + navBottomPadding
+    )
+    val topBarInset = paddingValues.calculateTopPadding()
+    val backdropModifier = if (backdrop is LayerBackdrop) {
+        Modifier.layerBackdrop(backdrop)
+    } else {
+        Modifier
+    }
+    Box(
+        modifier = Modifier.fillMaxSize()
     ) {
         Box(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
+                .then(backdropModifier),
+            contentAlignment = Alignment.TopCenter
         ) {
+        com.bit.ui.components.CanvasBackdropLayer(modifier = Modifier.matchParentSize())
         if (messages.isEmpty() && !chatState.isGenerating && liveStream == null) {
             EmptyMessagesState(
-                topPadding = 0.dp,
+                topPadding = topBarInset,
                 onSuggestion = { prompt -> chatViewModel.sendChat(prompt) },
                 chatViewModel = chatViewModel
             )
@@ -697,6 +794,7 @@ fun BodyContent(
             val streamCallbacks = remember(chatViewModel, currentCid) {
                 RunStreamCallbacks(
                     onApprove = { rememberSession -> chatViewModel.approvePendingAgentStep(rememberForSession = rememberSession) },
+                    onApproveWithScope = { inChat, inProject -> chatViewModel.approvePendingAgentStep(rememberForSession = inChat, rememberForProject = inProject) },
                     onDeny = { chatViewModel.denyPendingAgentStep() },
                     onAnswerQuestion = { answer -> chatViewModel.answerAgentQuestion(answer) },
                     onOpenArtifact = { artifact ->
@@ -704,8 +802,114 @@ fun BodyContent(
                         else openEditor(artifact.target)
                     },
                     onUndoRun = { chatViewModel.undoLastAgentTurn() },
-                    onOpenFile = { path -> openEditor(path) }
+                    onOpenFile = { path -> openEditor(path) },
+                    onToggleExpand = { itemId -> chatViewModel.toggleStreamItemExpanded(itemId) },
+                    onRetrySearch = { query ->
+                        if (!chatState.isGenerating) {
+                            if (query.isNotBlank()) chatViewModel.sendChat("Search the web for: $query")
+                            else chatViewModel.regenerateLastMessage()
+                        }
+                    },
+                    onAnswerWithoutSearch = { query ->
+                        if (chatState.isGenerating) chatViewModel.stop()
+                        if (query.isNotBlank()) {
+                            chatViewModel.sendChat("Answer directly without web search: $query")
+                        } else {
+                            chatViewModel.regenerateLastMessage()
+                        }
+                    },
+                    onPrefillSearchQuery = { query ->
+                        chatViewModel.setComposerDraft(query)
+                    },
+                    onRetryStep = { cmd ->
+                        if (!chatState.isGenerating) {
+                            chatViewModel.sendTextMessage("Retry command: $cmd")
+                        }
+                    },
+                    onOpenSubagent = { sessionId -> openSubagent(sessionId) },
+                    onOpenPlan = { _ -> chatViewModel.openPlanPage() },
+                    onOpenFilesPage = { files ->
+                        filesPageInitialPath = null
+                        filesPageFiles = files
+                    },
+                    onShowFullDiff = { targetPath ->
+                        val all = liveStream?.changesCard?.allFiles
+                            ?: liveStream?.summary?.fileChanges
+                            ?: kotlinx.collections.immutable.persistentListOf(
+                                com.bit.agent.harness.coding.SessionFileChange(
+                                    relPath = targetPath,
+                                    added = 0,
+                                    removed = 0,
+                                    isNew = false,
+                                    isDeleted = false
+                                )
+                            )
+                        filesPageInitialPath = targetPath
+                        filesPageFiles = all
+                    },
+                    onRetryRun = {
+                        chatViewModel.clearError()
+                        if (chatState.isGenerating) chatViewModel.stop()
+                        if (taskRecord.resumable) chatViewModel.resumeTask() else chatViewModel.regenerateLastMessage()
+                    },
+                    onSkipStep = {
+                        if (pendingApproval != null || harnessState is com.bit.agent.harness.state.AgentHarnessState.AwaitingApproval) {
+                            chatViewModel.denyPendingAgentStep()
+                        } else {
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Step skip is unavailable for model hangs; stop or retry.")
+                            }
+                        }
+                    }
                 )
+            }
+
+            var visibleGroupWindow by remember(currentCid) { mutableStateOf(25) }
+            val hiddenEarlierGroupsCount = (groups.size - visibleGroupWindow).coerceAtLeast(0)
+            val visibleGroups = remember(groups, visibleGroupWindow) {
+                if (groups.size <= visibleGroupWindow) groups else groups.takeLast(visibleGroupWindow)
+            }
+
+            // Incrementally reveal older turns as the user scrolls near the top
+            LaunchedEffect(currentCid, listState, hiddenEarlierGroupsCount) {
+                if (hiddenEarlierGroupsCount <= 0) return@LaunchedEffect
+                snapshotFlow { listState.firstVisibleItemIndex }
+                    .collect { firstIdx ->
+                        if (firstIdx <= 2 && hiddenEarlierGroupsCount > 0) {
+                            visibleGroupWindow += 25
+                        }
+                    }
+            }
+
+            // Pre-warm markdown & table ASTs off the main thread for smooth scrolling
+            LaunchedEffect(visibleGroups) {
+                val textsToPrewarm = visibleGroups.flatMap { g ->
+                    g.assistantMessages.mapNotNull { it.content.content.takeIf(String::isNotBlank) }
+                }
+                if (textsToPrewarm.isNotEmpty()) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        for (raw in textsToPrewarm) {
+                            com.bit.ui.components.prewarmMarkdownText(raw)
+                        }
+                    }
+                }
+            }
+
+            val preMappedGroups = remember(visibleGroups, liveStream, snapshotExists) {
+                visibleGroups.map { group ->
+                    val groupStream = if (group.isLatestGroup && liveStream != null) {
+                        liveStream
+                    } else {
+                        RunStreamMapper.mapCompletedGroup(
+                            group = group,
+                            hasSnapshot = group.isLatestGroup && snapshotExists
+                        )
+                    }
+                    val groupWebSources = RunStreamMapper.collectWebSources(groupStream.bodyItems)
+                    val validCiteIndices = if (groupWebSources.isEmpty()) null else groupWebSources.map { it.index }.toSet()
+                    val citePublishers = groupWebSources.associate { it.index to it.publisher }
+                    Triple(groupStream, groupWebSources, validCiteIndices to citePublishers)
+                }
             }
 
             com.bit.agent.ui.chat.PromptNavigatorHost(
@@ -715,18 +919,54 @@ fun BodyContent(
                         listState.animateScrollToItem(navItem.listIndex)
                     }
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .fillMaxHeight()
             ) { blurModifier ->
+                val motionBlurEnabled = com.bit.ui.theme.LocalMotionBlurEnabled.current
+                val reduceMotionList = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
                 LazyColumn(
                     state = listState,
-                    modifier = blurModifier.fillMaxSize().nestedScroll(userScrollObserver),
+                    modifier = blurModifier
+                        .fillMaxSize()
+                        .nestedScroll(userScrollObserver)
+                        .scrollVelocityMotionBlur(
+                            listState = listState,
+                            enabled = motionBlurEnabled,
+                            reduceMotion = reduceMotionList
+                        ),
                     contentPadding = PaddingValues(
-                        top = Standards.SpacingMd,
-                        bottom = Standards.SpacingLg
+                        top = topBarInset + 8.dp,
+                        bottom = reservedBottom + 24.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    groups.forEach { group ->
+                    if (hiddenEarlierGroupsCount > 0) {
+                        item(key = "load_older_turns_${currentCid ?: "draft"}", contentType = "older_turns_header") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Show $hiddenEarlierGroupsCount earlier messages",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable { visibleGroupWindow += 25 }
+                                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    visibleGroups.forEachIndexed { groupIdx, group ->
+                        val (groupStream, groupWebSources, citeMeta) = preMappedGroups[groupIdx]
+                        val (validCiteIndices, citePublishers) = citeMeta
+
                         group.userMessage?.let { userMsg ->
                             item(
                                 key = "user-${userMsg.msgId.ifEmpty { group.id }}",
@@ -740,24 +980,16 @@ fun BodyContent(
                             }
                         }
 
-                        val groupStream = if (group.isLatestGroup && liveStream != null) {
-                            liveStream
-                        } else {
-                            RunStreamMapper.mapCompletedGroup(
-                                group = group,
-                                hasSnapshot = group.isLatestGroup && snapshotExists
-                            )
-                        }
-
                         items(
                             items = groupStream.bodyItems,
                             key = { "stream-${group.id}-${it.id}" },
-                            contentType = { "run_stream_item" }
+                            contentType = { it::class.java.simpleName }
                         ) { streamItem ->
                             RunStreamRow(
                                 item = streamItem,
                                 callbacks = streamCallbacks,
-                                modifier = Modifier.padding(horizontal = Standards.SpacingMd)
+                                isExpanded = streamItem.id in expandedStreamItemIds,
+                                modifier = Modifier.padding(horizontal = 20.dp)
                             )
                         }
 
@@ -767,6 +999,30 @@ fun BodyContent(
                             key = { it.msgId.ifEmpty { "msg_${it.hashCode()}" } },
                             contentType = { "assistant_message" }
                         ) { msg ->
+                            val msgSources = if (msg.msgId == visibleAssistants.lastOrNull()?.msgId) groupWebSources else persistentListOf()
+                            val expandedIds = expandedWebSourcesByMsg[msg.msgId] ?: emptySet()
+                            val onJumpToSource: (Int?) -> Unit = { citeIdx ->
+                                val targetSrc = if (citeIdx != null) {
+                                    msgSources.firstOrNull { it.index == citeIdx } ?: msgSources.firstOrNull()
+                                } else {
+                                    msgSources.firstOrNull()
+                                }
+                                if (targetSrc != null) {
+                                    expandedWebSourcesByMsg[msg.msgId] = expandedIds + targetSrc.id
+                                    highlightedChipsByMsg[msg.msgId] = targetSrc.index
+                                    scope.launch {
+                                        val keyTarget = msg.msgId.ifEmpty { "msg_${msg.hashCode()}" }
+                                        val idxInList = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == keyTarget }?.index
+                                        if (idxInList != null) {
+                                            listState.animateScrollToItem(idxInList)
+                                        }
+                                        kotlinx.coroutines.delay(1300L)
+                                        if (highlightedChipsByMsg[msg.msgId] == targetSrc.index) {
+                                            highlightedChipsByMsg[msg.msgId] = null
+                                        }
+                                    }
+                                }
+                            }
                             AssistantMessageRow(
                                 msg = msg,
                                 isLast = (msg.msgId == lastAssistantMsgId),
@@ -774,28 +1030,78 @@ fun BodyContent(
                                 chatViewModel = chatViewModel,
                                 isGenerating = chatState.isGenerating,
                                 highlightedChipIndex = highlightedChipsByMsg[msg.msgId],
-                                onHighlightChip = { chipIdx -> highlightedChipsByMsg[msg.msgId] = chipIdx },
+                                onHighlightChip = { chipIdx -> onJumpToSource(chipIdx) },
                                 ttsPlayingMsgId = ttsPlayingMsgId,
                                 ttsIsPlaying = ttsIsPlaying,
                                 ttsSynthesizing = ttsSynthesizing,
                                 ttsModelLoaded = ttsModelLoaded,
                                 visibleEpoch = visibleEpoch,
                                 isAgentMode = isAgentMode,
-                                suppressLegacyRunBlocks = true
+                                suppressLegacyRunBlocks = true,
+                                feedbackVote = messageFeedback[msg.msgId] ?: 0,
+                                onFeedbackVote = { vote -> chatViewModel.toggleMessageFeedback(msg.msgId, vote) },
+                                webSources = msgSources,
+                                expandedWebSourceIds = expandedIds,
+                                onToggleWebSource = { sourceId ->
+                                    val curr = expandedWebSourcesByMsg[msg.msgId] ?: emptySet()
+                                    expandedWebSourcesByMsg[msg.msgId] = if (sourceId in curr) curr - sourceId else curr + sourceId
+                                },
+                                onOpenSourcesSummary = { onJumpToSource(null) },
+                                validCitationIndices = validCiteIndices,
+                                citationPublishers = citePublishers
                             )
                         }
 
                         if (group.isLatestGroup && chatState.isGenerating && liveStream?.finalReplyText != null) {
-                            item(key = "streaming-assistant-response-${group.id}") {
-                                AssistantStreamingBubble(
-                                    text = liveStream.finalReplyText,
-                                    thinkingEnabled = true,
-                                    suppressThinking = true,
-                                    modelName = activityState.modelName.ifBlank { llmModelViewModel.currentModelID.value },
-                                    provider = activityState.provider,
-                                    tokenRate = if (activityState.isStreamingText) activityState.tokensPerSecond else 0f,
-                                    reasoningTokens = liveTurnUiState?.reasoningTokens ?: 0
+                            item(key = "streaming-assistant-response-${group.id}", contentType = "streaming_markdown") {
+                                CompositionLocalProvider(
+                                    LocalValidCitationIndices provides validCiteIndices,
+                                    LocalCitationPublishers provides citePublishers
+                                ) {
+                                    AssistantStreamingBubble(
+                                        text = liveStream.finalReplyText,
+                                        thinkingEnabled = true,
+                                        suppressThinking = true,
+                                        modelName = activityState.modelName.ifBlank { llmModelViewModel.currentModelID.value },
+                                        provider = activityState.provider,
+                                        tokenRate = if (activityState.isStreamingText) activityState.tokensPerSecond else 0f,
+                                        reasoningTokens = liveTurnUiState?.reasoningTokens ?: 0
+                                    )
+                                }
+                            }
+                        }
+
+                        groupStream.changesCard?.let { changesCard ->
+                            item(
+                                key = "stream-changes-${group.id}-${changesCard.id}",
+                                contentType = "run_stream_changes"
+                            ) {
+                                RunStreamRow(
+                                    item = changesCard,
+                                    callbacks = streamCallbacks,
+                                    modifier = Modifier.padding(horizontal = 20.dp)
                                 )
+                            }
+                        }
+
+                        if (activePlanUi?.id == group.id && !(group.isLatestGroup && chatState.isGenerating)) {
+                            activePlanUi?.let { plan ->
+                                item(
+                                    key = "stream-plan-created-${plan.id}-v${plan.version}",
+                                    contentType = "run_stream_plan_created"
+                                ) {
+                                    RunStreamRow(
+                                        item = RunStreamItem.PlanCreated(
+                                            id = "plan_created_${plan.id}_v${plan.version}",
+                                            planId = plan.id,
+                                            title = plan.title,
+                                            version = plan.version,
+                                            isUpdated = plan.isUpdated
+                                        ),
+                                        callbacks = streamCallbacks,
+                                        modifier = Modifier.padding(horizontal = 20.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -807,43 +1113,63 @@ fun BodyContent(
                                 RunStreamRow(
                                     item = summaryItem,
                                     callbacks = streamCallbacks,
-                                    modifier = Modifier.padding(horizontal = Standards.SpacingMd)
+                                    isExpanded = summaryItem.id in expandedStreamItemIds,
+                                    modifier = Modifier.padding(horizontal = 20.dp)
                                 )
                             }
                         }
                     }
 
                     if (groups.isEmpty() && liveStream != null) {
+                        val activeWebSources = RunStreamMapper.collectWebSources(liveStream.bodyItems)
+                        val activeValidCites = if (activeWebSources.isEmpty()) null else activeWebSources.map { it.index }.toSet()
+                        val activePublishers = activeWebSources.associate { it.index to it.publisher }
                         items(
                             items = liveStream.bodyItems,
                             key = { "stream-active-${it.id}" },
-                            contentType = { "run_stream_item" }
+                            contentType = { it::class.java.simpleName }
                         ) { streamItem ->
                             RunStreamRow(
                                 item = streamItem,
                                 callbacks = streamCallbacks,
+                                isExpanded = streamItem.id in expandedStreamItemIds,
                                 modifier = Modifier.padding(horizontal = Standards.SpacingMd)
                             )
                         }
                         if (chatState.isGenerating && liveStream.finalReplyText != null) {
-                            item(key = "streaming-assistant-response-active") {
-                                AssistantStreamingBubble(
-                                    text = liveStream.finalReplyText,
-                                    thinkingEnabled = true,
-                                    suppressThinking = true,
-                                    modelName = activityState.modelName.ifBlank { llmModelViewModel.currentModelID.value },
-                                    provider = activityState.provider,
-                                    tokenRate = if (activityState.isStreamingText) activityState.tokensPerSecond else 0f,
-                                    reasoningTokens = liveTurnUiState?.reasoningTokens ?: 0
+                            item(key = "streaming-assistant-response-active", contentType = "streaming_markdown") {
+                                CompositionLocalProvider(
+                                    LocalValidCitationIndices provides activeValidCites,
+                                    LocalCitationPublishers provides activePublishers
+                                ) {
+                                    AssistantStreamingBubble(
+                                        text = liveStream.finalReplyText,
+                                        thinkingEnabled = true,
+                                        suppressThinking = true,
+                                        modelName = activityState.modelName.ifBlank { llmModelViewModel.currentModelID.value },
+                                        provider = activityState.provider,
+                                        tokenRate = if (activityState.isStreamingText) activityState.tokensPerSecond else 0f,
+                                        reasoningTokens = liveTurnUiState?.reasoningTokens ?: 0
+                                    )
+                                }
+                            }
+                        }
+                        liveStream.changesCard?.let { changesCard ->
+                            item(key = "stream-changes-active-${changesCard.id}", contentType = "run_stream_changes") {
+                                RunStreamRow(
+                                    item = changesCard,
+                                    callbacks = streamCallbacks,
+                                    modifier = Modifier.padding(horizontal = 20.dp)
                                 )
                             }
                         }
                         liveStream.summary?.let { summaryItem ->
-                            item(key = "stream-summary-active-${summaryItem.id}") {
+                            item(key = "stream-summary-active-${summaryItem.id}", contentType = "run_stream_summary") {
                                 RunStreamRow(
                                     item = summaryItem,
                                     callbacks = streamCallbacks,
-                                    modifier = Modifier.padding(horizontal = Standards.SpacingMd)
+                                    isExpanded = summaryItem.id in expandedStreamItemIds,
+                                    modifier = Modifier.padding(horizontal = 20.dp)
                                 )
                             }
                         }
@@ -851,7 +1177,8 @@ fun BodyContent(
 
                     if (chatState.isGenerating) {
                         val isImageGen = chatState.generationType == ModelType.IMAGE_GENERATION
-                        if (!isImageGen && runningSubagents.isNotEmpty()) {
+                        // Running subagent cards already flow inline through RunStreamMapper when liveStream != null
+                        if (!isImageGen && liveStream == null && runningSubagents.isNotEmpty()) {
                             items(
                                 count = runningSubagents.size,
                                 key = { idx -> "subagent-live-${runningSubagents[idx].id}" }
@@ -930,6 +1257,120 @@ fun BodyContent(
                         }
                     }
 
+                    if (chatState.isGenerating || liveStream?.summary != null) {
+                        item(key = "bit-stream-status-row", contentType = "bit_stream_status") {
+                            com.bit.ui.run.BitStreamStatusRow(
+                                stream = liveStream,
+                                isGenerating = chatState.isGenerating,
+                                isStreamingTokens = activityState.isStreamingText,
+                                runStartMs = runStartMs,
+                                lastProgressMs = lastProgressMs
+                            )
+                        }
+                    }
+
+                    if (completedQuestions.isNotEmpty()) {
+                        items(
+                            count = completedQuestions.size,
+                            key = { idx -> "asked-q-${completedQuestions[idx].id}" },
+                            contentType = { "asked_questions_summary" }
+                        ) { idx ->
+                            val summary = completedQuestions[idx]
+                            val label = if (summary.skipped) {
+                                "Skipped ${summary.questionCount} ${if (summary.questionCount == 1) "question" else "questions"}"
+                            } else {
+                                "Asked ${summary.questionCount} ${if (summary.questionCount == 1) "question" else "questions"}"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 2.dp)
+                                    .clickable { reviewingQuestions = summary }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Normal),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    if (!chatState.isGenerating && showRememberedActivity && savedMemoryChanges.isNotEmpty()) {
+                        item(key = "remembered-activity-${savedMemoryChanges.last().id}", contentType = "remembered_activity") {
+                            val label = if (savedMemoryChanges.size == 1) {
+                                val cat = rememberedCategoryLabel(savedMemoryChanges.first().relativePath)
+                                "Remembered · $cat"
+                            } else {
+                                "Remembered ${savedMemoryChanges.size} things"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 2.dp)
+                                    .clickable { inspectingMemoryChanges = savedMemoryChanges }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Normal),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    if (!chatState.isGenerating && memorySuggestion != null) {
+                        val sug = memorySuggestion!!
+                        item(key = "memory-suggestion-card", contentType = "memory_suggestion") {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    0.5.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Remember this?",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = sug.candidateLine,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2
+                                        )
+                                    }
+                                    TextButton(onClick = { chatViewModel.dismissMemorySuggestion() }) {
+                                        Text("Skip")
+                                    }
+                                    FilledTonalButton(onClick = { chatViewModel.acceptMemorySuggestion() }) {
+                                        Text("Save")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     item {
                         Spacer(modifier = Modifier.height(Standards.SpacingLg))
                     }
@@ -937,18 +1378,105 @@ fun BodyContent(
             }
         }
 
-        val canScrollDown by remember { derivedStateOf { listState.canScrollForward } }
-        val coroutineScope = rememberCoroutineScope()
-        androidx.compose.animation.AnimatedVisibility(
-            visible = canScrollDown,
-            enter = fadeIn(tween(200)),
-            exit = fadeOut(tween(200)),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            com.bit.ui.components.BottomBlurScrim(
-                height = 36.dp,
-                scrimColor = MaterialTheme.colorScheme.background
+        // Scroll edge top & bottom fade is applied directly via BlendMode.DstIn on LazyColumn above.
+
+        filesPageFiles?.let { dialogFiles ->
+            com.bit.ui.run.FilesChangedDialog(
+                files = dialogFiles,
+                workspaceRoot = chatViewModel.getActiveProjectRoot(),
+                initialSelectedPath = filesPageInitialPath,
+                onOpenFile = { path -> openEditor(path) },
+                onUndoAll = if (snapshotExists) {
+                    { chatViewModel.undoLastAgentTurn() }
+                } else null,
+                onDismiss = {
+                    filesPageFiles = null
+                    filesPageInitialPath = null
+                }
             )
+        }
+
+        reviewingQuestions?.let { summary ->
+            com.bit.ui.components.AskedQuestionsSummarySheet(
+                summary = summary,
+                onDismiss = { reviewingQuestions = null }
+            )
+        }
+
+        if (inspectingMemoryChanges.isNotEmpty()) {
+            AlertDialog(
+                onDismissRequest = { inspectingMemoryChanges = emptyList() },
+                title = {
+                    Text(
+                        if (inspectingMemoryChanges.size == 1) {
+                            "Remembered · ${rememberedCategoryLabel(inspectingMemoryChanges.first().relativePath)}"
+                        } else {
+                            "Remembered ${inspectingMemoryChanges.size} things"
+                        }
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        inspectingMemoryChanges.forEach { change ->
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = rememberedCategoryLabel(change.relativePath),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            chatViewModel.undoSavedMemoryChange(change.id)
+                                            inspectingMemoryChanges = inspectingMemoryChanges.filterNot { it.id == change.id }
+                                        }
+                                    ) {
+                                        Text("Undo", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                                Text(
+                                    text = change.summary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                change.afterContent?.let { after ->
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                    ) {
+                                        Text(
+                                            text = after.substringAfter("---\n\n", after).trim().take(600),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { inspectingMemoryChanges = emptyList() }) {
+                        Text("Done")
+                    }
+                }
+            )
+        }
+
+        if (showPlanPage && activePlanUi != null) {
+            activePlanUi?.let { plan ->
+                com.bit.ui.run.PlanPageDialog(
+                    plan = plan,
+                    onRevise = { chatViewModel.requestRevisePlan() },
+                    onBuild = { chatViewModel.buildActivePlan() },
+                    onDismiss = { chatViewModel.dismissPlanPage() }
+                )
+            }
         }
 
         // Modal Bottom Sheet for model selection details
@@ -1028,100 +1556,66 @@ fun BodyContent(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 12.dp)
+                .padding(bottom = reservedBottom + 12.dp)
         )
         }
 
-        // Docked non-overlapping scroll-to-latest / "New activity" bar sitting above the composer
-        val showScrollLatestBar by remember { derivedStateOf { listState.canScrollForward && (userScrolledUp || unseenActivityCount > 0) } }
+        // Overlay controls anchored above the composer (outside layerBackdrop to prevent RenderNode cycles)
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
+        // Compact 40dp circular glass scroll-down ("v") button 12dp above composer
+        val showScrollLatestBar by remember { derivedStateOf { listState.canScrollForward && userScrolledUp } }
         val reduceMotionBar = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
         AnimatedVisibility(
             visible = showScrollLatestBar,
-            enter = if (reduceMotionBar) EnterTransition.None else fadeIn(tween(150)) + expandVertically(tween(180)),
-            exit = if (reduceMotionBar) ExitTransition.None else fadeOut(tween(120)) + shrinkVertically(tween(150))
+            enter = if (reduceMotionBar) EnterTransition.None else fadeIn(tween(150)) + scaleIn(initialScale = 0.85f),
+            exit = if (reduceMotionBar) ExitTransition.None else fadeOut(tween(120)) + scaleOut(targetScale = 0.85f)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Standards.SpacingMd, vertical = 4.dp),
+                    .padding(bottom = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Surface(
-                    onClick = {
-                        haptics.selection()
-                        userScrolledUp = false
-                        unseenActivityCount = 0
-                        scope.launch {
-                            val count = listState.layoutInfo.totalItemsCount
-                            if (count > 0) {
-                                listState.animateScrollToItem(count - 1)
-                            }
-                        }
-                    },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                    modifier = Modifier.heightIn(min = 48.dp)
+                Box(
+                    modifier = Modifier.size(48.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    GlassSurface(
+                        shape = CircleShape,
+                        backdrop = backdrop,
+                        interactive = true,
+                        elevation = GlassElevation.Low,
+                        onClick = {
+                            userScrolledUp = false
+                            unseenActivityCount = 0
+                            scope.launch {
+                                val count = listState.layoutInfo.totalItemsCount
+                                if (count > 0) {
+                                    listState.animateScrollToItem(count - 1)
+                                }
+                            }
+                        },
+                        modifier = Modifier.size(40.dp)
                     ) {
-                        Text(
-                            text = if (unseenActivityCount > 0) "New activity ($unseenActivityCount)" else "Jump to latest",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Icon(
-                            imageVector = TnIcons.ChevronDown,
-                            contentDescription = "Scroll to latest",
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = TnIcons.ChevronDown,
+                                contentDescription = "Scroll down",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Single live status line docked directly above the composer
-        LiveActivityLine(
-            state = liveActivity,
-            onStop = { chatViewModel.stop() },
-            onScrollToApproval = { approvalId ->
-                scope.launch {
-                    val activeKey = "stream-${latestGroup?.id ?: "active_run"}-$approvalId"
-                    val itemIdx = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeKey }?.index
-                        ?: (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                    if (listState.layoutInfo.totalItemsCount > 0) {
-                        try {
-                            listState.animateScrollToItem(itemIdx)
-                        } catch (_: Exception) {}
-                    }
-                }
-            },
-            onRetry = {
-                chatViewModel.clearError()
-                if (chatState.isGenerating) {
-                    chatViewModel.stop()
-                }
-                if (taskRecord.resumable) {
-                    chatViewModel.resumeTask()
-                } else {
-                    chatViewModel.regenerateLastMessage()
-                }
-            },
-            onSkip = {
-                if (pendingApproval != null || harnessState is com.bit.agent.harness.state.AgentHarnessState.AwaitingApproval) {
-                    chatViewModel.denyPendingAgentStep()
-                } else {
-                    // TODO(Needs backend): expose ChatViewModel.skipStalledStep(stepId)
-                    scope.launch {
-                        snackbarHostState.showSnackbar("Step skip is unavailable for model hangs; stop or retry.")
-                    }
-                }
-            }
-        )
+        Spacer(modifier = Modifier.height(reservedBottom))
+        }
     }
 }
 
@@ -1143,7 +1637,15 @@ private fun AssistantMessageRow(
     ttsModelLoaded: Boolean,
     visibleEpoch: Int,
     isAgentMode: Boolean = false,
-    suppressLegacyRunBlocks: Boolean = false
+    suppressLegacyRunBlocks: Boolean = false,
+    feedbackVote: Int = 0,
+    onFeedbackVote: (Int) -> Unit = {},
+    webSources: ImmutableList<WebSource> = persistentListOf(),
+    expandedWebSourceIds: Set<String> = emptySet(),
+    onToggleWebSource: (String) -> Unit = {},
+    onOpenSourcesSummary: () -> Unit = {},
+    validCitationIndices: Set<Int>? = null,
+    citationPublishers: Map<Int, String> = emptyMap()
 ) {
     val cleanContent = remember(msg.content.content) {
         com.bit.ui.components.markdown.MarkdownPreprocessor.stripRawToolCallTags(msg.content.content)
@@ -1244,7 +1746,9 @@ private fun AssistantMessageRow(
             }
         }
 
-        // 3. Answer text (Level 1: Answer text, 16sp, line height 24sp, full-contrast)
+        val sideMargin = com.bit.ui.theme.LocalChatLayoutPrefs.current.sideMarginDp.dp
+
+    // 3. Answer text (Level 1: Answer text, 16sp, line height 24sp, full-contrast)
         if (parsedMessage.actualContent.isNotEmpty()) {
             val displayContent = remember(parsedMessage.actualContent) {
                 var c = parsedMessage.actualContent
@@ -1259,106 +1763,45 @@ private fun AssistantMessageRow(
                     .replace(Regex("""\[Completed operations so far:\n[\s\S]*?\]"""), "")
                     .trim()
             }
-            val msgCitationHandler = remember(msg.msgId) {
+            val msgCitationHandler = remember(msg.msgId, webSources) {
                 { citationIndex: Int ->
                     chatViewModel.setBlockExpanded(msg.msgId, true)
                     onHighlightChip(citationIndex)
                 }
             }
-            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = Standards.SpacingMd)) {
+            val parsedAnswerParts = remember(displayContent, webSources) {
+                if (webSources.isNotEmpty()) SearchAnswerMapper.extractBodyChartAndSummary(displayContent) else null
+            }
+            val markdownBody = parsedAnswerParts?.bodyMarkdown ?: displayContent
+            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = sideMargin)) {
                 androidx.compose.foundation.text.selection.SelectionContainer {
-                    CompositionLocalProvider(com.bit.ui.components.LocalCitationHandler provides msgCitationHandler) {
+                    CompositionLocalProvider(
+                        com.bit.ui.components.LocalCitationHandler provides msgCitationHandler,
+                        LocalValidCitationIndices provides validCitationIndices,
+                        LocalCitationPublishers provides citationPublishers
+                    ) {
                         MarkdownText(
-                            text = displayContent,
+                            text = markdownBody,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
             }
 
-            val thinking = remember(msg.msgId, msg.executionSteps) {
-                getFallbackThinkingCached(msg)
-            }
-            val answerSources = remember(thinking?.steps) {
-                thinking?.steps
-                    ?.flatMap { step ->
-                        (step.resolvedUiModel as? com.bit.agent.presentation.ToolUiModel.WebSearchUi)?.results?.map { r ->
-                            com.bit.agent.harness.event.SourceChip(
-                                title = r.title,
-                                kind = com.bit.agent.harness.event.ChipKind.Web,
-                                url = r.url,
-                                domain = r.domain
-                            )
-                        } ?: step.chips
-                    }
-                    ?.filter { it.kind == com.bit.agent.harness.event.ChipKind.Web && (!it.url.isNullOrBlank() || !it.domain.isNullOrBlank()) }
-                    ?.distinctBy { it.url ?: it.title }
-                    .orEmpty()
+            parsedAnswerParts?.chart?.let { chartData ->
+                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = sideMargin, vertical = 6.dp)) {
+                    SearchChartCard(data = chartData)
+                }
             }
 
-            if (answerSources.isNotEmpty()) {
-                val context = LocalContext.current
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Standards.SpacingMd, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    answerSources.take(6).forEachIndexed { index, chip ->
-                        val chipNum = index + 1
-                        val isHighlighted = highlightedChipIndex == chipNum
-                        Surface(
-                            onClick = {
-                                val targetUrl = chip.url?.ifBlank { null }
-                                    ?: "https://${chip.domain ?: chip.title}"
-                                try {
-                                    val intent = android.content.Intent(
-                                        android.content.Intent.ACTION_VIEW,
-                                        android.net.Uri.parse(targetUrl)
-                                    ).apply {
-                                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    context.startActivity(intent)
-                                } catch (_: Exception) {}
-                            },
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
-                            color = if (isHighlighted) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)
-                            },
-                            border = BorderStroke(
-                                1.dp,
-                                if (isHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                            )
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "[$chipNum]",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                )
-                                Text(
-                                    text = chip.domain?.ifBlank { chip.title } ?: chip.title,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
+            if (webSources.isNotEmpty() && !isGenerating) {
+                WebSourcesSection(
+                    sources = webSources,
+                    expandedIds = expandedWebSourceIds,
+                    highlightedSourceIndex = highlightedChipIndex,
+                    onToggleSource = onToggleWebSource,
+                    modifier = Modifier.padding(horizontal = sideMargin)
+                )
             }
         }
         val showTailChrome = isLast && !isGenerating
@@ -1522,7 +1965,11 @@ private fun AssistantMessageRow(
                     msg.parentId?.let { pId ->
                         chatViewModel.selectMessageVersion(pId, targetMsgId)
                     }
-                }
+                },
+                feedbackVote = feedbackVote,
+                onFeedbackVote = onFeedbackVote,
+                sources = webSources,
+                onOpenSources = if (webSources.isNotEmpty()) onOpenSourcesSummary else null
             )
         }
     }
@@ -1565,5 +2012,22 @@ fun SystemNoticeRow(
                 )
             }
         }
+    }
+}
+
+private fun rememberedCategoryLabel(relativePath: String): String {
+    val clean = relativePath.trim().lowercase()
+    return when {
+        clean.contains("profile") -> "Profile"
+        clean.contains("preference") -> "Preferences"
+        clean.contains("topic") -> "Topics"
+        clean.contains("area") -> "Areas"
+        clean.contains("people") || clean.contains("person") -> "People"
+        clean.contains("sensitive") -> "Sensitive"
+        clean.contains("project") -> "Projects"
+        else -> relativePath.substringAfterLast('/').substringBeforeLast('.')
+            .replace('_', ' ').replace('-', ' ')
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            .ifBlank { "Memory" }
     }
 }

@@ -348,6 +348,12 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
         if (researchTrace != null) b.putString(Tags.Message.RESEARCH_TRACE, json.encodeToString(researchTrace))
         if (modelId != null) b.putString(Tags.Message.MODEL_ID, modelId)
         if (personaId != null) b.putString(Tags.Message.PERSONA_ID, personaId)
+        if (executionStatus != null) {
+            b.putString(Tags.Message.EXECUTION_STATUS, json.encodeToString(executionStatus))
+        }
+        if (truncated) {
+            b.putInt(Tags.Message.TRUNCATED, 1)
+        }
         if (content.pluginResultData != null) {
             b.putString(Tags.Message.PLUGIN_RESULT_DATA, json.encodeToString(content.pluginResultData))
         }
@@ -407,7 +413,11 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
             agentSummary = getString(Tags.Message.AGENT_SUMMARY),
             researchTrace = getString(Tags.Message.RESEARCH_TRACE)?.let {
                 runCatching { json.decodeFromString<com.bit.agent.harness.model.ResearchTrace>(it) }.getOrNull()
-            }
+            },
+            executionStatus = getString(Tags.Message.EXECUTION_STATUS)?.let {
+                runCatching { json.decodeFromString<com.bit.models.messages.MessageExecutionStatus>(it) }.getOrNull()
+            },
+            truncated = getInt(Tags.Message.TRUNCATED) == 1
         )
     }
 

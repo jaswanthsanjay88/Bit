@@ -79,7 +79,7 @@ fun SkillsScreen(
     val bitHaptics = LocalBitHaptics.current
 
     val skills by skillManager.skills.collectAsStateWithLifecycle()
-    var localOrder by remember(skills) { mutableStateOf(skills) }
+    var localOrder by remember(skills) { mutableStateOf(skills.distinctBy { it.id }) }
 
     val coroutineScope = rememberCoroutineScope()
     var activeSheet by remember { mutableStateOf<ActiveSkillSheet>(ActiveSkillSheet.None) }
@@ -162,7 +162,7 @@ fun SkillsScreen(
             }
 
             matchesSearch && matchesFilter
-        }
+        }.distinctBy { it.id }
     }
 
     val lazyListState = rememberLazyListState()
@@ -963,10 +963,10 @@ fun SkillsScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     val examples = listOf(
-                                        "npm i @modelcontextprotocol/server-filesystem",
-                                        "npx -y playwright",
-                                        "git clone anthropics/skills",
-                                        "claude plugin install superpowers"
+                                        "npx skills add anthropics/skills",
+                                        "https://github.com/obra/superpowers",
+                                        "claude plugin install superpowers",
+                                        "npm i @modelcontextprotocol/server-filesystem"
                                     )
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         items(examples) { ex ->
@@ -1230,7 +1230,7 @@ fun SkillsScreen(
                 onDismiss = { activeSheet = ActiveSkillSheet.None },
                 onConfirm = { url ->
                     coroutineScope.launch {
-                        val result = SkillExportImport.importFromUrl(url)
+                        val result = SkillExportImport.importFromUrl(url, context = context, skillManager = skillManager)
                         activeSheet = ActiveSkillSheet.None
                         when (result) {
                             is SkillExportImport.ImportResult.Success -> {
@@ -1933,14 +1933,14 @@ private fun ImportSkillUrlDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Paste a raw URL to a SKILL.md file or skill JSON definition:",
+                    "Paste a GitHub repo (owner/repo or URL), SKILL.md URL, or skill JSON:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    placeholder = { Text("https://raw.githubusercontent.com/.../SKILL.md") },
+                    placeholder = { Text("https://github.com/owner/repo or owner/repo") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(Standards.RadiusMd)

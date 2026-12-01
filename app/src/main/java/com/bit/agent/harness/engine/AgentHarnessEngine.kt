@@ -360,21 +360,15 @@ class AgentHarnessEngine @Inject constructor(
                         )
                     }
 
-                    // ask_user suspends until the user types an answer in the chat UI
+                    // ask_user suspends until the user submits or skips answers in the docked panel
                     isUserQuestion -> {
-                        val question = try {
-                            JSONObject(step.toolArguments).optString("question")
-                                .ifBlank { step.description }
-                        } catch (_: Exception) {
-                            step.description
-                        }
                         val deferred = kotlinx.coroutines.CompletableDeferred<String>()
                         pendingAnswers[step.id] = deferred
                         emitState(
                             AgentHarnessState.AwaitingApproval(
                                 activeStep = step,
                                 toolName = "ask_user",
-                                toolArguments = JSONObject(mapOf("question" to question)).toString(),
+                                toolArguments = step.toolArguments,
                                 approvalState = ToolApprovalState.Pending
                             )
                         )
@@ -383,14 +377,15 @@ class AgentHarnessEngine @Inject constructor(
                         } ?: ""
                         if (answer.isNotBlank()) {
                             ToolObservation.success(
-                                summary = "User answered: $answer",
+                                summary = "User answered",
                                 payload = answer
                             ).copy(approvalState = ToolApprovalState.Answered(answer))
                         } else {
-                            ToolObservation.error(
-                                summary = "The user did not respond in time.",
-                                recoveryHint = "Proceed with the most reasonable default assumption and state it explicitly."
-                            ).copy(approvalState = ToolApprovalState.Denied("timeout"))
+                            val skippedPayload = com.bit.agent.harness.tools.AskUserTool.formatResponseJson(emptyMap(), skipped = true)
+                            ToolObservation.success(
+                                summary = "User skipped prompt",
+                                payload = skippedPayload
+                            ).copy(approvalState = ToolApprovalState.Answered(skippedPayload))
                         }
                     }
 

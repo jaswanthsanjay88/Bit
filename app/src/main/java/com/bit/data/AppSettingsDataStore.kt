@@ -71,11 +71,38 @@ class AppSettingsDataStore(private val context: Context) {
         private val HAS_SEEN_MEMORY_IMPORT_PROMPT = booleanPreferencesKey("has_seen_memory_import_prompt")
         private val COLOR_MODE = stringPreferencesKey("color_mode")
         private val DYNAMIC_COLOR_ENABLED = booleanPreferencesKey("dynamic_color_enabled")
+        private val SHOW_SITE_ICONS = booleanPreferencesKey("show_site_icons")
         private val THINKING_MODE_ENABLED = booleanPreferencesKey("thinking_mode_enabled")
         private val THEME_PRESET_ID = stringPreferencesKey("theme_preset_id")
         private val FONT_FAMILY = stringPreferencesKey("font_family")
         private val CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         private val FONT_SCALE = androidx.datastore.preferences.core.floatPreferencesKey("font_scale")
+        private val WORKSPACE_LAYOUT = stringPreferencesKey("workspace_layout")
+        private val MOTION_BLUR_ENABLED = booleanPreferencesKey("motion_blur_enabled")
+        private val PROGRESS_BAR_STYLE = stringPreferencesKey("progress_bar_style")
+        private val CHAT_LINE_SPACING = androidx.datastore.preferences.core.floatPreferencesKey("chat_line_spacing")
+        private val CHAT_SIDE_MARGIN_DP = androidx.datastore.preferences.core.intPreferencesKey("chat_side_margin_dp")
+        private val GLASS_EFFECT_MODE = stringPreferencesKey("glass_effect_mode")
+        private val DESIGN_STYLE = stringPreferencesKey("design_style")
+        private val MOTION_LEVEL = stringPreferencesKey("motion_level")
+        private val NOTIF_APPROVALS = booleanPreferencesKey("notif_approvals_enabled")
+        private val NOTIF_PLAN_READY = booleanPreferencesKey("notif_plan_ready_enabled")
+        private val NOTIF_FINISH_FAIL = booleanPreferencesKey("notif_finish_fail_enabled")
+        private val NOTIF_LONG_RUN_PROGRESS = booleanPreferencesKey("notif_long_run_progress_enabled")
+        private val NOTIF_LOCKSCREEN_PREVIEW = booleanPreferencesKey("notif_lockscreen_preview_enabled")
+        private val NOTIF_FIRST_BG_PROMPT_SHOWN = booleanPreferencesKey("notif_first_bg_prompt_shown")
+        private val CUSTOM_PALETTES_JSON = stringPreferencesKey("custom_palettes_json")
+        private val CANVAS_IMAGE_PATH = stringPreferencesKey("canvas_image_path")
+        private val CANVAS_DIM = androidx.datastore.preferences.core.floatPreferencesKey("canvas_dim")
+        private val CANVAS_BLUR_DP = androidx.datastore.preferences.core.floatPreferencesKey("canvas_blur_dp")
+        private val AVATAR_SHAPE = stringPreferencesKey("avatar_shape")
+        private val AVATAR_COLOR_ID = stringPreferencesKey("avatar_color_id")
+        private val AVATAR_CUSTOM_ARGB = androidx.datastore.preferences.core.longPreferencesKey("avatar_custom_argb")
+        private val AVATAR_SHOW_WHILE_WORKING = booleanPreferencesKey("avatar_show_while_working")
+        private val AVATAR_PLAYFUL_STATUS = booleanPreferencesKey("avatar_playful_status")
+        private val AVATAR_MOOD_TINT = booleanPreferencesKey("avatar_mood_tint")
+        private val AVATAR_PHASE_HAPTICS = booleanPreferencesKey("avatar_phase_haptics")
+        private val AVATAR_RENDERER_MODE = stringPreferencesKey("avatar_renderer_mode")
         private val WEBDAV_URL = stringPreferencesKey("webdav_url")
         private val WEBDAV_USERNAME = stringPreferencesKey("webdav_username")
         private val WEBDAV_PASSWORD = stringPreferencesKey("webdav_password")
@@ -89,6 +116,11 @@ class AppSettingsDataStore(private val context: Context) {
         val STEERING_MODE = stringPreferencesKey("steering_mode")
         val CHAT_KIND_MIGRATION_COMPLETED = booleanPreferencesKey("chat_kind_migration_completed")
         val CHAT_KIND_MIGRATION_FAILED = booleanPreferencesKey("chat_kind_migration_failed")
+        private val MEMORY_OPT_OUT_PROJECTS = stringPreferencesKey("memory_opt_out_project_ids")
+        private val MEMORY_SENSITIVE_CONSENT = booleanPreferencesKey("memory_sensitive_consent_granted")
+        private val MEMORY_BIOMETRIC_LOCK = booleanPreferencesKey("memory_biometric_lock_enabled")
+        private val MEMORY_V2_MIGRATED = booleanPreferencesKey("memory_v2_migration_completed")
+        private val SHOW_REMEMBERED_ACTIVITY = booleanPreferencesKey("show_remembered_activity")
         val DONATION_NOTICE_DISMISSED = booleanPreferencesKey("donation_notice_dismissed")
         val DONATION_DISMISSED_AT = androidx.datastore.preferences.core.longPreferencesKey("donation_dismissed_at")
         val APP_SESSION_COUNT = androidx.datastore.preferences.core.intPreferencesKey("app_session_count")
@@ -365,6 +397,52 @@ class AppSettingsDataStore(private val context: Context) {
         context.appSettingsDataStore.edit { it[AI_MEMORY_ENABLED] = enabled }
     }
 
+    val memoryOptOutProjectIds: Flow<Set<String>> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[MEMORY_OPT_OUT_PROJECTS]?.split('|')?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
+    }
+
+    suspend fun toggleProjectMemoryOptOut(projectId: String, optedOut: Boolean) {
+        if (projectId.isBlank()) return
+        context.appSettingsDataStore.edit { prefs ->
+            val current = prefs[MEMORY_OPT_OUT_PROJECTS]?.split('|')?.filter { it.isNotBlank() }?.toMutableSet()
+                ?: mutableSetOf()
+            if (optedOut) current.add(projectId) else current.remove(projectId)
+            prefs[MEMORY_OPT_OUT_PROJECTS] = current.joinToString("|")
+        }
+    }
+
+    val sensitiveMemoryConsentGranted: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[MEMORY_SENSITIVE_CONSENT] ?: false
+    }
+
+    suspend fun saveSensitiveMemoryConsentGranted(granted: Boolean) {
+        context.appSettingsDataStore.edit { it[MEMORY_SENSITIVE_CONSENT] = granted }
+    }
+
+    val memoryBiometricLockEnabled: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[MEMORY_BIOMETRIC_LOCK] ?: false
+    }
+
+    suspend fun saveMemoryBiometricLockEnabled(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[MEMORY_BIOMETRIC_LOCK] = enabled }
+    }
+
+    val memoryV2MigrationCompleted: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[MEMORY_V2_MIGRATED] ?: false
+    }
+
+    suspend fun saveMemoryV2MigrationCompleted(done: Boolean) {
+        context.appSettingsDataStore.edit { it[MEMORY_V2_MIGRATED] = done }
+    }
+
+    val showRememberedActivity: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[SHOW_REMEMBERED_ACTIVITY] ?: true
+    }
+
+    suspend fun saveShowRememberedActivity(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[SHOW_REMEMBERED_ACTIVITY] = enabled }
+    }
+
     val globalSystemPrompt: Flow<String> = context.appSettingsDataStore.data.map { prefs ->
         val raw = prefs[GLOBAL_SYSTEM_PROMPT] ?: PredefinedVariables.compile(
             DefaultSystemPrompt.create().systemItems,
@@ -531,15 +609,23 @@ class AppSettingsDataStore(private val context: Context) {
     }
 
     val dynamicColorEnabled: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
-        prefs[DYNAMIC_COLOR_ENABLED] ?: true
+        prefs[DYNAMIC_COLOR_ENABLED] ?: (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
     }
 
     suspend fun saveDynamicColorEnabled(enabled: Boolean) {
         context.appSettingsDataStore.edit { it[DYNAMIC_COLOR_ENABLED] = enabled }
     }
 
+    val showSiteIcons: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[SHOW_SITE_ICONS] ?: false
+    }
+
+    suspend fun saveShowSiteIcons(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[SHOW_SITE_ICONS] = enabled }
+    }
+
     val themePresetId: Flow<String> = context.appSettingsDataStore.data.map { prefs ->
-        prefs[THEME_PRESET_ID] ?: "obsidian"
+        prefs[THEME_PRESET_ID] ?: "bit_default"
     }
 
     suspend fun saveThemePresetId(id: String) {
@@ -567,7 +653,235 @@ class AppSettingsDataStore(private val context: Context) {
     }
 
     suspend fun saveFontScale(scale: Float) {
-        context.appSettingsDataStore.edit { it[FONT_SCALE] = scale.coerceIn(0.8f, 1.4f) }
+        context.appSettingsDataStore.edit { it[FONT_SCALE] = scale.coerceIn(0.8f, 2.0f) }
+    }
+
+    val appearancePrefs: Flow<com.bit.ui.theme.AppearancePrefs> = context.appSettingsDataStore.data.map { prefs ->
+        val defaultDynamic = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+        val legacyGlass = com.bit.ui.theme.GlassEffectMode.fromString(prefs[GLASS_EFFECT_MODE])
+        val migratedDesignStyle = com.bit.ui.theme.DesignStyle.fromString(prefs[DESIGN_STYLE])
+            ?: if (legacyGlass == com.bit.ui.theme.GlassEffectMode.OFF) com.bit.ui.theme.DesignStyle.MATERIAL else com.bit.ui.theme.DesignStyle.LIQUID_GLASS
+        val migratedMotionLevel = com.bit.ui.theme.MotionLevel.fromString(prefs[MOTION_LEVEL])
+            ?: when (legacyGlass) {
+                com.bit.ui.theme.GlassEffectMode.REDUCED -> com.bit.ui.theme.MotionLevel.REDUCED
+                com.bit.ui.theme.GlassEffectMode.ON -> com.bit.ui.theme.MotionLevel.FULL
+                com.bit.ui.theme.GlassEffectMode.OFF -> com.bit.ui.theme.MotionLevel.SYSTEM
+            }
+        val derivedGlass = when {
+            migratedDesignStyle == com.bit.ui.theme.DesignStyle.MATERIAL -> com.bit.ui.theme.GlassEffectMode.OFF
+            migratedMotionLevel == com.bit.ui.theme.MotionLevel.REDUCED -> com.bit.ui.theme.GlassEffectMode.REDUCED
+            else -> com.bit.ui.theme.GlassEffectMode.ON
+        }
+
+        com.bit.ui.theme.AppearancePrefs(
+            workspaceLayout = com.bit.ui.theme.WorkspaceLayout.fromString(prefs[WORKSPACE_LAYOUT]),
+            motionBlurEnabled = prefs[MOTION_BLUR_ENABLED] ?: false,
+            colorMode = runCatching {
+                com.bit.ui.theme.ColorMode.valueOf(prefs[COLOR_MODE] ?: "SYSTEM")
+            }.getOrDefault(com.bit.ui.theme.ColorMode.SYSTEM),
+            wallpaperColorsEnabled = prefs[DYNAMIC_COLOR_ENABLED] ?: defaultDynamic,
+            paletteId = prefs[THEME_PRESET_ID] ?: "bit_default",
+            customPalettes = com.bit.ui.theme.CustomPalette.decodeList(prefs[CUSTOM_PALETTES_JSON]),
+            progressStyle = com.bit.ui.theme.ProgressBarStyle.fromString(prefs[PROGRESS_BAR_STYLE]),
+            chatLayout = com.bit.ui.theme.ChatLayoutPrefs(
+                lineSpacingMultiplier = (prefs[CHAT_LINE_SPACING] ?: 1.50f).coerceIn(
+                    com.bit.ui.theme.ChatLayoutPrefs.MIN_LINE_SPACING,
+                    com.bit.ui.theme.ChatLayoutPrefs.MAX_LINE_SPACING
+                ),
+                sideMarginDp = (prefs[CHAT_SIDE_MARGIN_DP] ?: 16).coerceIn(
+                    com.bit.ui.theme.ChatLayoutPrefs.MIN_SIDE_MARGIN_DP,
+                    com.bit.ui.theme.ChatLayoutPrefs.MAX_SIDE_MARGIN_DP
+                )
+            ),
+            glassMode = derivedGlass,
+            designStyle = migratedDesignStyle,
+            motionLevel = migratedMotionLevel,
+            canvasPath = prefs[CANVAS_IMAGE_PATH]?.takeIf { it.isNotBlank() },
+            canvasDim = (prefs[CANVAS_DIM] ?: 0.55f).coerceIn(0f, 0.80f),
+            canvasBlurDp = (prefs[CANVAS_BLUR_DP] ?: 8f).coerceIn(0f, 24f),
+            fontFamily = runCatching {
+                com.bit.ui.theme.BuiltinFont.valueOf(prefs[FONT_FAMILY] ?: "MANROPE")
+            }.getOrDefault(com.bit.ui.theme.BuiltinFont.MANROPE),
+            customFontPath = prefs[CUSTOM_FONT_PATH] ?: "",
+            fontScale = (prefs[FONT_SCALE] ?: 1.0f).coerceIn(0.8f, 2.0f),
+            avatar = com.bit.ui.theme.AvatarPrefs(
+                shapeId = prefs[AVATAR_SHAPE] ?: "round",
+                colorId = prefs[AVATAR_COLOR_ID] ?: "theme",
+                customColorArgb = prefs[AVATAR_CUSTOM_ARGB] ?: 0xFF6366F1L,
+                showWhileWorking = prefs[AVATAR_SHOW_WHILE_WORKING] ?: true,
+                playfulStatusWords = prefs[AVATAR_PLAYFUL_STATUS] ?: false,
+                moodTintEnabled = prefs[AVATAR_MOOD_TINT] ?: false,
+                phaseHapticsEnabled = prefs[AVATAR_PHASE_HAPTICS] ?: true,
+                rendererMode = prefs[AVATAR_RENDERER_MODE] ?: "auto"
+            )
+        )
+    }
+
+    suspend fun saveWorkspaceLayout(layout: com.bit.ui.theme.WorkspaceLayout) {
+        context.appSettingsDataStore.edit { it[WORKSPACE_LAYOUT] = layout.name }
+    }
+
+    suspend fun saveMotionBlurEnabled(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[MOTION_BLUR_ENABLED] = enabled }
+    }
+
+    suspend fun saveProgressBarStyle(style: com.bit.ui.theme.ProgressBarStyle) {
+        context.appSettingsDataStore.edit { it[PROGRESS_BAR_STYLE] = style.name }
+    }
+
+    suspend fun saveChatLayout(lineSpacingMultiplier: Float, sideMarginDp: Int) {
+        context.appSettingsDataStore.edit {
+            it[CHAT_LINE_SPACING] = lineSpacingMultiplier.coerceIn(
+                com.bit.ui.theme.ChatLayoutPrefs.MIN_LINE_SPACING,
+                com.bit.ui.theme.ChatLayoutPrefs.MAX_LINE_SPACING
+            )
+            it[CHAT_SIDE_MARGIN_DP] = sideMarginDp.coerceIn(
+                com.bit.ui.theme.ChatLayoutPrefs.MIN_SIDE_MARGIN_DP,
+                com.bit.ui.theme.ChatLayoutPrefs.MAX_SIDE_MARGIN_DP
+            )
+        }
+    }
+
+    suspend fun saveGlassEffectMode(mode: com.bit.ui.theme.GlassEffectMode) {
+        context.appSettingsDataStore.edit {
+            it[GLASS_EFFECT_MODE] = mode.name
+            when (mode) {
+                com.bit.ui.theme.GlassEffectMode.OFF -> {
+                    it[DESIGN_STYLE] = com.bit.ui.theme.DesignStyle.MATERIAL.name
+                }
+                com.bit.ui.theme.GlassEffectMode.REDUCED -> {
+                    it[DESIGN_STYLE] = com.bit.ui.theme.DesignStyle.LIQUID_GLASS.name
+                    it[MOTION_LEVEL] = com.bit.ui.theme.MotionLevel.REDUCED.name
+                }
+                com.bit.ui.theme.GlassEffectMode.ON -> {
+                    it[DESIGN_STYLE] = com.bit.ui.theme.DesignStyle.LIQUID_GLASS.name
+                    it[MOTION_LEVEL] = com.bit.ui.theme.MotionLevel.FULL.name
+                }
+            }
+        }
+    }
+
+    suspend fun saveDesignStyle(style: com.bit.ui.theme.DesignStyle) {
+        context.appSettingsDataStore.edit { it[DESIGN_STYLE] = style.name }
+    }
+
+    suspend fun saveMotionLevel(level: com.bit.ui.theme.MotionLevel) {
+        context.appSettingsDataStore.edit { it[MOTION_LEVEL] = level.name }
+    }
+
+    suspend fun saveCustomPalettes(palettes: List<com.bit.ui.theme.CustomPalette>) {
+        context.appSettingsDataStore.edit {
+            it[CUSTOM_PALETTES_JSON] = com.bit.ui.theme.CustomPalette.encodeList(palettes)
+        }
+    }
+
+    suspend fun saveCanvasImagePath(path: String?) {
+        context.appSettingsDataStore.edit { prefs ->
+            if (path.isNullOrBlank()) prefs.remove(CANVAS_IMAGE_PATH)
+            else prefs[CANVAS_IMAGE_PATH] = path
+        }
+    }
+
+    suspend fun saveCanvasDim(dim: Float) {
+        context.appSettingsDataStore.edit { it[CANVAS_DIM] = dim.coerceIn(0f, 0.80f) }
+    }
+
+    suspend fun saveCanvasBlurDp(blurDp: Float) {
+        context.appSettingsDataStore.edit { it[CANVAS_BLUR_DP] = blurDp.coerceIn(0f, 24f) }
+    }
+
+    suspend fun saveAvatarShape(shapeId: String) {
+        context.appSettingsDataStore.edit { it[AVATAR_SHAPE] = shapeId }
+    }
+
+    suspend fun saveAvatarColorId(colorId: String) {
+        context.appSettingsDataStore.edit { it[AVATAR_COLOR_ID] = colorId }
+    }
+
+    suspend fun saveAvatarCustomColorArgb(argb: Long) {
+        context.appSettingsDataStore.edit {
+            it[AVATAR_COLOR_ID] = "custom"
+            it[AVATAR_CUSTOM_ARGB] = argb
+        }
+    }
+
+    suspend fun saveAvatarShowWhileWorking(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[AVATAR_SHOW_WHILE_WORKING] = enabled }
+    }
+
+    suspend fun saveAvatarPlayfulStatus(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[AVATAR_PLAYFUL_STATUS] = enabled }
+    }
+
+    suspend fun saveAvatarMoodTint(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[AVATAR_MOOD_TINT] = enabled }
+    }
+
+    suspend fun saveAvatarPhaseHaptics(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[AVATAR_PHASE_HAPTICS] = enabled }
+    }
+
+    suspend fun saveAvatarRendererMode(mode: String) {
+        context.appSettingsDataStore.edit { it[AVATAR_RENDERER_MODE] = mode }
+    }
+
+    suspend fun restoreAvatarPrefs(avatarPrefs: com.bit.ui.theme.AvatarPrefs) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[AVATAR_SHAPE] = avatarPrefs.shapeId
+            prefs[AVATAR_COLOR_ID] = avatarPrefs.colorId
+            prefs[AVATAR_CUSTOM_ARGB] = avatarPrefs.customColorArgb
+            prefs[AVATAR_SHOW_WHILE_WORKING] = avatarPrefs.showWhileWorking
+            prefs[AVATAR_PLAYFUL_STATUS] = avatarPrefs.playfulStatusWords
+            prefs[AVATAR_MOOD_TINT] = avatarPrefs.moodTintEnabled
+            prefs[AVATAR_PHASE_HAPTICS] = avatarPrefs.phaseHapticsEnabled
+            prefs[AVATAR_RENDERER_MODE] = avatarPrefs.rendererMode
+        }
+    }
+
+    suspend fun resetAvatarPrefs() {
+        val def = com.bit.ui.theme.AvatarPrefs()
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[AVATAR_SHAPE] = def.shapeId
+            prefs[AVATAR_COLOR_ID] = def.colorId
+            prefs[AVATAR_CUSTOM_ARGB] = def.customColorArgb
+            prefs[AVATAR_SHOW_WHILE_WORKING] = def.showWhileWorking
+            prefs[AVATAR_PLAYFUL_STATUS] = def.playfulStatusWords
+            prefs[AVATAR_MOOD_TINT] = def.moodTintEnabled
+            prefs[AVATAR_PHASE_HAPTICS] = def.phaseHapticsEnabled
+            prefs[AVATAR_RENDERER_MODE] = def.rendererMode
+        }
+    }
+
+    suspend fun restoreAppearancePrefs(prefsModel: com.bit.ui.theme.AppearancePrefs) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[WORKSPACE_LAYOUT] = prefsModel.workspaceLayout.name
+            prefs[MOTION_BLUR_ENABLED] = prefsModel.motionBlurEnabled
+            prefs[COLOR_MODE] = prefsModel.colorMode.name
+            prefs[DYNAMIC_COLOR_ENABLED] = prefsModel.wallpaperColorsEnabled
+            prefs[THEME_PRESET_ID] = prefsModel.paletteId
+            prefs[CUSTOM_PALETTES_JSON] = com.bit.ui.theme.CustomPalette.encodeList(prefsModel.customPalettes)
+            prefs[PROGRESS_BAR_STYLE] = prefsModel.progressStyle.name
+            prefs[CHAT_LINE_SPACING] = prefsModel.chatLayout.lineSpacingMultiplier
+            prefs[CHAT_SIDE_MARGIN_DP] = prefsModel.chatLayout.sideMarginDp
+            prefs[GLASS_EFFECT_MODE] = prefsModel.glassMode.name
+            prefs[DESIGN_STYLE] = prefsModel.designStyle.name
+            prefs[MOTION_LEVEL] = prefsModel.motionLevel.name
+            if (prefsModel.canvasPath.isNullOrBlank()) prefs.remove(CANVAS_IMAGE_PATH)
+            else prefs[CANVAS_IMAGE_PATH] = prefsModel.canvasPath
+            prefs[CANVAS_DIM] = prefsModel.canvasDim
+            prefs[CANVAS_BLUR_DP] = prefsModel.canvasBlurDp
+            prefs[FONT_FAMILY] = prefsModel.fontFamily.name
+            prefs[CUSTOM_FONT_PATH] = prefsModel.customFontPath
+            prefs[FONT_SCALE] = prefsModel.fontScale
+            prefs[AVATAR_SHAPE] = prefsModel.avatar.shapeId
+            prefs[AVATAR_COLOR_ID] = prefsModel.avatar.colorId
+            prefs[AVATAR_CUSTOM_ARGB] = prefsModel.avatar.customColorArgb
+            prefs[AVATAR_SHOW_WHILE_WORKING] = prefsModel.avatar.showWhileWorking
+            prefs[AVATAR_PLAYFUL_STATUS] = prefsModel.avatar.playfulStatusWords
+            prefs[AVATAR_MOOD_TINT] = prefsModel.avatar.moodTintEnabled
+            prefs[AVATAR_PHASE_HAPTICS] = prefsModel.avatar.phaseHapticsEnabled
+            prefs[AVATAR_RENDERER_MODE] = prefsModel.avatar.rendererMode
+        }
     }
 
     val webDavConfig: Flow<com.bit.sync.WebDavConfig> = context.appSettingsDataStore.data.map { prefs ->
@@ -639,6 +953,50 @@ class AppSettingsDataStore(private val context: Context) {
         context.appSettingsDataStore.edit { preferences ->
             preferences[CHAT_KIND_MIGRATION_FAILED] = failed
         }
+    }
+
+    data class NotificationPrefs(
+        val approvalsEnabled: Boolean = true,
+        val planReadyEnabled: Boolean = true,
+        val finishAndFailureEnabled: Boolean = true,
+        val longRunProgressEnabled: Boolean = true,
+        val showLockscreenPreview: Boolean = false,
+        val firstBgPromptShown: Boolean = false
+    )
+
+    val notificationPrefs: Flow<NotificationPrefs> = context.appSettingsDataStore.data.map { prefs ->
+        NotificationPrefs(
+            approvalsEnabled = prefs[NOTIF_APPROVALS] ?: true,
+            planReadyEnabled = prefs[NOTIF_PLAN_READY] ?: true,
+            finishAndFailureEnabled = prefs[NOTIF_FINISH_FAIL] ?: true,
+            longRunProgressEnabled = prefs[NOTIF_LONG_RUN_PROGRESS] ?: true,
+            showLockscreenPreview = prefs[NOTIF_LOCKSCREEN_PREVIEW] ?: false,
+            firstBgPromptShown = prefs[NOTIF_FIRST_BG_PROMPT_SHOWN] ?: false
+        )
+    }
+
+    suspend fun saveNotifApprovals(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[NOTIF_APPROVALS] = enabled }
+    }
+
+    suspend fun saveNotifPlanReady(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[NOTIF_PLAN_READY] = enabled }
+    }
+
+    suspend fun saveNotifFinishFail(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[NOTIF_FINISH_FAIL] = enabled }
+    }
+
+    suspend fun saveNotifLongRunProgress(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[NOTIF_LONG_RUN_PROGRESS] = enabled }
+    }
+
+    suspend fun saveNotifLockscreenPreview(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[NOTIF_LOCKSCREEN_PREVIEW] = enabled }
+    }
+
+    suspend fun saveNotifFirstBgPromptShown(shown: Boolean) {
+        context.appSettingsDataStore.edit { it[NOTIF_FIRST_BG_PROMPT_SHOWN] = shown }
     }
 
     suspend fun clear() {

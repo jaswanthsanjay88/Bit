@@ -15,7 +15,8 @@ import java.util.UUID
  * Invariants:
  * 1. Every tool call ID across the entire conversation history is globally unique (never hash-derived from arguments).
  * 2. Any duplicate call IDs in history are rewritten to unique IDs and mapped to their corresponding tool results.
- * 3. Orphan tool results without a call are dropped.
+ * 3. Orphan tool results without a call are dropped, except when exactly one call of the
+ *    same tool is open — then the result is bound to it rather than discarded.
  * 4. Calls without results are repaired with a synthetic "[No result: tool execution was omitted or interrupted]" tool message.
  * 5. Text-parsed tool calls (<|tool_call_start|>, <function...>, etc.) receive fresh unique IDs.
  */
@@ -25,6 +26,19 @@ object HistoryMessageRepairer {
         val cleanPrefix = if (prefix.endsWith("_")) prefix else "${prefix}_"
         val raw = UUID.randomUUID().toString().replace("-", "").take(16)
         return "$cleanPrefix$raw"
+    }
+
+    /**
+     * Finds the open call a result message belongs to when its stored id is blank
+     * or unknown. Only unambiguous matches are returned: a single open call of the
+     * same tool, or a single open call overall.
+     */
+    private fun bindPendingCall(pendingCalls: Map<String, ToolCallData>, toolName: String): String? {
+        if (pendingCalls.isEmpty()) return null
+        val sameTool = pendingCalls.filterValues { it.toolName == toolName }
+        if (sameTool.size == 1) return sameTool.keys.first()
+        if (pendingCalls.size == 1) return pendingCalls.keys.first()
+        return null
     }
 
     /**
@@ -91,11 +105,26 @@ object HistoryMessageRepairer {
                     if (tc != null) {
                         val originalId = tc.toolCallId.orEmpty()
                         val mappedId = idRemappings.remove(originalId) ?: originalId
-                        if (mappedId.isNotBlank() && pendingCalls.containsKey(mappedId)) {
-                            pendingCalls.remove(mappedId)
-                            val updatedTc = tc.copy(toolCallId = mappedId)
+                        val boundId = if (mappedId.isNotBlank() && pendingCalls.containsKey(mappedId)) {
+                            mappedId
+                        } else {
+                            bindPendingCall(pendingCalls, tc.toolName)
+                        }
+                        if (boundId != null) {
+                            pendingCalls.remove(boundId)
+                            if (boundId != originalId) {
+                                com.bit.api.debug.StreamDebugLog.log(
+                                    "COMPAT_PAIR",
+                                    "tool=${tc.toolName} storedId=${originalId.ifBlank { "<blank>" }} boundTo=$boundId"
+                                )
+                            }
+                            val updatedTc = tc.copy(toolCallId = boundId)
                             repaired.add(msg.copy(toolCall = updatedTc))
                         } else {
+                            com.bit.api.debug.StreamDebugLog.log(
+                                "COMPAT_DROP",
+                                "orphan_result tool=${tc.toolName} storedId=${originalId.ifBlank { "<blank>" }} pending=${pendingCalls.size}"
+                            )
                             // Drop orphan tool result without preceding call
                         }
                     } else if (!msg.segments.isNullOrEmpty()) {
@@ -104,9 +133,20 @@ object HistoryMessageRepairer {
                             if (seg.type == "tool") {
                                 val originalId = seg.toolCallId.orEmpty()
                                 val mappedId = idRemappings.remove(originalId) ?: originalId
-                                if (mappedId.isNotBlank() && pendingCalls.containsKey(mappedId)) {
-                                    pendingCalls.remove(mappedId)
-                                    updatedSegs.add(seg.copy(toolCallId = mappedId))
+                                val boundId = if (mappedId.isNotBlank() && pendingCalls.containsKey(mappedId)) {
+                                    mappedId
+                                } else {
+                                    bindPendingCall(pendingCalls, seg.toolName.orEmpty())
+                                }
+                                if (boundId != null) {
+                                    pendingCalls.remove(boundId)
+                                    if (boundId != originalId) {
+                                        com.bit.api.debug.StreamDebugLog.log(
+                                            "COMPAT_PAIR",
+                                            "tool=${seg.toolName} storedId=${originalId.ifBlank { "<blank>" }} boundTo=$boundId"
+                                        )
+                                    }
+                                    updatedSegs.add(seg.copy(toolCallId = boundId))
                                 }
                             } else {
                                 updatedSegs.add(seg)
@@ -216,11 +256,29 @@ object HistoryMessageRepairer {
                 "tool" -> {
                     val originalId = msg.toolCallId.orEmpty()
                     val mappedId = idRemappings.remove(originalId) ?: originalId
-                    if (mappedId.isNotBlank() && pendingCalls.containsKey(mappedId)) {
-                        pendingCalls.remove(mappedId)
-                        repaired.add(msg.copy(toolCallId = mappedId))
+                    val boundId = when {
+                        mappedId.isNotBlank() && pendingCalls.containsKey(mappedId) -> mappedId
+                        // A stored result lost its id (legacy/positional-arg bug). With exactly
+                        // one open call the result can only belong to it; keep the real outcome
+                        // instead of fabricating a "no result" placeholder.
+                        pendingCalls.size == 1 -> pendingCalls.keys.first()
+                        else -> null
+                    }
+                    if (boundId != null) {
+                        pendingCalls.remove(boundId)
+                        if (boundId != originalId) {
+                            com.bit.api.debug.StreamDebugLog.log(
+                                "COMPAT_PAIR",
+                                "wire_tool storedId=${originalId.ifBlank { "<blank>" }} boundTo=$boundId"
+                            )
+                        }
+                        repaired.add(msg.copy(toolCallId = boundId))
                     } else {
-                        // Orphan tool result: drop it
+                        com.bit.api.debug.StreamDebugLog.log(
+                            "COMPAT_DROP",
+                            "wire_orphan_result storedId=${originalId.ifBlank { "<blank>" }} pending=${pendingCalls.size}"
+                        )
+                        // Orphan tool result: ambiguous, drop it
                     }
                 }
                 else -> {

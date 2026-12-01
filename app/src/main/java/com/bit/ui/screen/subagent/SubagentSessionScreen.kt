@@ -1,6 +1,9 @@
 package com.bit.ui.screen.subagent
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,8 +22,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bit.agent.harness.engine.SubagentSessionBus
 import com.bit.global.Standards
+import com.bit.ui.components.MarkdownText
 import com.bit.ui.icons.TnIcons
 import com.bit.ui.theme.LocalBitHaptics
+import com.bit.ui.theme.extendedColors
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /** Navigate-to-subagent-session function provided app-wide (see MainActivity). */
@@ -73,33 +78,38 @@ fun SubagentSessionScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = session?.role ?: "Subagent Session",
+                            text = session?.missionPrompt?.trim()?.lines()?.firstOrNull { it.isNotBlank() }?.take(64)
+                                ?: session?.role ?: "Subagent Session",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val status = session?.status ?: "UNKNOWN"
+                            val ext = MaterialTheme.extendedColors
                             val statusColor = when (status) {
                                 "RUNNING" -> MaterialTheme.colorScheme.primary
-                                "COMPLETED" -> com.bit.ui.theme.AppleTokens.success
-                                "WARNING" -> com.bit.ui.theme.AppleTokens.warning
+                                "COMPLETED" -> ext.positive
+                                "WARNING" -> ext.warning
                                 else -> MaterialTheme.colorScheme.error
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(8.dp)
+                                    .size(10.dp)
                                     .clip(CircleShape)
                                     .background(statusColor)
                             )
                             Text(
-                                text = if (status == "RUNNING" && session != null)
-                                    (if (session.currentRound > 0) "Working · round ${session.currentRound}" else "Working")
-                                else status,
+                                text = when {
+                                    status == "RUNNING" && session != null ->
+                                        if (session.currentRound > 0) "Running · round ${session.currentRound}" else "Running"
+                                    status == "COMPLETED" -> "Done"
+                                    else -> status.lowercase().replaceFirstChar { it.uppercaseChar() }
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = statusColor,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
@@ -157,6 +167,9 @@ fun SubagentSessionScreen(
             return@Scaffold
         }
 
+        val scheme = MaterialTheme.colorScheme
+        var showActivity by remember(session.id) { mutableStateOf(false) }
+
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -189,73 +202,79 @@ fun SubagentSessionScreen(
                 }
             }
 
-            // ── Live activity ──
+            // ── Collapsed-by-default minimal activity lines above the rendered report ──
             item(key = "activity-header") {
-                Text(
-                    text = "Thinking & Activity",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = Standards.SpacingXs)
-                )
-            }
-            if (session.activity.isEmpty()) {
-                item(key = "activity-empty") {
-                    Text(
-                        text = if (session.isRunning) "Starting up…" else "No recorded activity.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                    )
-                }
-            } else {
-                items(session.activity, key = { "${it.timestampMs}_${it.text.hashCode()}" }) { line ->
+                Surface(
+                    onClick = { showActivity = !showActivity },
+                    shape = RoundedCornerShape(16.dp),
+                    color = scheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, scheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "R${line.round}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                            text = if (session.isRunning) {
+                                "Activity (${session.activity.size}) · running"
+                            } else {
+                                "Activity (${session.activity.size})"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.onSurface
                         )
-                        Text(
-                            text = line.text,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                        Icon(
+                            imageVector = if (showActivity) TnIcons.ChevronUp else TnIcons.ChevronDown,
+                            contentDescription = if (showActivity) "Collapse activity" else "Expand activity",
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
             }
 
-            // ── Result ──
-            if (!session.isRunning && !session.result.isNullOrBlank()) {
-                item(key = "result") {
-                    Spacer(modifier = Modifier.height(Standards.SpacingSm))
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(Standards.RadiusMd),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(Standards.SpacingMd)) {
+            if (showActivity) {
+                if (session.activity.isEmpty()) {
+                    item(key = "activity-empty") {
+                        Text(
+                            text = if (session.isRunning) "Setting up…" else "No recorded activity.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+                } else {
+                    items(session.activity, key = { "${it.timestampMs}_${it.text.hashCode()}" }) { line ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Text(
-                                text = "RESULT",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.tertiary
+                                text = "R${line.round}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = session.result,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                                maxLines = 40,
-                                overflow = TextOverflow.Ellipsis
+                                text = line.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurface
                             )
                         }
                     }
+                }
+            }
+
+            // ── Rendered Markdown Report ──
+            if (!session.result.isNullOrBlank()) {
+                item(key = "result") {
+                    Spacer(modifier = Modifier.height(Standards.SpacingXs))
+                    MarkdownText(text = session.result)
                 }
             }
 

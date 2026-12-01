@@ -1,7 +1,5 @@
 package com.bit.ui.components.markdown
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -9,13 +7,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,22 +29,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
- * Snapshot representing parsed markdown content split into stable (completed) blocks
- * and the live tail block receiving character updates.
+ * Immutable snapshot representing parsed markdown content split into frozen prefix blocks
+ * and the single live tail block receiving character updates.
  */
+@Immutable
 data class StreamingSnapshot(
-    val stableBlocks: List<String> = emptyList(),
+    val stableBlocks: ImmutableList<String> = persistentListOf(),
     val liveBlock: String = "",
     val fullText: String = "",
     val isStreaming: Boolean = true
 )
 
 /**
- * Two-buffer latest-wins streaming renderer state.
- * Offscreen worker thread parses incoming text chunks without blocking Compose UI.
+ * Off-main-thread two-buffer streaming renderer state.
+ * Freezes completed prefix blocks so only the live tail parses and recomposes (~50 ms cadence).
  */
 class StreamingMarkdownRenderState {
 
@@ -58,24 +59,26 @@ class StreamingMarkdownRenderState {
     )
 
     private var workerJob: Job? = null
+    private var cachedStableCount = 0
+    private var cachedStableBlocks: ImmutableList<String> = persistentListOf()
 
     fun start() {
         if (workerJob?.isActive == true) return
         workerJob = scope.launch {
             var lastEmittedText = ""
-            val fadeWindowMs = 90L
+            val throttleMs = 50L
 
             inputFlow.collect { (rawContent, isStreaming) ->
                 if (rawContent == lastEmittedText && isStreaming == _snapshotFlow.value.isStreaming) return@collect
                 lastEmittedText = rawContent
 
-                val preprocessed = MarkdownPreprocessor.toRenderableMarkdownText(rawContent)
+                val preprocessed = MarkdownPreprocessor.toRenderableMarkdownTextPreservingStreaming(rawContent)
                 val snapshot = parseIntoSnapshot(preprocessed, rawContent, isStreaming)
 
                 _snapshotFlow.value = snapshot
 
                 if (isStreaming) {
-                    delay(fadeWindowMs) // latest-wins window
+                    delay(throttleMs)
                 }
             }
         }
@@ -90,43 +93,91 @@ class StreamingMarkdownRenderState {
     }
 
     private fun parseIntoSnapshot(preprocessed: String, rawText: String, isStreaming: Boolean): StreamingSnapshot {
-        val paragraphs = splitMarkdownBlocks(preprocessed)
+        val (blocks, unclosedFenceTail) = splitMarkdownBlocks(preprocessed, keepOpenFenceInLiveTail = isStreaming)
 
-        return if (paragraphs.isEmpty()) {
+        return if (blocks.isEmpty() && unclosedFenceTail.isEmpty()) {
+            cachedStableCount = 0
+            cachedStableBlocks = persistentListOf()
             StreamingSnapshot(fullText = rawText, isStreaming = isStreaming)
-        } else if (!isStreaming || paragraphs.size == 1) {
-            StreamingSnapshot(
-                stableBlocks = if (!isStreaming) paragraphs else emptyList(),
-                liveBlock = if (isStreaming) paragraphs.last() else "",
-                fullText = rawText,
-                isStreaming = isStreaming
-            )
-        } else {
-            val stable = paragraphs.dropLast(1)
-            val live = paragraphs.last()
+        } else if (!isStreaming) {
+            val stable = blocks.toImmutableList()
+            cachedStableCount = stable.size
+            cachedStableBlocks = stable
             StreamingSnapshot(
                 stableBlocks = stable,
-                liveBlock = live,
+                liveBlock = "",
                 fullText = rawText,
-                isStreaming = isStreaming
+                isStreaming = false
+            )
+        } else if (unclosedFenceTail.isNotEmpty()) {
+            val stable = blocks.toImmutableList()
+            cachedStableCount = stable.size
+            cachedStableBlocks = stable
+            StreamingSnapshot(
+                stableBlocks = stable,
+                liveBlock = unclosedFenceTail,
+                fullText = rawText,
+                isStreaming = true
+            )
+        } else if (blocks.size == 1) {
+            cachedStableCount = 0
+            cachedStableBlocks = persistentListOf()
+            StreamingSnapshot(
+                stableBlocks = persistentListOf(),
+                liveBlock = blocks.last(),
+                fullText = rawText,
+                isStreaming = true
+            )
+        } else {
+            val stablePrefixCount = blocks.size - 1
+            val stable = if (stablePrefixCount == cachedStableCount &&
+                cachedStableBlocks.isNotEmpty() &&
+                cachedStableBlocks.lastOrNull() == blocks[stablePrefixCount - 1]
+            ) {
+                cachedStableBlocks
+            } else {
+                blocks.dropLast(1).toImmutableList().also {
+                    cachedStableCount = it.size
+                    cachedStableBlocks = it
+                }
+            }
+            StreamingSnapshot(
+                stableBlocks = stable,
+                liveBlock = blocks.last(),
+                fullText = rawText,
+                isStreaming = true
             )
         }
     }
 
-    private fun splitMarkdownBlocks(text: String): List<String> {
+    private fun splitMarkdownBlocks(
+        text: String,
+        keepOpenFenceInLiveTail: Boolean = false
+    ): Pair<List<String>, String> {
         val lines = text.lines()
         val blocks = mutableListOf<String>()
         val current = StringBuilder()
         var insideCode = false
+        var fenceStartOffsetInCurrent = -1
 
         for (line in lines) {
             val trimmed = line.trimStart()
             if (trimmed.startsWith("```")) {
-                insideCode = !insideCode
+                if (!insideCode) {
+                    if (current.isNotBlank()) {
+                        blocks.add(current.toString())
+                        current.clear()
+                    }
+                    insideCode = true
+                    fenceStartOffsetInCurrent = 0
+                } else {
+                    insideCode = false
+                    fenceStartOffsetInCurrent = -1
+                }
             }
             if (!insideCode && line.isBlank()) {
                 if (current.isNotBlank()) {
-                    blocks.add(current.toString().trim())
+                    blocks.add(current.toString())
                     current.clear()
                 }
             } else {
@@ -134,24 +185,27 @@ class StreamingMarkdownRenderState {
                 current.append(line)
             }
         }
-        if (current.isNotBlank()) {
-            blocks.add(current.toString().trim())
+        if (current.isNotEmpty()) {
+            if (insideCode && keepOpenFenceInLiveTail && fenceStartOffsetInCurrent >= 0) {
+                return blocks to current.toString()
+            }
+            blocks.add(current.toString())
         }
-        return blocks
+        return blocks to ""
     }
 }
 
 /**
- * Two-buffer streaming Markdown Composable with graphics-layer alpha fade.
+ * Two-buffer streaming Markdown Composable with settled Markdown prefix and plain-text live tail.
  */
 @Composable
 fun IncrementalStreamingMarkdownView(
     state: StreamingMarkdownRenderState,
     modifier: Modifier = Modifier,
+    renderLiveTail: (@Composable (String) -> Unit)? = null,
     renderBlock: @Composable (String) -> Unit
 ) {
     val snapshot by state.snapshotFlow.collectAsStateWithLifecycle()
-    val alphaAnim = remember { Animatable(0.85f) }
 
     LaunchedEffect(state) {
         state.start()
@@ -161,33 +215,25 @@ fun IncrementalStreamingMarkdownView(
         onDispose { state.close() }
     }
 
-    LaunchedEffect(snapshot.liveBlock, snapshot.isStreaming) {
-        if (snapshot.isStreaming && snapshot.liveBlock.isNotEmpty()) {
-            alphaAnim.snapTo(0.85f)
-            alphaAnim.animateTo(1.0f, animationSpec = tween(60))
-        } else {
-            alphaAnim.snapTo(1.0f)
-        }
-    }
-
+    // No animation on text streaming itself (BIT v2 Performance & Motion rules)
     Column(
         modifier = modifier.fillMaxWidth()
     ) {
         snapshot.stableBlocks.forEachIndexed { index, block ->
-            androidx.compose.runtime.key(index, block.hashCode()) {
+            key(index, block) {
                 renderBlock(block)
                 Spacer(Modifier.height(8.dp))
             }
         }
 
         if (snapshot.liveBlock.isNotEmpty()) {
-            androidx.compose.runtime.key("live-tail") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer { alpha = alphaAnim.value }
-                ) {
-                    renderBlock(snapshot.liveBlock)
+            key("live-tail") {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    if (renderLiveTail != null) {
+                        renderLiveTail(snapshot.liveBlock)
+                    } else {
+                        renderBlock(snapshot.liveBlock)
+                    }
                 }
             }
         }

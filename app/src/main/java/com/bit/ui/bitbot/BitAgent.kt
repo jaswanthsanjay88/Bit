@@ -57,7 +57,6 @@ private val TintRed = Color(0xFFFFB3B3)
 
 enum class AgentPhase(val label: String, val mood: BitMood) {
     Idle("", BitMood(BitExpression.Neutral)),
-    Greeting("", BitMood(BitExpression.Happy)),
     Listening("Listening\u2026", BitMood(BitExpression.Listening, BitAccessory.DotGreen)),
     ReadingContext("Reading context\u2026", BitMood(BitExpression.Reading)),
     Thinking("Thinking\u2026", BitMood(BitExpression.Thinking, BitAccessory.ThoughtDots)),

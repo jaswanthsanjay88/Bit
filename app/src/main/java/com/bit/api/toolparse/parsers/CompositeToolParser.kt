@@ -148,4 +148,32 @@ class CompositeToolParser(
         val matched = candidateParsers.firstOrNull { it.sniff(full) } ?: candidateParsers.first()
         return matched.extract(full)
     }
+
+    /**
+     * Streaming-safe extraction: strips recognized tool call markup without trimming leading/trailing
+     * whitespace from surrounding prose deltas.
+     */
+    fun extractPreservingWhitespace(full: String): String {
+        if (full.isEmpty()) return ""
+        val matched = candidateParsers.firstOrNull { it.sniff(full) } ?: return full
+        val parser = when (matched) {
+            is DeepSeekDsmlParser -> DeepSeekDsmlParser()
+            is DeepSeekV3Parser -> DeepSeekV3Parser()
+            is HermesQwenParser -> HermesQwenParser()
+            is MistralParser -> MistralParser()
+            is LlamaParser -> LlamaParser()
+            is HarmonyParser -> HarmonyParser()
+            is FencedJsonParser -> FencedJsonParser()
+            is PythonicParser -> PythonicParser()
+            else -> return full
+        }
+        val events = parser.feed(full) + parser.finish()
+        val sb = StringBuilder()
+        for (event in events) {
+            if (event is ParseEvent.TextDelta) {
+                sb.append(event.text)
+            }
+        }
+        return sb.toString()
+    }
 }

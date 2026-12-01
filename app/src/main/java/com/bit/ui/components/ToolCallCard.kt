@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -250,7 +251,7 @@ fun ToolCallCard(
 
                 Spacer(Modifier.width(8.dp))
 
-                // Status Slot: spinner while active, bare green checkmark, bare red cross
+                // Status Slot: spinner while active, bare checkmark with 150ms spring, red failure
                 val statusKey = when {
                     active -> 0
                     ok == true -> 1
@@ -268,14 +269,23 @@ fun ToolCallCard(
                             color = AppleTokens.textSecondary,
                             modifier = Modifier.size(16.dp)
                         )
-                        1 -> Icon(
-                            imageVector = TnIcons.Check,
-                            contentDescription = stringResource(R.string.ui_done),
-                            tint = AppleTokens.success,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        1 -> {
+                            val checkScale by animateFloatAsState(
+                                targetValue = 1f,
+                                animationSpec = AppleTokens.Motion.scaleDone,
+                                label = "checkScale"
+                            )
+                            Icon(
+                                imageVector = TnIcons.Check,
+                                contentDescription = stringResource(R.string.ui_done),
+                                tint = AppleTokens.success,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .scale(checkScale)
+                            )
+                        }
                         2 -> Icon(
-                            imageVector = TnIcons.X,
+                            imageVector = TnIcons.AlertCircle,
                             contentDescription = stringResource(R.string.ui_failed),
                             tint = AppleTokens.failure,
                             modifier = Modifier.size(16.dp)
@@ -446,7 +456,7 @@ fun ToolGroupCard(
                         Text(
                             text = summary,
                             style = AppleTokens.Typography.tabularCounter,
-                            color = if (failedCount > 0) AppleTokens.failure else AppleTokens.textSecondary
+                            color = if (failedCount > 0) AppleTokens.warning else AppleTokens.textSecondary
                         )
                     }
                 }
@@ -466,9 +476,9 @@ fun ToolGroupCard(
                             modifier = Modifier.size(16.dp)
                         )
                         failedCount > 0 -> Icon(
-                            imageVector = TnIcons.X,
+                            imageVector = TnIcons.AlertCircle,
                             contentDescription = stringResource(R.string.ui_failed),
-                            tint = AppleTokens.failure,
+                            tint = AppleTokens.warning,
                             modifier = Modifier.size(16.dp)
                         )
                         else -> Icon(
@@ -645,9 +655,9 @@ private fun FlatToolRow(
                     modifier = Modifier.size(16.dp)
                 )
                 ok == false -> Icon(
-                    imageVector = TnIcons.X,
+                    imageVector = TnIcons.AlertCircle,
                     contentDescription = stringResource(R.string.ui_failed),
-                    tint = AppleTokens.failure,
+                    tint = AppleTokens.warning,
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -711,6 +721,32 @@ fun TurnActivityCard(
     val failedCount = remember(visibleCalls, results) { visibleCalls.count { results[it.id]?.isError == true } }
     val completedCount = remember(visibleCalls, results) { visibleCalls.count { results[it.id] != null } }
 
+    val summaryTitle = remember(visibleCalls, results, workedLabel) {
+        val editedCount = visibleCalls.count {
+            it.name in listOf("edit_file", "write_file", "edit_file_slice", "apply_diff", "write_file_slice", "create_file")
+        }
+        val cmdCount = visibleCalls.count {
+            it.name in listOf("run_command", "bash", "terminal", "exec")
+        }
+        val readCount = visibleCalls.count {
+            it.name in listOf("read_file", "read_slice", "view_file")
+        }
+        when {
+            workedLabel.isNotBlank() ->
+                "Worked for $workedLabel"
+            editedCount > 0 && cmdCount > 0 ->
+                "Edited $editedCount ${if (editedCount == 1) "file" else "files"} · ran $cmdCount ${if (cmdCount == 1) "cmd" else "cmds"}"
+            editedCount > 0 ->
+                "Edited $editedCount ${if (editedCount == 1) "file" else "files"}"
+            cmdCount > 0 ->
+                "Ran $cmdCount ${if (cmdCount == 1) "command" else "commands"}"
+            readCount > 0 ->
+                "Read $readCount ${if (readCount == 1) "file" else "files"}"
+            else ->
+                "Work summary · ${visibleCalls.size} ${if (visibleCalls.size == 1) "step" else "steps"}"
+        }
+    }
+
     Surface(
         onClick = { expanded = !expanded },
         shape = AppleTokens.summaryShape,
@@ -734,30 +770,32 @@ fun TurnActivityCard(
                         .background(AppleTokens.tile, AppleTokens.tileShape)
                 ) {
                     Icon(
-                        imageVector = if (failedCount > 0) TnIcons.X else TnIcons.Check,
+                        imageVector = if (failedCount > 0) TnIcons.AlertCircle else TnIcons.Check,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
-                        tint = if (failedCount > 0) AppleTokens.failure else AppleTokens.glyph
+                        tint = if (failedCount > 0) AppleTokens.warning else AppleTokens.glyph
                     )
                 }
 
                 Spacer(Modifier.width(12.dp))
 
                 Text(
-                    text = if (failedCount > 0) {
-                        stringResource(R.string.ui_work_summary_failed, failedCount.toString())
-                    } else {
-                        stringResource(R.string.ui_work_summary)
-                    },
+                    text = summaryTitle,
                     style = AppleTokens.Typography.rowDetail.copy(fontWeight = FontWeight.Medium),
-                    color = if (failedCount > 0) AppleTokens.failure else AppleTokens.textSecondary,
+                    color = AppleTokens.textPrimary,
                     modifier = Modifier.weight(1f)
                 )
 
                 Text(
-                    text = if (failedCount > 0) "$completedCount/${visibleCalls.size} · $failedCount failed" else "$completedCount / ${visibleCalls.size}",
+                    text = if (failedCount > 0) {
+                        "$completedCount/${visibleCalls.size} · $failedCount note"
+                    } else if (workedLabel.isNotBlank() && !summaryTitle.startsWith("Worked for")) {
+                        workedLabel
+                    } else {
+                        "$completedCount / ${visibleCalls.size}"
+                    },
                     style = AppleTokens.Typography.tabularCounter,
-                    color = AppleTokens.textSecondary
+                    color = if (failedCount > 0) AppleTokens.warning else AppleTokens.textSecondary
                 )
 
                 Icon(

@@ -1,5 +1,9 @@
 package com.bit.automation
 
+import com.bit.agent.harness.tools.AutomationCreateTool
+import com.bit.agent.harness.tools.AutomationManageTool
+import com.bit.agent.harness.tools.AutomationToolBackend
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.DayOfWeek
@@ -150,5 +154,66 @@ class AutomationSchedulingAndExecutionTest {
         assertEquals(2, entry.filesChangedCount)
         assertEquals(750, entry.tokensUsed)
         assertEquals(4200L, entry.durationMs)
+    }
+
+    @Test
+    fun testAutomationAiPlanner_parsesQuestionAndWeeklyDraft() {
+        val now = ZonedDateTime.of(2026, 12, 1, 10, 0, 0, 0, java.time.ZoneId.of("UTC"))
+
+        val q = AutomationAiPlanner.parse("""{"type":"question","message":"What time should this run?"}""", now.zone, now)
+        assertTrue(q is AutomationAiReply.Question)
+        assertEquals("What time should this run?", (q as AutomationAiReply.Question).message)
+
+        val d = AutomationAiPlanner.parse(
+            """
+            ```json
+            {"type":"draft","message":"Configured weekly check","title":"Weekly Lint","prompt":"Run lint across app","checkCommand":"./gradlew lint","schedule":"WEEKLY","date":"","hour":9,"minute":30,"dayOfWeek":5}
+            ```
+            """.trimIndent(),
+            now.zone,
+            now
+        )
+        assertTrue(d is AutomationAiReply.Draft)
+        val draft = (d as AutomationAiReply.Draft).automation
+        assertEquals(AutomationSchedule.WEEKLY, draft.schedule)
+        assertEquals(5, draft.dayOfWeek)
+        assertEquals(9, draft.hour)
+        assertEquals(30, draft.minute)
+        assertEquals("./gradlew lint", draft.checkCommand)
+    }
+
+    @Test
+    fun testAutomationTools_weeklyCheckAndManageRun() = runBlocking {
+        val store = mutableMapOf<String, AutomationTask>()
+        val triggeredRuns = mutableListOf<String>()
+        val backend = object : AutomationToolBackend {
+            override fun listTasks() = store.values.toList()
+            override fun findTask(id: String) = store[id]
+            override fun saveTask(task: AutomationTask) { store[task.id] = task }
+            override fun runNow(id: String) { triggeredRuns += id }
+            override fun pauseTask(id: String) { store[id] = store[id]!!.copy(enabled = false) }
+            override fun resumeTask(id: String) { store[id] = store[id]!!.copy(enabled = true) }
+            override fun cancelTask(id: String) { store[id] = store[id]!!.copy(enabled = false, lastStatus = AutomationStatus.CANCELLED) }
+            override fun deleteTask(id: String) { store.remove(id) }
+        }
+
+        val create = AutomationCreateTool(backend = backend)
+        val created = create.execute(
+            """{"title":"Weekly CI","prompt":"Verify tests","schedule":"weekly","time":"09:15","day_of_week":2,"check_command":"./gradlew test","run_immediately":true}"""
+        )
+        assertTrue(created.isSuccess)
+        assertEquals(1, store.size)
+        val saved = store.values.first()
+        assertEquals(AutomationSchedule.WEEKLY, saved.schedule)
+        assertEquals(2, saved.dayOfWeek)
+        assertEquals(AutomationPermissionLevel.WITH_SHELL, saved.permissionLevel)
+        assertEquals("./gradlew test", saved.checkCommand)
+        assertEquals(listOf(saved.id), triggeredRuns)
+
+        val manage = AutomationManageTool(backend = backend)
+        assertTrue(manage.execute("""{"id":"${saved.id}","action":"run"}""").isSuccess)
+        assertEquals(2, triggeredRuns.size)
+        assertTrue(manage.execute("""{"id":"${saved.id}","action":"pause"}""").isSuccess)
+        assertFalse(store[saved.id]!!.enabled)
     }
 }

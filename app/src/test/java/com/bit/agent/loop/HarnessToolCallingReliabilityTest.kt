@@ -223,18 +223,18 @@ class HarnessToolCallingReliabilityTest {
     // ─────────────────────────────────────────────────────────────────────────────
 
     @Test
-    fun testAgentLoop_tripsOn3IdenticalCallsWithSameResult() = runBlocking {
+    fun testAgentLoop_doesNotKillOn3IdenticalCallsWithSameResult() = runBlocking {
         val testTool = createTestTool("workspace_read_file") {
             ToolObservation.success("ok", "file content 123")
         }
 
-        // 3 identical calls -> corrective message -> 4th identical call -> stops
+        // 3 identical calls -> advisory note in observation -> model recovers and answers (no premature kill)
         val mockProvider = MockProvider(
             listOf(
                 listOf(StreamEvent.ToolCallRequest("c1", "workspace_read_file", """{"path":"a.txt"}""")),
                 listOf(StreamEvent.ToolCallRequest("c2", "workspace_read_file", """{"path":"a.txt"}""")),
                 listOf(StreamEvent.ToolCallRequest("c3", "workspace_read_file", """{"path":"a.txt"}""")),
-                listOf(StreamEvent.ToolCallRequest("c4", "workspace_read_file", """{"path":"a.txt"}"""))
+                listOf(StreamEvent.TextChunk("Read file content 123."))
             )
         )
 
@@ -246,23 +246,24 @@ class HarnessToolCallingReliabilityTest {
         )
 
         val result = loop.run("Read file")
-        assertEquals(AgentLoopExitReason.TOOL_BUDGET, result.exitReason)
-        assertTrue(result.stoppedNotice?.contains("loop detected (tool 'workspace_read_file' repeated 3 times with identical result)") == true)
+        assertEquals(AgentLoopExitReason.FINAL_ANSWER, result.exitReason)
+        assertTrue(result.stoppedNotice?.contains("repeated steps") != true)
+        assertTrue(result.steps.last().result.contains("repeated (3 times) with identical results"))
     }
 
     @Test
-    fun testAgentLoop_tripsOn3ConsecutiveIdenticalErrors() = runBlocking {
+    fun testAgentLoop_doesNotKillOn3ConsecutiveIdenticalErrors() = runBlocking {
         val testTool = createTestTool("workspace_shell") {
             ToolObservation.error("Command failed: exit 1", "exit 1")
         }
 
-        // 3 consecutive identical errors -> corrective message -> 4th error -> stops
+        // 3 consecutive identical errors -> advisory hint in tool output -> model can still finish cleanly
         val mockProvider = MockProvider(
             listOf(
                 listOf(StreamEvent.ToolCallRequest("c1", "workspace_shell", """{"command":"make"}""")),
                 listOf(StreamEvent.ToolCallRequest("c2", "workspace_shell", """{"command":"make"}""")),
                 listOf(StreamEvent.ToolCallRequest("c3", "workspace_shell", """{"command":"make"}""")),
-                listOf(StreamEvent.ToolCallRequest("c4", "workspace_shell", """{"command":"make"}"""))
+                listOf(StreamEvent.TextChunk("Build failed cleanly."))
             )
         )
 
@@ -274,16 +275,17 @@ class HarnessToolCallingReliabilityTest {
         )
 
         val result = loop.run("Build")
-        assertEquals(AgentLoopExitReason.TOOL_BUDGET, result.exitReason)
-        assertTrue(result.stoppedNotice?.contains("failed with the same error 3 times consecutively") == true)
+        assertEquals(AgentLoopExitReason.FINAL_ANSWER, result.exitReason)
+        assertTrue(result.stoppedNotice?.contains("repeated steps") != true)
+        assertTrue(result.steps.last().result.contains("failed 3 times"))
     }
 
     @Test
-    fun testAgentLoop_tripsOnAlternatingCycleABAB() = runBlocking {
+    fun testAgentLoop_doesNotKillOnAlternatingCycleABAB() = runBlocking {
         val toolA = createTestTool("tool_a") { ToolObservation.success("ok", "resA") }
         val toolB = createTestTool("tool_b") { ToolObservation.success("ok", "resB") }
 
-        // A, B, A, B -> corrective message -> A, B -> stops
+        // A, B, A, B -> advisory note on cycle -> continues cleanly without premature abort
         val mockProvider = MockProvider(
             listOf(
                 listOf(StreamEvent.ToolCallRequest("c1", "tool_a", "{}")),
@@ -291,7 +293,7 @@ class HarnessToolCallingReliabilityTest {
                 listOf(StreamEvent.ToolCallRequest("c3", "tool_a", "{}")),
                 listOf(StreamEvent.ToolCallRequest("c4", "tool_b", "{}")),
                 listOf(StreamEvent.ToolCallRequest("c5", "tool_a", "{}")),
-                listOf(StreamEvent.ToolCallRequest("c6", "tool_b", "{}"))
+                listOf(StreamEvent.TextChunk("Completed without repeated-steps abort."))
             )
         )
 
@@ -302,8 +304,9 @@ class HarnessToolCallingReliabilityTest {
         )
 
         val result = loop.run("Run sequence")
-        assertEquals(AgentLoopExitReason.TOOL_BUDGET, result.exitReason)
-        assertTrue(result.stoppedNotice?.contains("alternating repetitive cycle") == true)
+        assertEquals(AgentLoopExitReason.FINAL_ANSWER, result.exitReason)
+        assertTrue(result.stoppedNotice?.contains("repeated steps") != true)
+        assertTrue(result.steps.any { it.result.contains("alternating cycle") })
     }
 
     @Test

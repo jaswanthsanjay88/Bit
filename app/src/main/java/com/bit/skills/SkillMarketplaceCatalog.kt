@@ -315,14 +315,38 @@ object SkillMarketplaceCatalog {
 
             // 2. If it's a GitHub repository:
             if (!listing.repoUrl.isNullOrBlank()) {
-                val target = if (!listing.subdirectory.isNullOrBlank()) {
-                    "${listing.repoUrl}/tree/main/${listing.subdirectory}"
-                } else {
-                    listing.repoUrl
+                val cleanedRepo = listing.repoUrl.trim()
+                    .removePrefix("https://github.com/")
+                    .removePrefix("http://github.com/")
+                    .removePrefix("github:")
+                    .removeSuffix(".git")
+                    .trim('/')
+                val parsed = SkillFolderImporter.parseTarget(cleanedRepo)
+                if (parsed != null) {
+                    val effectiveTarget = if (!listing.subdirectory.isNullOrBlank() && parsed.subfolder.isBlank()) {
+                        parsed.copy(subfolder = listing.subdirectory.trim('/'))
+                    } else {
+                        parsed
+                    }
+                    val res = SkillFolderImporter.importAllFromTarget(context, effectiveTarget, skillManager)
+                    if (res.isSuccess) {
+                        val imported = res.getOrThrow()
+                        val primary = imported.first()
+                        val totalFiles = imported.sumOf { it.totalFiles }
+                        val msg = if (imported.size == 1) {
+                            "Imported '${primary.skill.name}' ($totalFiles files) preserving folder structure!"
+                        } else {
+                            "Imported ${imported.size} skills ($totalFiles files) from ${effectiveTarget.owner}/${effectiveTarget.repo}!"
+                        }
+                        return@withContext InstallCommandResult.SkillResult(primary.skill, msg)
+                    }
+                    return@withContext InstallCommandResult.Error(
+                        res.exceptionOrNull()?.message ?: "Failed to download skill from GitHub (${effectiveTarget.owner}/${effectiveTarget.repo})."
+                    )
                 }
                 return@withContext InstallCommands.processCommand(
                     context = context,
-                    input = "https://github.com/$target",
+                    input = listing.repoUrl,
                     skillManager = skillManager,
                     workspaceRepository = workspaceRepository
                 )
@@ -556,9 +580,27 @@ object SkillMarketplaceCatalog {
                 val author = p.optJSONObject("author")?.optString("name")?.ifBlank { "Community" } ?: "Community"
                 val rawCategory = p.optString("category").lowercase()
                 val category = mapCategory(rawCategory, description, id)
-                val sourceObj = p.optJSONObject("source")
+                val rawSource = p.opt("source")
+                val sourceObj = rawSource as? JSONObject
+                val sourceStr = (rawSource as? String)?.trim().orEmpty()
                 val version = sourceObj?.optString("ref")?.removePrefix("v")?.ifBlank { "1.0.0" } ?: "1.0.0"
-                val repo = sourceObj?.optString("repo", "")
+                val (repo, subdir) = when {
+                    sourceStr.startsWith("./") || sourceStr.startsWith("/") -> {
+                        "anthropics/claude-plugins-official" to sourceStr.removePrefix("./").trim('/')
+                    }
+                    sourceObj != null -> {
+                        val r = sourceObj.optString("repo").ifBlank {
+                            sourceObj.optString("url")
+                                .removePrefix("https://github.com/")
+                                .removePrefix("http://github.com/")
+                                .removeSuffix(".git")
+                                .trim('/')
+                        }.ifBlank { "anthropics/claude-plugins-official" }
+                        val path = sourceObj.optString("path").removePrefix("./").trim('/')
+                        r to path
+                    }
+                    else -> null to ""
+                }
                 val homepage = p.optString("homepage")
 
                 val instructions = buildString {
@@ -585,7 +627,8 @@ object SkillMarketplaceCatalog {
                         version = version,
                         icon = iconForCategory(category),
                         instructions = instructions,
-                        repoUrl = repo?.ifBlank { null }
+                        repoUrl = repo?.ifBlank { null },
+                        subdirectory = subdir.ifBlank { null }
                     )
                 )
             }

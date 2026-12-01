@@ -28,6 +28,7 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -99,13 +100,23 @@ class WorkspaceRepository @Inject constructor(
     }
 
     private val workspaceCommandMutexes = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+    private val ripgrepInstallAttempted = ConcurrentHashMap<String, Boolean>()
 
     val manager: WorkspaceManager by lazy {
         val baseDir = File(context.filesDir, "workspaces").apply { mkdirs() }
+        val skillsDir = File(context.filesDir, "skills").apply { mkdirs() }
         val nativeLibDir = File(context.applicationInfo.nativeLibraryDir)
         WorkspaceManager(
             baseDir = baseDir,
-            shellRunner = ProotShellRunner(nativeLibraryDir = nativeLibDir)
+            shellRunner = ProotShellRunner(
+                nativeLibraryDir = nativeLibDir,
+                extraBindMounts = listOf(
+                    me.rerere.workspace.WorkspaceBindMount(
+                        source = skillsDir,
+                        target = "/skills"
+                    )
+                )
+            )
         )
     }
 
@@ -387,6 +398,51 @@ print("Or ask AI to execute scripts in this workspace.")
         }
     }
 
+    suspend fun isRipgrepBinaryPresent(id: String): Boolean = withContext(Dispatchers.IO) {
+        val workspace = runCatching { dao.getById(id) }.getOrNull() ?: return@withContext false
+        val linuxDir = manager.linuxDir(workspace.root)
+        com.bit.agent.harness.tools.WorkspaceRipgrep.hasRipgrepBinary(linuxDir)
+    }
+
+    suspend fun ensureRipgrepInstalled(id: String): Boolean = withContext(Dispatchers.IO) {
+        val workspace = dao.getById(id) ?: return@withContext false
+        if (!manager.hasRootfs(workspace.root)) return@withContext false
+        val linuxDir = manager.linuxDir(workspace.root)
+        if (com.bit.agent.harness.tools.WorkspaceRipgrep.hasRipgrepBinary(linuxDir)) {
+            return@withContext true
+        }
+        if (ripgrepInstallAttempted.putIfAbsent(workspace.root, true) != null) {
+            return@withContext false
+        }
+
+        val isAlpine = File(linuxDir, "sbin/apk").exists()
+        val isUbuntuOrDebian = File(linuxDir, "usr/bin/apt-get").exists() || File(linuxDir, "usr/bin/apt").exists()
+        val cmd = when {
+            isAlpine ->
+                "echo 'nameserver 1.1.1.1' > /etc/resolv.conf 2>/dev/null || true; " +
+                    "echo 'nameserver 8.8.8.8' >> /etc/resolv.conf 2>/dev/null || true; " +
+                    "mkdir -p /etc/apk 2>/dev/null || true; " +
+                    "[ ! -s /etc/apk/repositories ] && (" +
+                    "echo 'https://dl-cdn.alpinelinux.org/alpine/v3.21/main' > /etc/apk/repositories; " +
+                    "echo 'https://dl-cdn.alpinelinux.org/alpine/v3.21/community' >> /etc/apk/repositories) 2>/dev/null || true; " +
+                    "(apk add --no-cache ripgrep || true)"
+            isUbuntuOrDebian ->
+                "echo 'nameserver 1.1.1.1' > /etc/resolv.conf 2>/dev/null || true; " +
+                    "echo 'nameserver 8.8.8.8' >> /etc/resolv.conf 2>/dev/null || true; " +
+                    "export DEBIAN_FRONTEND=noninteractive; " +
+                    "(apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true ripgrep || " +
+                    "(apt-get update -o Acquire::ForceIPv4=true && apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true ripgrep) || true)"
+            else -> "command -v rg >/dev/null 2>&1"
+        }
+
+        workspaceCommandMutexes.computeIfAbsent(workspace.root) { Mutex() }.withLock {
+            runCatching {
+                manager.executeCommand(root = workspace.root, command = cmd, timeoutMillis = 45_000L)
+            }
+        }
+        com.bit.agent.harness.tools.WorkspaceRipgrep.hasRipgrepBinary(linuxDir)
+    }
+
     suspend fun ensureToolchainInstalled(id: String): Boolean = withContext(Dispatchers.IO) {
         val workspace = dao.getById(id) ?: return@withContext false
         if (!manager.hasRootfs(workspace.root)) return@withContext false
@@ -395,22 +451,28 @@ print("Or ask AI to execute scripts in this workspace.")
         val isAlpine = File(linuxDir, "sbin/apk").exists()
         val isUbuntuOrDebian = File(linuxDir, "usr/bin/apt-get").exists() || File(linuxDir, "usr/bin/apt").exists()
 
-        // Quick verification: check if python, git, node, and npm are already installed and responsive
-        val hasPython = runCatching {
-            manager.executeCommand(root = workspace.root, command = "python3 --version", timeoutMillis = 5_000L).exitCode == 0
-        }.getOrDefault(false)
-        val hasGit = runCatching {
-            manager.executeCommand(root = workspace.root, command = "git --version", timeoutMillis = 5_000L).exitCode == 0
-        }.getOrDefault(false)
-        val hasNode = runCatching {
-            manager.executeCommand(root = workspace.root, command = "node --version", timeoutMillis = 5_000L).exitCode == 0
-        }.getOrDefault(false)
-        val hasNpm = runCatching {
-            manager.executeCommand(root = workspace.root, command = "npm --version", timeoutMillis = 5_000L).exitCode == 0
-        }.getOrDefault(false)
+        // Quick single-spawn verification of python3, git, node, npm, and ripgrep (rg)
+        val toolStatus = runCatching {
+            manager.executeCommand(
+                root = workspace.root,
+                command = "for t in python3 git node npm rg; do command -v \$t >/dev/null 2>&1 && printf '%s=1 ' \$t || printf '%s=0 ' \$t; done",
+                timeoutMillis = 6_000L
+            ).stdout
+        }.getOrDefault("")
 
-        if (hasPython && hasGit && hasNode && hasNpm) {
-            Log.i(TAG, "Developer toolchain (python3, git, node, npm) already verified for ${workspace.id}")
+        val hasPython = toolStatus.contains("python3=1")
+        val hasGit = toolStatus.contains("git=1")
+        val hasNode = toolStatus.contains("node=1")
+        val hasNpm = toolStatus.contains("npm=1")
+        val hasRg = toolStatus.contains("rg=1") || com.bit.agent.harness.tools.WorkspaceRipgrep.hasRipgrepBinary(linuxDir)
+
+        if (hasPython && hasGit && hasNode && hasNpm && hasRg) {
+            Log.i(TAG, "Developer toolchain (python3, git, node, npm, rg) already verified for ${workspace.id}")
+            return@withContext true
+        }
+
+        if (hasPython && hasGit && hasNode && hasNpm && !hasRg) {
+            ensureRipgrepInstalled(id)
             return@withContext true
         }
 
@@ -423,7 +485,8 @@ print("Or ask AI to execute scripts in this workspace.")
             "([ -L /usr/bin/node ] && [ ! -e /usr/bin/node ] && rm -f /usr/bin/node 2>/dev/null || true); " +
             "([ -L /usr/bin/nodejs ] && [ ! -e /usr/bin/nodejs ] && rm -f /usr/bin/nodejs 2>/dev/null || true); " +
             "(apk update || true); " +
-            "(apk add --no-cache --force-overwrite bash ca-certificates curl git || true); " +
+            "(apk add --no-cache --force-overwrite bash ca-certificates curl git ripgrep || apk add --no-cache --force-overwrite bash ca-certificates curl git || true); " +
+            "(command -v rg >/dev/null 2>&1 || apk add --no-cache ripgrep || true); " +
             "(apk add --no-cache --force-overwrite python3 py3-pip || apk add --no-cache python3 || true); " +
             "(apk add --no-cache --force-overwrite nodejs npm || apk add --no-cache nodejs || apk fix --reinstall nodejs npm || true); " +
             "([ ! -f /usr/bin/node ] && apk fix --reinstall nodejs 2>/dev/null || true); " +
@@ -444,7 +507,7 @@ print("Or ask AI to execute scripts in this workspace.")
             "sed -i 's/Components: main/Components: main universe restricted multiverse/' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true; " +
             "sed -i 's/main$/main universe restricted multiverse/' /etc/apt/sources.list 2>/dev/null || true; " +
             "apt-get update -o Acquire::ForceIPv4=true || true; " +
-            "(apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true ca-certificates curl git || true); " +
+            "(apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true ca-certificates curl git ripgrep || apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true ca-certificates curl git || true); " +
             "(apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true python3 python3-pip python-is-python3 || true); " +
             "(apt-get install -y --no-install-recommends -o Acquire::ForceIPv4=true nodejs npm || true); " +
             "ln -sf /usr/bin/python3 /usr/bin/python 2>/dev/null || true; " +
@@ -456,7 +519,7 @@ print("Or ask AI to execute scripts in this workspace.")
             "git config --global user.email 'agent@bit.local' 2>/dev/null || true; " +
             "git config --global init.defaultBranch main 2>/dev/null || true"
         } else {
-            "which python3 || (which apk && apk add --no-cache python3) || (which apt-get && apt-get update && apt-get install -y python3)"
+            "which python3 || (which apk && apk add --no-cache python3 ripgrep) || (which apt-get && apt-get update && apt-get install -y python3 ripgrep)"
         }
 
         val lock = workspaceCommandMutexes.computeIfAbsent(workspace.root) { Mutex() }
@@ -487,6 +550,51 @@ print("Or ask AI to execute scripts in this workspace.")
         val jar1 = File(linuxDir, "root/android-sdk/platforms/android-$api/android.jar")
         val jar2 = File(linuxDir, "home/android-sdk/platforms/android-$api/android.jar")
         (jar1.exists() && jar1.length() > 1_000_000L) || (jar2.exists() && jar2.length() > 1_000_000L)
+    }
+
+    suspend fun inspectEnvironmentSummary(id: String? = null): String = withContext(Dispatchers.IO) {
+        val ws = id?.takeIf { it.isNotBlank() }?.let { dao.getById(it) }
+            ?: dao.getAll().maxByOrNull { it.updatedAt }
+            ?: return@withContext "proot_rootfs: unavailable (no workspace initialized)\nandroid_sdk: not_installed"
+
+        val hasRootfs = manager.hasRootfs(ws.root)
+        val linuxDir = manager.linuxDir(ws.root)
+        val distro = when {
+            !hasRootfs -> "not_installed"
+            File(linuxDir, "sbin/apk").exists() -> "Alpine Linux"
+            File(linuxDir, "usr/bin/apt-get").exists() || File(linuxDir, "usr/bin/apt").exists() -> "Debian/Ubuntu"
+            else -> "Linux rootfs"
+        }
+
+        val toolLines = if (hasRootfs) {
+            runCatching {
+                val res = manager.executeCommand(
+                    root = ws.root,
+                    command = "for t in bash git rg python3 node npm java javac gradle aapt2 d8 apksigner; do command -v \$t >/dev/null 2>&1 && printf '%s=yes ' \$t || printf '%s=no ' \$t; done",
+                    timeoutMillis = 6_000L
+                )
+                res.stdout.trim()
+            }.getOrDefault("")
+        } else ""
+
+        val sdkApis = listOf(35, 34, 33).filter { api ->
+            val jar1 = File(linuxDir, "root/android-sdk/platforms/android-$api/android.jar")
+            val jar2 = File(linuxDir, "home/android-sdk/platforms/android-$api/android.jar")
+            (jar1.exists() && jar1.length() > 1_000_000L) || (jar2.exists() && jar2.length() > 1_000_000L)
+        }
+        val sdkLine = if (sdkApis.isNotEmpty()) {
+            "installed (ANDROID_HOME=/root/android-sdk, android.jar APIs: ${sdkApis.joinToString(",")})"
+        } else {
+            "not_installed (call android_sdk_install to install OpenJDK, Gradle, and android.jar)"
+        }
+
+        buildString {
+            appendLine("proot_rootfs: ${if (hasRootfs) "installed ($distro)" else "not_installed"}")
+            if (toolLines.isNotBlank()) {
+                appendLine("proot_tools: $toolLines")
+            }
+            append("android_sdk: $sdkLine")
+        }.trim()
     }
 
     suspend fun ensureAndroidSdkInstalled(id: String, api: Int = 35): Boolean = withContext(Dispatchers.IO) {

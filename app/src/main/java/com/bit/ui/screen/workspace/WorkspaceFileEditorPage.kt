@@ -152,14 +152,32 @@ fun WorkspaceFileEditorPage(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
+            com.bit.ui.components.BitHeaderRow(
+                title = fileName,
+                subtitle = if (editable) "/workspace/$path" else "/rootfs/$path (Read-Only)",
+                onBack = {
+                    if (isDirty) {
+                        showExitDialog = true
+                    } else {
+                        onBack()
+                    }
+                },
+                backIcon = Icons.AutoMirrored.Rounded.ArrowBack,
+                backgroundColor = MaterialTheme.colorScheme.surfaceContainer,
+                titleContent = {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.Center
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = fileName,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                style = com.bit.ui.theme.singleLineUiStyle(
+                                    MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -174,25 +192,10 @@ fun WorkspaceFileEditorPage(
                         }
                         Text(
                             text = if (editable) "/workspace/$path" else "/rootfs/$path (Read-Only)",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = com.bit.ui.theme.singleLineUiStyle(MaterialTheme.typography.bodySmall),
                             color = if (editable) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = {
-                        bitHaptics.pop()
-                        if (isDirty) {
-                            showExitDialog = true
-                        } else {
-                            onBack()
-                        }
-                    }) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back"
                         )
                     }
                 },
@@ -315,11 +318,7 @@ fun WorkspaceFileEditorPage(
                             }
                         }
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    titleContentColor = MaterialTheme.colorScheme.onSurface,
-                )
+                }
             )
         },
         containerColor = MaterialTheme.colorScheme.background,

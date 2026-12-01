@@ -73,25 +73,18 @@ fun NotesListScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "My notes",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBackClick) {
-                        Icon(TnIcons.ArrowLeft, contentDescription = "Back")
-                    }
-                },
+            com.bit.ui.components.BitHeaderRow(
+                title = "My notes",
+                onBack = onBackClick,
+                backIcon = TnIcons.ArrowLeft,
+                backgroundColor = MaterialTheme.colorScheme.background,
                 actions = {
-                    IconButton(onClick = { onNoteClick(null, "note") }) {
-                        Icon(TnIcons.Plus, contentDescription = "New note")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                    com.bit.ui.components.FloatingGlassCircleButton(
+                        icon = TnIcons.Plus,
+                        contentDescription = "New note",
+                        onClick = { onNoteClick(null, "note") }
+                    )
+                }
             )
         },
         floatingActionButton = {

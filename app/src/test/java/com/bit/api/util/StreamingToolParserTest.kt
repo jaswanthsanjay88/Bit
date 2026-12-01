@@ -191,4 +191,81 @@ class StreamingToolParserTest {
         assertEquals("/workspace", argsJson.getString("path"))
         assertEquals(4, argsJson.getInt("max_depth"))
     }
+
+    @Test
+    fun proseWithParentheses_nearOfferedNames_isNotAToolCall() = runBlocking {
+        val parser = StreamingToolParser(allowedToolNames = setOf("shell", "read_file", "write_file"))
+        val textChunks = mutableListOf<String>()
+        val toolCalls = mutableListOf<Pair<String, String>>()
+
+        // Observed live regression: "AI (minimax)" was parsed as tool "AI" and stripped.
+        val snippet = "The project is just a stub. I'll build a complete, polished Tic Tac Toe game " +
+            "with an unbeatable AI (minimax), 2-player mode, score tracking, and a clean responsive UI."
+
+        parser.feed(
+            content = snippet,
+            onText = { textChunks.add(it) },
+            onToolCall = { name, args -> toolCalls.add(name to args) }
+        )
+        parser.flush(onText = { textChunks.add(it) })
+
+        assertTrue("prose must not produce tool calls: $toolCalls", toolCalls.isEmpty())
+        val emitted = textChunks.joinToString("")
+        assertTrue("visible text was stripped: $emitted", emitted.contains("an unbeatable AI (minimax)"))
+        assertTrue(emitted.contains("clean responsive UI."))
+    }
+
+    @Test
+    fun cssAndFunctions_inText_passThroughUnchanged() = runBlocking {
+        val parser = StreamingToolParser(allowedToolNames = setOf("shell", "write_file"))
+        val textChunks = mutableListOf<String>()
+        val toolCalls = mutableListOf<Pair<String, String>>()
+
+        val snippet = ".cell { display: flex; align-items: center; }\n" +
+            "body { background: rgb(0, 0, 0); color: color-mix(in srgb, red, blue); }\n"
+
+        parser.feed(
+            content = snippet,
+            onText = { textChunks.add(it) },
+            onToolCall = { name, args -> toolCalls.add(name to args) }
+        )
+        parser.flush(onText = { textChunks.add(it) })
+
+        assertTrue(toolCalls.isEmpty())
+        assertEquals(snippet, textChunks.joinToString(""))
+    }
+
+    @Test
+    fun barePythonicCall_withAssignment_stillParsed() = runBlocking {
+        val parser = StreamingToolParser(allowedToolNames = setOf("shell"))
+        val toolCalls = mutableListOf<Pair<String, String>>()
+
+        parser.feed(
+            content = "shell(command=\"ls -la\")",
+            onText = {},
+            onToolCall = { name, args -> toolCalls.add(name to args) }
+        )
+        parser.flush(onText = {})
+
+        assertEquals(1, toolCalls.size)
+        assertEquals("shell", toolCalls[0].first)
+        assertEquals("ls -la", org.json.JSONObject(toolCalls[0].second).getString("command"))
+    }
+
+    @Test
+    fun bracketedPythonicCall_stillParsed() = runBlocking {
+        val parser = StreamingToolParser(allowedToolNames = setOf("read_file"))
+        val toolCalls = mutableListOf<Pair<String, String>>()
+
+        parser.feed(
+            content = "[read_file(path=\"index.html\")]",
+            onText = {},
+            onToolCall = { name, args -> toolCalls.add(name to args) }
+        )
+        parser.flush(onText = {})
+
+        assertEquals(1, toolCalls.size)
+        assertEquals("read_file", toolCalls[0].first)
+        assertEquals("index.html", org.json.JSONObject(toolCalls[0].second).getString("path"))
+    }
 }

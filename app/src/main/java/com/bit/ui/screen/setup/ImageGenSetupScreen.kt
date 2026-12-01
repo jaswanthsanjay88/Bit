@@ -190,21 +190,12 @@ fun ImageGenSetupScreen(
 
     Scaffold(
         topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    Text(
-                        "Image Generation Setup",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                },
-                navigationIcon = {
-                    ActionButton(
-                        onClickListener = onBack,
-                        icon = TnIcons.ArrowLeft,
-                        contentDescription = "Back"
-                    )
-                }
+            com.bit.ui.components.BitHeaderRow(
+                title = "Image Generation Setup",
+                centerTitle = true,
+                onBack = onBack,
+                backIcon = TnIcons.ArrowLeft,
+                backgroundColor = MaterialTheme.colorScheme.background
             )
         }
     ) { padding ->

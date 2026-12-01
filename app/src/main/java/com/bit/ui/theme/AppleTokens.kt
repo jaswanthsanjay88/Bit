@@ -11,7 +11,6 @@ import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
@@ -31,99 +30,106 @@ import androidx.compose.ui.unit.sp
 object AppleTokens {
 
     object Dark {
-        val background = Color(0xFF121212)
-        val card = Color(0xFF1C1C1E)
-        val raised = Color(0xFF2C2C2E)
-        val tile = Color(0xFF2C2C2E)
-        val glyph = Color(0xFFAEAEB2)
-        val separator = Color(0xFF38383A)
-        val textPrimary = Color(0xFFF2F2F7)
-        val textSecondary = Color(0xFF98989F)
-        val textTertiary = Color(0xFF48484A)
+        val background = Color(0xFF120F0E)
+        val card = Color(0xFF181715)
+        val raised = Color(0xFF211E1A)
+        val tile = Color(0xFF211E1A)
+        val glyph = Color(0xFFB8AE9D)
+        val separator = Color(0xFF2A2520)
+        val textPrimary = Color(0xFFEDE9E2)
+        val textSecondary = Color(0xFF8F8B81)
+        val textTertiary = Color(0xFF5E5A52)
 
-        // Status: success = neutral grey check; failure = soft red #FF6B6B (the ONLY color)
-        val success = Color(0xFFAEAEB2)
-        val failure = Color(0xFFFF6B6B)
+        // Status: success = moss green; failure = soft red; warning = amber
+        val success = Color(0xFF9BCF6B)
+        val failure = Color(0xFFF87171)
+        val warning = Color(0xFFE4A65A)
     }
 
     object Light {
-        val background = Color(0xFFF2F2F7)
-        val card = Color(0xFFFFFFFF)
-        val raised = Color(0xFFE5E5EA)
-        val tile = Color(0xFFE5E5EA)
-        val glyph = Color(0xFF636366)
-        val separator = Color(0xFFC6C6C8)
-        val textPrimary = Color(0xFF000000)
-        val textSecondary = Color(0xFF636366)
-        val textTertiary = Color(0xFFC7C7CC)
+        val background = Color(0xFFF7F3EC)
+        val card = Color(0xFFFFFDF8)
+        val raised = Color(0xFFEDE6DA)
+        val tile = Color(0xFFEDE6DA)
+        val glyph = Color(0xFF6B6459)
+        val separator = Color(0xFFD8CFC0)
+        val textPrimary = Color(0xFF1D1A15)
+        val textSecondary = Color(0xFF6B6459)
+        val textTertiary = Color(0xFFA69B8B)
 
-        val success = Color(0xFF636366)
-        val failure = Color(0xFFFF6B6B)
+        val success = Color(0xFF4D7A2E)
+        val failure = Color(0xFFDC2626)
+        val warning = Color(0xFFA8641B)
     }
 
     val background: Color
         @Composable
         @ReadOnlyComposable
-        get() = if (isSystemInDarkTheme()) Dark.background else Light.background
+        get() = if (LocalDarkMode.current) Dark.background else Light.background
 
     val card: Color
         @Composable
         @ReadOnlyComposable
-        get() = if (isSystemInDarkTheme()) Dark.card else Light.card
+        get() = if (LocalDarkMode.current) Dark.card else Light.card
 
     val raised: Color
         @Composable
         @ReadOnlyComposable
-        get() = if (isSystemInDarkTheme()) Dark.raised else Light.raised
+        get() = if (LocalDarkMode.current) Dark.raised else Light.raised
 
     val tile: Color
         @Composable
         @ReadOnlyComposable
-        get() = if (isSystemInDarkTheme()) Dark.tile else Light.tile
+        get() = if (LocalDarkMode.current) Dark.tile else Light.tile
 
     val glyph: Color
         @Composable
         @ReadOnlyComposable
-        get() = if (isSystemInDarkTheme()) Dark.glyph else Light.glyph
+        get() = if (LocalDarkMode.current) Dark.glyph else Light.glyph
 
     val separator: Color
         @Composable
         @ReadOnlyComposable
-        get() = if (isSystemInDarkTheme()) Dark.separator else Light.separator
+        get() = if (LocalDarkMode.current) Dark.separator else Light.separator
 
     val textPrimary: Color
         @Composable
         @ReadOnlyComposable
-        get() = if (isSystemInDarkTheme()) Dark.textPrimary else Light.textPrimary
+        get() = if (LocalDarkMode.current) Dark.textPrimary else Light.textPrimary
 
     val textSecondary: Color
         @Composable
         @ReadOnlyComposable
-        get() = if (isSystemInDarkTheme()) Dark.textSecondary else Light.textSecondary
+        get() = if (LocalDarkMode.current) Dark.textSecondary else Light.textSecondary
 
     val textTertiary: Color
         @Composable
         @ReadOnlyComposable
-        get() = if (isSystemInDarkTheme()) Dark.textTertiary else Light.textTertiary
+        get() = if (LocalDarkMode.current) Dark.textTertiary else Light.textTertiary
 
     val success: Color
         @Composable
         @ReadOnlyComposable
-        get() = if (isSystemInDarkTheme()) Dark.success else Light.success
+        get() = if (LocalDarkMode.current) Dark.success else Light.success
 
     val failure: Color
         @Composable
         @ReadOnlyComposable
-        get() = if (isSystemInDarkTheme()) Dark.failure else Light.failure
+        get() = if (LocalDarkMode.current) Dark.failure else Light.failure
 
-    val hairline: Dp = 0.5.dp
-    const val hairlineAlpha: Float = 0.35f
+    val warning: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalDarkMode.current) Dark.warning else Light.warning
 
-    // Shapes
-    val cardShape = RoundedCornerShape(18.dp)
+    val hairline: Dp = 1.dp
+    const val hairlineAlpha: Float = 0.45f
+
+    // Shapes: 12dp radius tokens
+    val cardShape = RoundedCornerShape(12.dp)
     val tileShape = RoundedCornerShape(8.dp)
-    val summaryShape = RoundedCornerShape(16.dp)
-    val pillShape = RoundedCornerShape(50)
+    val summaryShape = RoundedCornerShape(12.dp)
+    val pillShape = RoundedCornerShape(12.dp)
 
     val tileSize: Dp = 29.dp
     val tileInset: Dp = 41.dp // 29dp tile + 12dp spacing
@@ -135,14 +141,15 @@ object AppleTokens {
         return tile
     }
 
-    // Motion
+    // Motion: 150–220ms, one easing curve (FastOutSlowInEasing)
     object Motion {
-        val smooth: SpringSpec<Float> = spring(dampingRatio = 1.0f, stiffness = 220f)
+        val smooth: SpringSpec<Float> = spring(dampingRatio = 1.0f, stiffness = 400f)
         val snappy: SpringSpec<Float> = spring(dampingRatio = 0.88f, stiffness = 520f)
+        val scaleDone: SpringSpec<Float> = spring(dampingRatio = 0.75f, stiffness = 600f) // 150ms scale spring
         val spatial: SpringSpec<androidx.compose.ui.unit.IntSize> = spring(dampingRatio = 0.88f, stiffness = 520f)
-        val fade: TweenSpec<Float> = tween(durationMillis = 200, easing = FastOutSlowInEasing)
-        val intFade: TweenSpec<Int> = tween(durationMillis = 200, easing = FastOutSlowInEasing)
-        const val staggerDelayMs: Int = 25
+        val fade: TweenSpec<Float> = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+        val intFade: TweenSpec<Int> = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+        const val staggerDelayMs: Int = 40
     }
 
     // Typography

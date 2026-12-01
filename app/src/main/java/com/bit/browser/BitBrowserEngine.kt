@@ -227,7 +227,12 @@ object BitBrowserEngine {
     private fun handleWorkspaceRequest(path: String?): WebResourceResponse? {
         val root = activeWorkspaceDir ?: return null
         if (path.isNullOrBlank()) return null
-        val cleanPath = path.removePrefix("/").trim()
+        val cleanPath = path.removePrefix("/").trim().let {
+            when {
+                it.startsWith("workspace/") -> it.removePrefix("workspace/")
+                else -> it
+            }
+        }
         val file = File(root, cleanPath)
 
         if (!file.exists() || !file.isFile || !file.canonicalPath.startsWith(root.canonicalPath)) {
@@ -312,13 +317,20 @@ object BitBrowserEngine {
         workspaceDir: File? = null
     ): BrowserState {
         activeWorkspaceDir = workspaceDir
-        val trimmed = url.trim()
+        val trimmed = url.trim().let {
+            when {
+                it.startsWith("file:///workspace/", ignoreCase = true) -> it.removePrefix("file:///workspace/").removePrefix("/")
+                it.startsWith("/workspace/", ignoreCase = true) -> it.removePrefix("/workspace/")
+                else -> it
+            }
+        }
+        val pathWithoutQuery = trimmed.substringBefore('?').substringBefore('#')
 
         val finalUrl = when {
             trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> trimmed
             trimmed.startsWith("localhost:", ignoreCase = true) || trimmed.startsWith("127.0.0.1:", ignoreCase = true) -> "http://$trimmed"
             trimmed.equals("localhost", ignoreCase = true) || trimmed.equals("127.0.0.1", ignoreCase = true) -> "http://$trimmed"
-            workspaceDir != null && (trimmed.endsWith(".html") || trimmed.endsWith(".htm") || (!trimmed.contains(".") && !trimmed.contains(":"))) -> {
+            workspaceDir != null && (pathWithoutQuery.endsWith(".html", ignoreCase = true) || pathWithoutQuery.endsWith(".htm", ignoreCase = true) || (!trimmed.contains(".") && !trimmed.contains(":"))) -> {
                 "https://$WORKSPACE_HOST/${trimmed.removePrefix("/")}"
             }
             trimmed.contains(".") -> "https://$trimmed"
@@ -569,6 +581,58 @@ object BitBrowserEngine {
     }
 
     fun getConsoleLogs(): List<BrowserConsoleLog> = consoleLogs.toList()
+
+    fun clearLogs() {
+        consoleLogs.clear()
+    }
+
+    suspend fun getCurrentUrl(context: Context): Pair<String, String> = withContext(Dispatchers.Main) {
+        val wv = getOrCreateWebView(context)
+        (wv.url.orEmpty()) to (wv.title.orEmpty())
+    }
+
+    /**
+     * Reads clean visible article/body text from the loaded page.
+     */
+    suspend fun readPage(context: Context, maxChars: Int = 8000): String {
+        val limit = maxChars.coerceIn(500, 30_000)
+        val script = """
+            (function() {
+                try {
+                    const target = document.querySelector('main, article, [role="main"]') || document.body;
+                    if (!target) return '';
+                    const text = (target.innerText || target.textContent || '')
+                        .replace(/\r\n/g, '\n')
+                        .replace(/\n{3,}/g, '\n\n')
+                        .trim();
+                    return text.substring(0, $limit);
+                } catch (e) {
+                    return 'Error reading page: ' + String(e);
+                }
+            })();
+        """.trimIndent()
+        return evaluateJs(context, script)
+    }
+
+    /**
+     * Polls until a CSS selector matches at least one DOM element or timeout elapses.
+     */
+    suspend fun waitFor(context: Context, selector: String, timeoutMs: Long = 5000L): Pair<Boolean, BrowserState> {
+        val boundedMs = timeoutMs.coerceIn(250L, 20_000L)
+        val escaped = JSONObject.quote(selector)
+        val deadline = System.currentTimeMillis() + boundedMs
+        while (System.currentTimeMillis() < deadline) {
+            val found = evaluateJs(
+                context,
+                "(function(){ return !!document.querySelector($escaped); })();"
+            ).trim().equals("true", ignoreCase = true)
+            if (found) {
+                return true to extractState(context)
+            }
+            kotlinx.coroutines.delay(250L)
+        }
+        return false to extractState(context)
+    }
 
     /**
      * Extracts state, tags interactive elements, and gathers readable text summary.

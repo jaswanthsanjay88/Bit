@@ -45,6 +45,10 @@ class AgentRunManager @Inject constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    // Distinguishes an explicit user stop from a run being superseded by a new one,
+    // so cancellation handlers no longer mislabel both as "Stopped by user".
+    private val cancelReasons = ConcurrentHashMap<String, String>()
+    private val activeJobTurnIds = ConcurrentHashMap<String, String>()
     private val activeResumeBlocks = ConcurrentHashMap<String, suspend (turnId: String, isResuming: Boolean) -> Unit>()
     private val activeProjectRuns = ConcurrentHashMap<String, String>()
     private val runStreams = ConcurrentHashMap<String, ChatRunStream>()
@@ -99,6 +103,13 @@ class AgentRunManager @Inject constructor(
     fun markChatOpened(chatId: String) {
         activeViewedChatId = chatId
         _unreadFinishedChatIds.value = _unreadFinishedChatIds.value - chatId
+    }
+
+    fun markChatFinished(chatId: String) {
+        _activeRunChatIds.value = _activeRunChatIds.value - chatId
+        if (activeViewedChatId != chatId) {
+            _unreadFinishedChatIds.value = _unreadFinishedChatIds.value + chatId
+        }
     }
 
     fun getRunState(chatId: String): StateFlow<RunState> {
@@ -212,6 +223,9 @@ class AgentRunManager @Inject constructor(
         }
 
         // Cancel existing job if running for this chat
+        if (activeJobs.containsKey(chatId)) {
+            cancelReasons[chatId] = "superseded"
+        }
         activeJobs[chatId]?.cancel()
         activeResumeBlocks[chatId] = executeBlock
 
@@ -241,6 +255,7 @@ class AgentRunManager @Inject constructor(
 
         startForegroundService(chatTitle)
 
+        activeJobTurnIds[chatId] = turnId
         val job = scope.launch {
             try {
                 _activeRunChatIds.value = _activeRunChatIds.value + chatId
@@ -254,12 +269,21 @@ class AgentRunManager @Inject constructor(
                     )
                 }
             } catch (e: CancellationException) {
-                Log.i(TAG, "Run for chat $chatId cancelled")
-                taskControls.update(chatId) {
-                    it.copy(
-                        status = "interrupted",
-                        reason = "Stopped by user"
-                    )
+                Log.i(TAG, "Run for chat $chatId cancelled (${cancelReasons[chatId] ?: "unknown"})")
+                // A superseded run must not overwrite the record of the run that replaced it.
+                val stillOwnsRecord = taskControls.flow(chatId).value.turnId == turnId
+                if (stillOwnsRecord) {
+                    val reason = if (cancelReasons[chatId] == "user") {
+                        "Stopped by user"
+                    } else {
+                        "Interrupted"
+                    }
+                    taskControls.update(chatId) {
+                        it.copy(
+                            status = "interrupted",
+                            reason = reason
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Run for chat $chatId failed: ${e.message}", e)
@@ -275,18 +299,24 @@ class AgentRunManager @Inject constructor(
                     )
                 }
             } finally {
-                activeJobs.remove(chatId)
-                if (!projectId.isNullOrBlank()) {
-                    activeProjectRuns.remove(projectId, chatId)
-                }
-                _activeRunChatIds.value = _activeRunChatIds.value - chatId
-                val activeStream = runStreams[chatId]
-                if (activeStream != null) {
-                    activeStream.isGenerating.value = false
-                    activeStream.phase.value = com.bit.viewmodel.AgentPhase.Complete
-                }
-                if (activeJobs.isEmpty()) {
-                    stopForegroundService()
+                // Only the run that still owns the record may tear down shared state.
+                // A superseded run finishing late must not clobber the run that replaced it.
+                if (activeJobTurnIds[chatId] == turnId) {
+                    activeJobs.remove(chatId)
+                    activeJobTurnIds.remove(chatId)
+                    cancelReasons.remove(chatId)
+                    if (!projectId.isNullOrBlank()) {
+                        activeProjectRuns.remove(projectId, chatId)
+                    }
+                    _activeRunChatIds.value = _activeRunChatIds.value - chatId
+                    val activeStream = runStreams[chatId]
+                    if (activeStream != null) {
+                        activeStream.isGenerating.value = false
+                        activeStream.phase.value = com.bit.viewmodel.AgentPhase.Complete
+                    }
+                    if (activeJobs.isEmpty()) {
+                        stopForegroundService()
+                    }
                 }
             }
         }
@@ -373,6 +403,7 @@ class AgentRunManager @Inject constructor(
 
     fun stopRun(chatId: String) {
         val job = activeJobs.remove(chatId)
+        cancelReasons[chatId] = "user"
         job?.cancel()
         val stream = runStreams.remove(chatId)
         stream?.isGenerating?.value = false
@@ -387,6 +418,7 @@ class AgentRunManager @Inject constructor(
 
     fun stopAll() {
         for ((cid, job) in activeJobs) {
+            cancelReasons[cid] = "user"
             job.cancel()
             val stream = runStreams.remove(cid)
             stream?.isGenerating?.value = false

@@ -9,6 +9,10 @@ class UmsRecord internal constructor(internal val data: ByteArray) {
 
         fun create(): Builder = Builder()
         fun fromBytes(bytes: ByteArray): UmsRecord = UmsRecord(bytes)
+        fun parseFrom(bytes: ByteArray): UmsRecord? {
+            val rec = fromBytes(bytes)
+            return if (rec.isParseable) rec else null
+        }
     }
 
     class Builder {
@@ -134,6 +138,7 @@ class UmsRecord internal constructor(internal val data: ByteArray) {
 
     // Raw binary record representation
     val rawData: ByteArray get() = data
+    fun toByteArray(): ByteArray = data.copyOf()
 
     fun hasEqualBytes(other: UmsRecord): Boolean = data.contentEquals(other.data)
 

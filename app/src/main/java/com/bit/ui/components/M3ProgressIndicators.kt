@@ -238,9 +238,10 @@ fun M3WavyLinearProgressIndicator(
     activeColor: Color = MaterialTheme.colorScheme.primary,
     trackColor: Color = MaterialTheme.colorScheme.surfaceContainerHighest,
     strokeWidth: Dp = 3.5.dp,
-    waveAmplitude: Dp = 2.dp,
-    waveLength: Dp = 16.dp,
-    isIndeterminate: Boolean = false
+    waveAmplitude: Dp = 3.dp,
+    waveLength: Dp = 20.dp,
+    isIndeterminate: Boolean = false,
+    animateWave: Boolean = !com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
 ) {
     val animatedProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
@@ -248,16 +249,21 @@ fun M3WavyLinearProgressIndicator(
         label = "WavyProgressAnim"
     )
 
-    val infiniteTransition = rememberInfiniteTransition(label = "WavyPhaseAnim")
-    val phase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 2f * PI.toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "WavyPhase"
-    )
+    val phase = if (animateWave) {
+        val infiniteTransition = rememberInfiniteTransition(label = "WavyPhaseAnim")
+        val anim by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 2f * PI.toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "WavyPhase"
+        )
+        anim
+    } else {
+        0f
+    }
 
     Canvas(
         modifier = modifier
@@ -303,5 +309,41 @@ fun M3WavyLinearProgressIndicator(
                 style = Stroke(width = strokePx, cap = StrokeCap.Round)
             )
         }
+    }
+}
+
+/**
+ * Shared linear progress bar obeying [com.bit.ui.theme.LocalProgressBarStyle] (Flat vs Squiggly)
+ * and reduce-motion settings across the app.
+ */
+@Composable
+fun BitLinearProgressIndicator(
+    modifier: Modifier = Modifier,
+    progress: Float? = null,
+    activeColor: Color = MaterialTheme.colorScheme.primary,
+    trackColor: Color = MaterialTheme.colorScheme.surfaceContainerHighest
+) {
+    val style = com.bit.ui.theme.LocalProgressBarStyle.current
+    if (style == com.bit.ui.theme.ProgressBarStyle.SQUIGGLY) {
+        M3WavyLinearProgressIndicator(
+            progress = progress ?: 0.65f,
+            isIndeterminate = progress == null,
+            activeColor = activeColor,
+            trackColor = trackColor,
+            modifier = modifier
+        )
+    } else if (progress != null) {
+        androidx.compose.material3.LinearProgressIndicator(
+            progress = { progress.coerceIn(0f, 1f) },
+            color = activeColor,
+            trackColor = trackColor,
+            modifier = modifier
+        )
+    } else {
+        androidx.compose.material3.LinearProgressIndicator(
+            color = activeColor,
+            trackColor = trackColor,
+            modifier = modifier
+        )
     }
 }

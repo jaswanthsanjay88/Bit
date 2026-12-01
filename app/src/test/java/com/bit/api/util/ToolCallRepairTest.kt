@@ -5,6 +5,7 @@ import com.bit.api.ToolFunction
 import com.bit.api.ToolParameters
 import com.bit.api.ToolProperty
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -394,5 +395,63 @@ class ToolCallRepairTest {
         assertEquals(1, toolsEmitted.size)
         assertEquals("workspace_list_files", toolsEmitted[0].first)
         assertEquals("/workspace/project", org.json.JSONObject(toolsEmitted[0].second).getString("path"))
+    }
+
+    @Test
+    fun repair_unbalancedArgs_flagsTruncated() {
+        val result = ToolCallRepair.repair(
+            toolName = "write_file",
+            rawArgs = """{"path":"index.html","content":"<!DOCTYPE html>\n<style>\n  :root {"""
+        )
+        assertTrue(result is ToolCallRepair.RepairResult.Success)
+        assertTrue("cut-off args must be flagged truncated", (result as ToolCallRepair.RepairResult.Success).truncated)
+    }
+
+    @Test
+    fun repair_completeArgs_notFlaggedTruncated() {
+        val result = ToolCallRepair.repair(
+            toolName = "write_file",
+            rawArgs = """{"path":"index.html","content":"<html></html>"}"""
+        )
+        assertTrue(result is ToolCallRepair.RepairResult.Success)
+        assertFalse((result as ToolCallRepair.RepairResult.Success).truncated)
+    }
+
+    @Test
+    fun repair_writeFileWithCssBracesAndApostrophes_succeedsWithoutCorruption() {
+        val html = """
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+            <meta charset="UTF-8" />
+            <title>Tic Tac Toe</title>
+            <style>
+              :root {
+                --bg: #0f1220;
+                --panel: #1a1f36;
+              }
+              body { margin: 0; min-height: 100vh; }
+              h1 { margin: 0 0 4px; font-size: 1.6rem; }
+            </style>
+            </head>
+            <body>
+            <script>
+              statusEl.textContent = "Player X's turn";
+              const flag = True;
+            </script>
+            </body>
+            </html>
+        """.trimIndent()
+        val rawArgs = org.json.JSONObject().apply {
+            put("path", "index.html")
+            put("content", html)
+        }.toString()
+
+        val result = ToolCallRepair.repair(toolName = "write_file", rawArgs = rawArgs)
+        assertTrue("write_file CSS braces must not corrupt valid JSON", result is ToolCallRepair.RepairResult.Success)
+        val success = result as ToolCallRepair.RepairResult.Success
+        assertFalse(success.truncated)
+        assertEquals("index.html", success.jsonObject.getString("path"))
+        assertEquals(html, success.jsonObject.getString("content"))
     }
 }

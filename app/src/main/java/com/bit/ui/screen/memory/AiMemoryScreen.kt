@@ -104,64 +104,23 @@ fun AiMemoryScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            CenterAlignedTopAppBar(
-                modifier = Modifier.background(MaterialTheme.colorScheme.background),
-                title = {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "AI Long-Term Memory",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = "${allMemories.size} facts remembered",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                navigationIcon = {
-                    FilledTonalIconButton(
-                        onClick = {
-                            haptics.selection()
-                            onNavigateBack()
-                        },
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                        ),
-                        modifier = Modifier.padding(start = Standards.SpacingSm)
-                    ) {
-                        Icon(
-                            imageVector = TnIcons.ArrowLeft,
-                            contentDescription = "Back",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                },
+            com.bit.ui.components.BitHeaderRow(
+                title = "AI Long-Term Memory",
+                subtitle = "${allMemories.size} facts remembered",
+                centerTitle = true,
+                onBack = onNavigateBack,
+                backIcon = TnIcons.ArrowLeft,
+                backgroundColor = MaterialTheme.colorScheme.background,
                 actions = {
                     if (staleCount > 0) {
-                        FilledTonalIconButton(
-                            onClick = {
-                                haptics.selection()
-                                showClearStaleDialog = true
-                            },
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
-                            ),
-                            modifier = Modifier.padding(end = Standards.SpacingSm)
-                        ) {
-                            Icon(
-                                imageVector = TnIcons.Trash,
-                                contentDescription = "Clear Stale Memories",
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        }
+                        com.bit.ui.components.FloatingGlassCircleButton(
+                            icon = TnIcons.Trash,
+                            contentDescription = "Clear Stale Memories",
+                            tint = MaterialTheme.colorScheme.error,
+                            onClick = { showClearStaleDialog = true }
+                        )
                     }
-                },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
+                }
             )
         }
     ) { padding ->

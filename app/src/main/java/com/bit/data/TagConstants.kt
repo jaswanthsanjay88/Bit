@@ -192,6 +192,8 @@ object Tags {
         const val RESEARCH_TRACE = 21 // BYTES (JSON)
         const val EXECUTION_STEPS = 22 // BYTES (JSON)
         const val PARENT_ID = 23
+        const val EXECUTION_STATUS = 24 // BYTES (JSON)
+        const val TRUNCATED = 25 // VARINT: 0/1, output limit cut the answer
     }
 
 }

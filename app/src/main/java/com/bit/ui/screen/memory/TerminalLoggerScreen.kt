@@ -201,19 +201,26 @@ fun MinimalTopBar(
     onClear: () -> Unit,
     onFilterToggle: () -> Unit
 ) {
-    TopAppBar(
-        title = {
+    com.bit.ui.components.BitHeaderRow(
+        title = "logger",
+        backgroundColor = MaterialTheme.colorScheme.surface,
+        titleContent = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     "logger",
-                    fontSize = 16.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Normal,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    letterSpacing = 0.sp
+                    style = com.bit.ui.theme.singleLineUiStyle(
+                        MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 16.sp,
+                            lineHeight = 20.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Normal,
+                            letterSpacing = 0.sp
+                        )
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
                 )
 
                 Box(
@@ -277,11 +284,7 @@ fun MinimalTopBar(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-        },
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-            titleContentColor = MaterialTheme.colorScheme.onSurface
-        )
+        }
     )
 }
 

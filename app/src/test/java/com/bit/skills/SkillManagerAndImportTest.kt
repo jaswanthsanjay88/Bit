@@ -131,4 +131,25 @@ class SkillManagerAndImportTest {
         val needsApproval = tool.needsApproval(approvalArgs)
         assertEquals("Reading a skill should not require approval", false, needsApproval)
     }
+
+    @Test
+    fun testSkillDeduplicationPreventsDuplicateKeys() {
+        val skill1 = com.bit.models.Skill(
+            id = "git-nextlevelbuilder-ui-ux-pro-max-skill",
+            name = "ui-ux-pro-max-skill",
+            description = "UI UX Pro Max guidelines",
+            instructions = "Follow pro UI UX rules",
+            icon = "palette",
+            skillType = SkillType.INSTRUCTIONAL,
+            enabled = true,
+            isBuiltIn = false
+        )
+        val skill2 = skill1.copy(description = "Updated duplicate entry")
+
+        val rawListWithDuplicates = listOf(skill1, skill2, skill1)
+        val deduplicated = rawListWithDuplicates.distinctBy { it.id }
+
+        assertEquals("Deduplicated list must have exactly 1 item", 1, deduplicated.size)
+        assertEquals("git-nextlevelbuilder-ui-ux-pro-max-skill", deduplicated[0].id)
+    }
 }

@@ -61,18 +61,20 @@ fun convertToOpenAiMessages(
                         function = OpenAiRequestFunction(name = seg.toolName ?: "", arguments = seg.toolArgs ?: "{}")
                     )
                 }
+                val contentText = if (msg.text.isNotBlank()) msg.text else " "
                 entries.add(OpenAiMessage(
                     role = "assistant",
-                    content = listOf(OpenAiContentPart(type = "text", text = " ")),
+                    content = listOf(OpenAiContentPart(type = "text", text = contentText)),
                     toolCalls = toolCalls,
                     reasoningContent = thoughtContent?.ifEmpty { null }
                 ))
             } else if (msg.toolCall != null) {
                 val tc = msg.toolCall
                 val toolId = tc.toolCallId ?: buildToolCallId(tc.toolName, tc.arguments)
+                val contentText = if (msg.text.isNotBlank()) msg.text else " "
                 entries.add(OpenAiMessage(
                     role = "assistant",
-                    content = listOf(OpenAiContentPart(type = "text", text = " ")),
+                    content = listOf(OpenAiContentPart(type = "text", text = contentText)),
                     toolCalls = listOf(OpenAiRequestToolCall(
                         id = toolId,
                         function = OpenAiRequestFunction(name = tc.toolName, arguments = tc.arguments)

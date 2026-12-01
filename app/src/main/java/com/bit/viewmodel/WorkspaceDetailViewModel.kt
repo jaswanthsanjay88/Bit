@@ -263,6 +263,17 @@ class WorkspaceDetailViewModel @Inject constructor(
         return entry
     }
 
+    fun resolveFilesRoot(): java.io.File {
+        val rootName = _workspace.value?.root ?: _workspaceId.value ?: "default"
+        return repository.filesDir(rootName)
+    }
+
+    fun resolveHostFile(entryPath: String, area: WorkspaceStorageArea = _currentArea.value): java.io.File {
+        val rootName = _workspace.value?.root ?: _workspaceId.value ?: "default"
+        val base = if (area == WorkspaceStorageArea.FILES) repository.filesDir(rootName) else repository.linuxDir(rootName)
+        return java.io.File(base, entryPath.trimStart('/'))
+    }
+
     fun deleteFile(entry: WorkspaceFileEntry) {
         val id = _workspaceId.value ?: return
         viewModelScope.launch {

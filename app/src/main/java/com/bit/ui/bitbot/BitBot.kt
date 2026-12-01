@@ -164,44 +164,6 @@ internal fun DrawScope.drawPointer(x: Float, y: Float, scale: Float) {
     }
 }
 
-/**
- * Waving geometric mitten hand matching the minimalist Bit design language
- * (clean rounded palm with angled thumb bump, zero realistic claw fingers).
- */
-private fun DrawScope.handPass(outline: Boolean, fill: Color) {
-    fun rr(x: Float, y: Float, w: Float, h: Float, r: Float) {
-        if (outline) {
-            drawRoundRect(Color.Black, Offset(x, y), Size(w, h), CornerRadius(r), style = Stroke(8f), blendMode = BlendMode.Clear)
-        } else {
-            drawRoundRect(fill, Offset(x, y), Size(w, h), CornerRadius(r))
-        }
-    }
-
-    // 1. Sleek rounded mitten palm
-    rr(-16f, -44f, 32f, 48f, 16f)
-
-    // 2. Cute angled thumb bump
-    withTransform({
-        translate(-14f, -20f)
-        rotate(-38f, Offset.Zero)
-    }) {
-        rr(-7f, -12f, 14f, 24f, 7f)
-    }
-}
-
-private fun DrawScope.drawHand(progress: Float, waveDeg: Float, fill: Color) {
-    if (progress < 0.02f) return
-    val slide = (1f - progress) * 70f
-    withTransform({
-        translate(224f + slide, 224f + slide * 0.6f)
-        rotate(14f + waveDeg, Offset.Zero)
-        scale(1.2f, 1.2f, Offset.Zero)
-    }) {
-        handPass(outline = true, fill = fill)
-        handPass(outline = false, fill = fill)
-    }
-}
-
 /** Where the eyes look for the looping expressions (grid units). */
 private fun loopGaze(e: BitExpression, t: Float, phase: Float): Offset = when (e) {
     BitExpression.Searching -> Offset(sin(t) * 14f, 0f)
@@ -218,10 +180,9 @@ private fun loopGaze(e: BitExpression, t: Float, phase: Float): Offset = when (e
  * @param gaze        where to look, -1..1 on each axis (null = the expression decides).
  * @param audioLevel  0..1 mic or speaker loudness for Listening / Speaking.
  * @param statusDot   small coloured dot floating at the top-left (green = online, red = recording).
- * @param hand        force the waving hand on or off (Greeting shows it by itself).
  * @param showPointer draw a small pointer that moves and clicks (Browsing shows it by itself).
  * @param bodyScale   scale factor for the entire mascot (used in splash morphing and bounces).
- * @param margin      extra room (grid units) around the body so hand/pointer are not cropped.
+ * @param margin      extra room (grid units) around the body so pointer is not cropped.
  * @param autoBlink   whether random blinks run automatically.
  */
 @Composable
@@ -233,7 +194,6 @@ fun BitBot(
     gaze: Offset? = null,
     audioLevel: Float = 0f,
     statusDot: Color? = null,
-    hand: Boolean = expression.hand,
     showPointer: Boolean = expression == BitExpression.Browsing,
     bodyScale: Float = 1f,
     margin: Float = 0f,
@@ -246,12 +206,6 @@ fun BitBot(
         animationSpec = spring(dampingRatio = 0.7f, stiffness = 220f),
         label = "gaze",
     )
-
-    // Hand slides in and out
-    val handProgress = remember { Animatable(0f) }
-    LaunchedEffect(hand) {
-        handProgress.animateTo(if (hand) 1f else 0f, spring(dampingRatio = 0.55f, stiffness = 200f))
-    }
 
     // Random blink
     val blink = remember { Animatable(0f) }
@@ -281,7 +235,6 @@ fun BitBot(
         gaze = if (gaze != null) glance else loopGaze(expression, t, phase),
         audioLevel = audioLevel,
         statusDot = statusDot,
-        handProgress = handProgress.value,
         showPointer = showPointer,
         bodyScale = bodyScale,
         margin = margin,
@@ -306,7 +259,6 @@ fun BitBotCanvas(
     gaze: Offset = Offset.Zero,
     audioLevel: Float = 0f,
     statusDot: Color? = null,
-    handProgress: Float = 0f,
     showPointer: Boolean = false,
     bodyScale: Float = 1f,
     margin: Float = 0f,
@@ -414,9 +366,6 @@ fun BitBotCanvas(
             val bodyClip = Path().apply { addOval(Rect(center = CENTER, radius = R_BODY)) }
             clipPath(bodyClip) { drawPath(lid, body) }
 
-            // Waving hand
-            drawHand(handProgress, sin(tf) * 18f, Color.White)
-
             // Pointer that wanders and clicks
             if (showPointer) {
                 val click = if (tf > 0.8f) 0.85f else 1f
@@ -451,7 +400,6 @@ fun InteractiveBitBot(
     tint: Color? = null,
     audioLevel: Float = 0f,
     statusDot: Color? = null,
-    hand: Boolean = expression.hand,
     showPointer: Boolean = expression == BitExpression.Browsing,
     bodyScale: Float = 1f,
     margin: Float = 0f,
@@ -635,7 +583,6 @@ fun InteractiveBitBot(
             gaze = touchGaze,
             audioLevel = audioLevel,
             statusDot = statusDot,
-            hand = hand,
             showPointer = showPointer,
             bodyScale = bodyScale * physicalScale.value,
             margin = margin,

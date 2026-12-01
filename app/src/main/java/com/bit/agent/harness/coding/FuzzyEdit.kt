@@ -53,7 +53,12 @@ object FuzzyEdit {
 
         data class NotFound(
             val detail: String,
-            val nearbySnippet: String? = null
+            val nearbySnippet: String? = null,
+            val closestRegion: String? = null,
+            val startLine: Int = 1,
+            val endLine: Int = 1,
+            val startByte: Int = 0,
+            val endByte: Int = 0
         ) : Result
 
         data class Ambiguous(val count: Int) : Result
@@ -61,6 +66,25 @@ object FuzzyEdit {
 
     /** One concrete occurrence in [text]: [start] inclusive, [end] exclusive. */
     data class Match(val start: Int, val end: Int)
+
+    data class MatchingRegion(
+        val startLine: Int,
+        val endLine: Int,
+        val startByte: Int,
+        val endByte: Int,
+        val rawText: String,
+        val formattedSnippet: String
+    )
+
+    /**
+     * Strips leading line-number prefixes (e.g. " 12: ", "12 | ") if present on lines.
+     */
+    fun stripLineNumberPrefixes(input: String): String {
+        val lines = splitLines(input)
+        val prefixRegex = Regex("""^\s*\d+[:|]\s?""")
+        if (lines.none { prefixRegex.containsMatchIn(it) }) return input
+        return lines.joinToString("\n") { it.replace(prefixRegex, "") }
+    }
 
     /**
      * Replaces occurrences of [old] with [new]. Tries exact substring first,
@@ -78,23 +102,57 @@ object FuzzyEdit {
 
         // L1: same lines, ignoring trailing whitespace and line terminators.
         val l1 = findNormalized(text, old, Level.LINE_ENDINGS)
-        if (l1.isEmpty()) {
-            // L2: additionally ignore leading whitespace per line.
-            val l2 = findNormalized(text, old, Level.INDENTATION)
-            if (l2.isEmpty()) {
-                val snippet = findNearbySnippet(text, old)
-                val detail = buildString {
-                    append("Target text not found (tried exact, line-endings, and indentation tolerance).")
-                    if (snippet != null) {
-                        append("\n\n").append(snippet)
-                    }
-                    append("\nRe-read the file to inspect the latest content before editing.")
-                }
-                return Result.NotFound(detail = detail, nearbySnippet = snippet)
-            }
+        if (l1.isNotEmpty()) {
+            return finish(text, l1, old, new, replaceAll, Level.LINE_ENDINGS)
+        }
+
+        // L2: additionally ignore leading whitespace per line.
+        val l2 = findNormalized(text, old, Level.INDENTATION)
+        if (l2.isNotEmpty()) {
             return finish(text, l2, old, new, replaceAll, Level.INDENTATION)
         }
-        return finish(text, l1, old, new, replaceAll, Level.LINE_ENDINGS)
+
+        // L3: Check if old had line-number prefixes (from read_slice copy-paste)
+        val strippedOld = stripLineNumberPrefixes(old)
+        if (strippedOld != old && strippedOld.isNotBlank()) {
+            val exactStripped = findAllExact(text, strippedOld)
+            if (exactStripped.isNotEmpty()) return finish(text, exactStripped, strippedOld, new, replaceAll, Level.EXACT)
+            val l1Stripped = findNormalized(text, strippedOld, Level.LINE_ENDINGS)
+            if (l1Stripped.isNotEmpty()) return finish(text, l1Stripped, strippedOld, new, replaceAll, Level.LINE_ENDINGS)
+            val l2Stripped = findNormalized(text, strippedOld, Level.INDENTATION)
+            if (l2Stripped.isNotEmpty()) return finish(text, l2Stripped, strippedOld, new, replaceAll, Level.INDENTATION)
+        }
+
+        // Match failed across all levels. Compute closest matching region with exact bytes & line numbers.
+        val totalLines = splitLines(text).size
+        val region = findClosestMatchingRegion(text, old)
+        val snippet = region?.formattedSnippet ?: findNearbySnippet(text, old)
+
+        val detail = buildString {
+            append("Target text not found (tried exact, line-endings, and indentation tolerance).")
+            if (region != null) {
+                append("\n\nClosest matching region in file (lines ${region.startLine}..${region.endLine}, bytes ${region.startByte}..${region.endByte}):\n```\n")
+                append(region.rawText)
+                append("\n```\n\nTo retry: copy the exact lines from the code block above into target_chunk / old_str.")
+            } else if (snippet != null) {
+                append("\n\n").append(snippet)
+            }
+            if (totalLines <= 300) {
+                append("\n\nFallback: This file has only $totalLines lines (<= 300). Prefer rewriting the entire file using write_file over patching.")
+            } else {
+                append("\n\nFallback: If patching continues to fail, rewrite the file using write_file.")
+            }
+        }
+
+        return Result.NotFound(
+            detail = detail,
+            nearbySnippet = snippet,
+            closestRegion = region?.rawText,
+            startLine = region?.startLine ?: 1,
+            endLine = region?.endLine ?: 1,
+            startByte = region?.startByte ?: 0,
+            endByte = region?.endByte ?: 0
+        )
     }
 
     private fun finish(
@@ -210,6 +268,125 @@ object FuzzyEdit {
     }
 
     /**
+     * Finds the closest matching region in [text] for [old], computing exact 1-indexed
+     * lines and 0-indexed byte offsets for safe retries.
+     */
+    fun findClosestMatchingRegion(text: String, old: String): MatchingRegion? {
+        if (text.isEmpty() || old.isEmpty()) return null
+        val textLines = splitLines(text)
+        if (textLines.isEmpty()) return null
+
+        val cleanOld = stripLineNumberPrefixes(old)
+        val oldLines = splitLines(cleanOld)
+        if (oldLines.isEmpty()) return null
+
+        val starts = lineStarts(text)
+        val windowSize = oldLines.size.coerceIn(1, textLines.size)
+
+        // Find the line in text with highest substantive similarity to old
+        val targetNormLines = oldLines.map { it.trim() }.filter { it.isNotEmpty() && (it.length > 2 || it.any { c -> c.isLetterOrDigit() }) }
+        val targetTokens = oldLines.flatMap { it.trim().split(Regex("[^a-zA-Z0-9_]+")).filter { t -> t.length >= 2 } }.toSet()
+
+        val (bestAnchorLine, bestOldLineIdx) = findBestLineAnchor(textLines, targetNormLines, targetTokens)
+
+        var bestStartIdx = 0
+        var bestEndIdx = (bestStartIdx + windowSize - 1).coerceAtMost(textLines.lastIndex)
+
+        if (bestAnchorLine >= 0) {
+            val anchorOffset = bestOldLineIdx.coerceAtLeast(0)
+            bestStartIdx = (bestAnchorLine - anchorOffset).coerceIn(0, (textLines.size - windowSize).coerceAtLeast(0))
+            bestEndIdx = (bestStartIdx + windowSize - 1).coerceAtMost(textLines.lastIndex)
+        } else {
+            var bestScore = -1.0
+            for (i in 0..(textLines.size - windowSize)) {
+                val candidateSlice = textLines.subList(i, i + windowSize)
+                var score = 0.0
+                for (j in candidateSlice.indices) {
+                    val cLine = candidateSlice[j].trim()
+                    val oLine = if (j < oldLines.size) oldLines[j].trim() else ""
+                    val isSubstantive = cLine.length > 2 || cLine.any { it.isLetterOrDigit() }
+                    if (isSubstantive && cLine == oLine) {
+                        score += 100.0
+                    } else if (isSubstantive && (cLine.contains(oLine) || oLine.contains(cLine))) {
+                        score += 40.0
+                    }
+                }
+                val candidateTokens = candidateSlice.flatMap { it.trim().split(Regex("[^a-zA-Z0-9_]+")).filter { t -> t.length >= 2 } }.toSet()
+                score += targetTokens.intersect(candidateTokens).size * 20.0
+                if (score > bestScore) {
+                    bestScore = score
+                    bestStartIdx = i
+                    bestEndIdx = i + windowSize - 1
+                }
+            }
+        }
+
+        val startLineNum = bestStartIdx + 1
+        val endLineNum = bestEndIdx + 1
+        val startByte = starts.getOrElse(bestStartIdx) { 0 }
+        val endByte = if (bestEndIdx + 1 < starts.size) starts[bestEndIdx + 1] else text.length
+        val rawRegion = text.substring(startByte, endByte).trimEnd('\r', '\n')
+
+        val highlightedAnchor = if (bestAnchorLine in bestStartIdx..bestEndIdx) bestAnchorLine else bestStartIdx
+        val snippet = "Nearest matching line ${highlightedAnchor + 1}:\n" + (bestStartIdx..bestEndIdx).map { idx ->
+            val pointer = if (idx == highlightedAnchor) ">" else " "
+            val lineNum = (idx + 1).toString().padStart(4, ' ')
+            "$pointer   $lineNum | ${textLines[idx]}"
+        }.joinToString("\n")
+
+        return MatchingRegion(
+            startLine = startLineNum,
+            endLine = endLineNum,
+            startByte = startByte,
+            endByte = endByte,
+            rawText = rawRegion,
+            formattedSnippet = snippet
+        )
+    }
+
+    private fun findBestLineAnchor(
+        textLines: List<String>,
+        targetNormLines: List<String>,
+        targetTokens: Set<String>
+    ): Pair<Int, Int> {
+        var bestTextIdx = -1
+        var bestOldIdx = 0
+        var bestScore = 0.0
+        for ((i, tLineRaw) in textLines.withIndex()) {
+            val tLine = tLineRaw.trim()
+            if (tLine.isEmpty()) continue
+            for ((j, oLine) in targetNormLines.withIndex()) {
+                if (tLine == oLine) {
+                    val s = oLine.length * 10.0
+                    if (s > bestScore) {
+                        bestScore = s
+                        bestTextIdx = i
+                        bestOldIdx = j
+                    }
+                } else if (tLine.contains(oLine) || oLine.contains(tLine)) {
+                    val s = minOf(tLine.length, oLine.length) * 5.0
+                    if (s > bestScore) {
+                        bestScore = s
+                        bestTextIdx = i
+                        bestOldIdx = j
+                    }
+                } else if (targetTokens.isNotEmpty()) {
+                    val tTokens = tLine.split(Regex("[^a-zA-Z0-9_]+")).filter { it.length >= 2 }.toSet()
+                    val oTokens = oLine.split(Regex("[^a-zA-Z0-9_]+")).filter { it.length >= 2 }.toSet()
+                    val common = targetTokens.intersect(tTokens).intersect(oTokens).size
+                    val s = common * 20.0
+                    if (s > bestScore) {
+                        bestScore = s
+                        bestTextIdx = i
+                        bestOldIdx = j
+                    }
+                }
+            }
+        }
+        return Pair(bestTextIdx, bestOldIdx)
+    }
+
+    /**
      * Finds nearby context snippet in [text] when [old] fails to match.
      * Highlights the line in [text] with the highest similarity to [old].
      */
@@ -221,7 +398,6 @@ object FuzzyEdit {
         val rawLines = splitLines(old).map { it.trim() }.filter { it.isNotEmpty() }
         if (rawLines.isEmpty()) return null
 
-        // Prefer substantive code lines over single punctuation/braces
         val substantive = rawLines.filter { it.length > 2 || it.any { c -> c.isLetterOrDigit() } }
         val targetLines = if (substantive.isNotEmpty()) substantive else rawLines
 

@@ -224,6 +224,10 @@ class WriteFileTool(
             val oldText = if (existed) runCatching { target.readText() }.getOrDefault("") else ""
             AtomicFileWriter.writeText(target, content, Charsets.UTF_8)
             FileReadTracker.recordRead(target)
+            com.bit.api.debug.StreamDebugLog.log(
+                "WRITE",
+                "path=$path ws=${wsRoot.name} existed=$existed chars=${content.length} bytes=${target.length()} ok=${target.exists()}"
+            )
 
             val (added, removed) = if (!existed) {
                 (if (content.isEmpty()) 0 else content.lines().size) to 0
@@ -250,6 +254,7 @@ class WriteFileTool(
             )
         } catch (e: Exception) {
             Log.e(TAG, "write_file error: ${e.message}", e)
+            com.bit.api.debug.StreamDebugLog.log("WRITE", "NOT_APPLIED err=${e.javaClass.simpleName}: ${e.message?.take(200)}")
             ToolObservation.error("NOT applied: Failed to write file: ${e.message}", "Check path argument.", executionTimeMs = System.currentTimeMillis() - startTime)
         }
     }
@@ -472,7 +477,7 @@ class MultiEditTool(
                     is FuzzyEdit.Result.NotFound -> {
                         return ToolObservation.error(
                             "Edit #$i not found in ${target.name}",
-                            "Edit #$i failed to match text. Previous $appliedCount edits rolled back."
+                            "Edit #$i failed to match text. Previous $appliedCount edits rolled back.\n" + r.detail
                         )
                     }
                 }
@@ -901,7 +906,8 @@ class ListDirTool(
  */
 class SearchFilesTool(
     private val context: Context? = null,
-    private val rootOverride: File? = null
+    private val rootOverride: File? = null,
+    private val workspaceRepository: com.bit.repo.WorkspaceRepository? = null
 ) : AgentTool {
     companion object {
         const val NAME = "search_files"
@@ -955,6 +961,26 @@ class SearchFilesTool(
             val searchBase = if (subPath.isBlank()) wsRoot else safeResolveWorkspacePath(wsRoot, subPath)
             if (!searchBase.exists()) return ToolObservation.error("Directory not found: $subPath", "Verify search base.")
 
+            val rgOutcome = WorkspaceRipgrep.glob(
+                context = context,
+                workspaceRepository = workspaceRepository,
+                wsRoot = wsRoot,
+                searchBase = searchBase,
+                pattern = pattern,
+                maxResults = 60
+            )
+            if (rgOutcome != null) {
+                val matches = when (rgOutcome) {
+                    is WorkspaceRipgrep.SearchOutcome.Matched -> rgOutcome.lines
+                    WorkspaceRipgrep.SearchOutcome.NoMatches -> emptyList()
+                }
+                return ToolObservation.success(
+                    summary = "Found ${matches.size} files matching '$pattern'",
+                    payload = if (matches.isEmpty()) "No files matching pattern '$pattern'." else matches.joinToString("\n"),
+                    executionTimeMs = System.currentTimeMillis() - startTime
+                )
+            }
+
             val matcher = FileSystems.getDefault().getPathMatcher("glob:$pattern")
             val matches = mutableListOf<String>()
 
@@ -992,7 +1018,8 @@ class SearchFilesTool(
  */
 class GrepTool(
     private val context: Context? = null,
-    private val rootOverride: File? = null
+    private val rootOverride: File? = null,
+    private val workspaceRepository: com.bit.repo.WorkspaceRepository? = null
 ) : AgentTool {
     companion object {
         const val NAME = "grep"
@@ -1052,6 +1079,29 @@ class GrepTool(
 
             val searchBase = if (subPath.isBlank()) wsRoot else safeResolveWorkspacePath(wsRoot, subPath)
             if (!searchBase.exists()) return ToolObservation.error("Directory not found: $subPath", "Verify search base.")
+
+            val rgOutcome = WorkspaceRipgrep.grep(
+                context = context,
+                workspaceRepository = workspaceRepository,
+                wsRoot = wsRoot,
+                searchBase = searchBase,
+                pattern = query,
+                filePattern = filePat,
+                caseSensitive = caseSensitive,
+                maxResults = maxResults,
+                snippetMaxLen = 120
+            )
+            if (rgOutcome != null) {
+                val matches = when (rgOutcome) {
+                    is WorkspaceRipgrep.SearchOutcome.Matched -> rgOutcome.lines
+                    WorkspaceRipgrep.SearchOutcome.NoMatches -> emptyList()
+                }
+                return ToolObservation.success(
+                    summary = "Found ${matches.size} match(es) for '$query'",
+                    payload = if (matches.isEmpty()) "0 matches found across files." else matches.joinToString("\n"),
+                    executionTimeMs = System.currentTimeMillis() - startTime
+                )
+            }
 
             val regex = if (caseSensitive) Regex(query) else Regex(query, RegexOption.IGNORE_CASE)
             val matches = mutableListOf<String>()
@@ -1366,11 +1416,28 @@ class ShellTool(
                 val workspaces = workspaceRepository.getAll()
                 if (workspaces.isNotEmpty()) {
                     val targetId = WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()
-                    val projectRel = WorkspaceToolContext.activeProjectRelativePathProvider?.invoke().orEmpty()
+                    val projRoot = WorkspaceToolContext.activeProjectRootProvider?.invoke()
                     val activeWorkspace = if (!targetId.isNullOrBlank()) {
                         workspaces.firstOrNull { it.id == targetId } ?: workspaces.first()
+                    } else if (projRoot != null) {
+                        val projCanonical = runCatching { projRoot.canonicalPath }.getOrNull()
+                        workspaces.firstOrNull { ws ->
+                            val wsFiles = runCatching {
+                                if (ctx != null) com.bit.workspace.WorkspacePaths.root(ctx, ws.id).canonicalPath
+                                else ws.root
+                            }.getOrNull()
+                            wsFiles != null && projCanonical != null && projCanonical.startsWith(wsFiles)
+                        } ?: workspaces.maxByOrNull { it.updatedAt } ?: workspaces.first()
                     } else {
                         workspaces.maxByOrNull { it.updatedAt } ?: workspaces.first()
+                    }
+                    var projectRel = WorkspaceToolContext.activeProjectRelativePathProvider?.invoke().orEmpty()
+                    if (projectRel.isBlank() && projRoot != null && ctx != null) {
+                        projectRel = runCatching {
+                            val wsRoot = com.bit.workspace.WorkspacePaths.root(ctx, activeWorkspace.id).canonicalFile
+                            val rel = projRoot.canonicalFile.relativeTo(wsRoot).path.replace('\\', '/')
+                            if (rel.startsWith("..")) "" else rel
+                        }.getOrDefault("")
                     }
                     var result = workspaceRepository.executeCommand(
                         id = activeWorkspace.id,
@@ -1381,7 +1448,7 @@ class ShellTool(
                     // Auto-provision toolchain if developer command (node, npm, git, python) is missing
                     val cmdTokens = adaptedCmd.trim().split(Regex("\\s+"))
                     val baseCmd = cmdTokens.firstOrNull()?.removePrefix("./")?.removePrefix("/") ?: ""
-                    val isDevTool = baseCmd in setOf("node", "npm", "npx", "git", "python", "python3", "pip", "pip3")
+                    val isDevTool = baseCmd in setOf("node", "npm", "npx", "git", "python", "python3", "pip", "pip3", "rg")
                     if (isDevTool && (result.exitCode == 127 || (result.exitCode != 0 && result.stderr.contains("not found", ignoreCase = true)))) {
                         val provisioned = workspaceRepository.ensureToolchainInstalled(activeWorkspace.id)
                         if (provisioned) {
@@ -1413,7 +1480,11 @@ class ShellTool(
                 }
             }
 
-            val wsRoot = rootOverride ?: getActiveWorkspaceRoot(ctx) ?: File(".").canonicalFile
+            val wsRoot = rootOverride ?: getActiveWorkspaceRoot(ctx)
+                ?: return ToolObservation.error(
+                    "No workspace is bound to this session; shell execution is unavailable.",
+                    "Attach a project folder to this chat first."
+                )
             val pb = ProcessBuilder("sh", "-c", command)
                 .directory(wsRoot)
                 .redirectErrorStream(true)
@@ -1453,13 +1524,14 @@ class ShellTool(
  */
 class EnvStatusTool(
     private val context: Context? = null,
+    private val workspaceRepository: com.bit.repo.WorkspaceRepository? = null,
     private val rootOverride: File? = null
 ) : AgentTool {
     companion object {
         const val NAME = "env_status"
     }
 
-    override val aliases: List<String> = listOf("time_info")
+    override val aliases: List<String> = listOf("time_info", "get_system_info")
     override val group: String = "shell/environment"
     override val isDefaultExposure: Boolean = false
 
@@ -1467,7 +1539,7 @@ class EnvStatusTool(
         type = "function",
         function = ToolFunction(
             name = NAME,
-            description = "Get system status: current date/time, OS version, active workspace path, disk space, and Git availability.",
+            description = "Authoritative environment report: PRoot Linux toolchain (java, gradle, node, python, git), Android SDK status, OS, disk space, and active workspace.",
             parameters = ToolParameters(properties = emptyMap(), required = emptyList())
         )
     )
@@ -1475,11 +1547,15 @@ class EnvStatusTool(
     override suspend fun execute(argumentsJson: String): ToolObservation {
         val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z (EEEE)", Locale.US).format(Date())
         val wsRoot = rootOverride ?: getActiveWorkspaceRoot(context)
+        val wsId = WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()
         val freeBytes = wsRoot?.freeSpace ?: 0L
         val totalBytes = wsRoot?.totalSpace ?: 0L
         val hasGit = runCatching {
             ProcessBuilder("git", "--version").start().waitFor() == 0
         }.getOrDefault(false)
+        val envSummary = workspaceRepository?.let { repo ->
+            runCatching { repo.inspectEnvironmentSummary(wsId) }.getOrNull()
+        }
 
         val payload = buildString {
             appendLine("current_time: $now")
@@ -1487,10 +1563,79 @@ class EnvStatusTool(
             appendLine("device: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("workspace_root: ${wsRoot?.absolutePath ?: "unbound"}")
             appendLine("storage_free: ${WorkspacePaths.humanSize(freeBytes)} / ${WorkspacePaths.humanSize(totalBytes)}")
-            appendLine("git_available: $hasGit")
+            if (!envSummary.isNullOrBlank()) {
+                appendLine(envSummary)
+            } else {
+                appendLine("host_git_available: $hasGit")
+            }
         }.trim()
 
         return ToolObservation.success("Environment status retrieved", payload)
+    }
+}
+
+/**
+ * android_sdk_install: Install OpenJDK, Gradle, and android.jar inside PRoot (ported from AndroidHarness).
+ */
+class AndroidSdkInstallTool(
+    private val context: Context? = null,
+    private val workspaceRepository: com.bit.repo.WorkspaceRepository? = null
+) : AgentTool {
+    companion object {
+        const val NAME = "android_sdk_install"
+    }
+
+    override val group: String = "shell/environment"
+    override val requiresApproval: Boolean = true
+
+    override val definition: ToolDefinition = ToolDefinition(
+        type = "function",
+        function = ToolFunction(
+            name = NAME,
+            description = "Install OpenJDK, Gradle, and android.jar (API 33-35) inside the Linux PRoot environment for building Android APKs. Requires user approval.",
+            parameters = ToolParameters(
+                properties = mapOf(
+                    "platform" to ToolProperty(type = "integer", description = "Android API level (33, 34, or 35). Default 35."),
+                    "reason" to ToolProperty(type = "string", description = "Short explanation of why the SDK setup is needed.")
+                ),
+                required = emptyList()
+            )
+        )
+    )
+
+    override suspend fun execute(argumentsJson: String): ToolObservation {
+        val start = System.currentTimeMillis()
+        val repo = workspaceRepository ?: return ToolObservation.error(
+            "Workspace repository unavailable",
+            "Initialize workspace first."
+        )
+        val args = if (argumentsJson.isBlank()) JSONObject() else runCatching { JSONObject(argumentsJson) }.getOrDefault(JSONObject())
+        val api = args.optInt("platform", 35).coerceIn(33, 35)
+        val wsId = WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()?.takeIf { it.isNotBlank() }
+        val ws = repo.getAll().firstOrNull { it.id == wsId } ?: repo.getOrCreateWorkspace("default")
+
+        if (repo.isAndroidSdkInstalled(ws.id, api)) {
+            return ToolObservation.success(
+                "Android SDK platform $api is already installed",
+                "ANDROID_HOME=/root/android-sdk\nandroid.jar: /root/android-sdk/platforms/android-$api/android.jar",
+                executionTimeMs = System.currentTimeMillis() - start
+            )
+        }
+
+        val ok = repo.ensureAndroidSdkInstalled(ws.id, api)
+        return if (ok) {
+            ToolObservation.success(
+                "Installed OpenJDK, Gradle, and Android SDK API $api",
+                "ANDROID_HOME=/root/android-sdk\nandroid.jar ready at /root/android-sdk/platforms/android-$api/android.jar",
+                executionTimeMs = System.currentTimeMillis() - start
+            )
+        } else {
+            ToolObservation.error(
+                "Android SDK installation did not complete",
+                "Ensure the Linux PRoot rootfs is installed in Workspace settings and network is connected.",
+                executionTimeMs = System.currentTimeMillis() - start
+            )
+        }
     }
 }
 
@@ -1828,7 +1973,8 @@ class GitCommitTool(
 internal fun getActiveWorkspaceRoot(context: Context?): File? {
     val projRoot = WorkspaceToolContext.activeProjectRootProvider?.invoke()
     if (projRoot != null && projRoot.exists()) return projRoot.canonicalFile
-    val wsId = WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()
+    val wsId = WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()?.takeIf { it.isNotBlank() }
+        ?: return null
     return if (context != null) {
         WorkspacePaths.root(context, wsId).canonicalFile
     } else {

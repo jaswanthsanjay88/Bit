@@ -17,24 +17,30 @@ class AgentNotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
         val sessionId = intent.getStringExtra(EXTRA_SESSION_ID).orEmpty()
+        val targetChatId = sessionId.ifBlank { null }
 
         // Cancel the alert notification immediately on user interaction
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         notificationManager?.cancel(BitAgentService.ALERT_NOTIFICATION_ID)
+        com.bit.notification.NotificationHelper.cancelChatAlert(context, targetChatId)
 
         when (action) {
             ACTION_APPROVE -> {
-                AgentRuntimeCoordinator.handleApprove(rememberForSession = false)
+                AgentRuntimeCoordinator.handleApprove(rememberForSession = false, targetChatId = targetChatId)
             }
             ACTION_APPROVE_ALWAYS -> {
-                AgentRuntimeCoordinator.handleApprove(rememberForSession = true)
+                AgentRuntimeCoordinator.handleApprove(rememberForSession = true, targetChatId = targetChatId)
             }
             ACTION_DENY -> {
-                AgentRuntimeCoordinator.handleDeny()
+                AgentRuntimeCoordinator.handleDeny(targetChatId = targetChatId)
             }
             ACTION_STOP -> {
-                com.bit.agent.run.AgentRunManager.getInstance(context).stopAll()
-                AgentRuntimeCoordinator.handleStop()
+                if (targetChatId != null) {
+                    com.bit.agent.run.AgentRunManager.getInstance(context).stopRun(targetChatId)
+                } else {
+                    com.bit.agent.run.AgentRunManager.getInstance(context).stopAll()
+                }
+                AgentRuntimeCoordinator.handleStop(targetChatId = targetChatId)
             }
             ACTION_ANSWER -> {
                 val remoteInput = RemoteInput.getResultsFromIntent(intent)
@@ -43,7 +49,7 @@ class AgentNotificationActionReceiver : BroadcastReceiver() {
                 val answer = if (!replyText.isNullOrBlank()) replyText else buttonText.orEmpty()
 
                 if (answer.isNotBlank()) {
-                    AgentRuntimeCoordinator.handleAnswer(answer)
+                    AgentRuntimeCoordinator.handleAnswer(answer, targetChatId = targetChatId)
                 }
             }
         }

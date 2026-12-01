@@ -126,7 +126,8 @@ class RunawayLoopAndHarnessParityTest {
 
         assertEquals(AgentLoopExitReason.RATE_LIMITED, result.exitReason)
         assertTrue(result.stoppedNotice?.contains("rate limited") == true)
-        assertTrue(result.finalText.contains("rate limited"))
+        org.junit.Assert.assertFalse("Status text must never be in message content", result.finalText.contains("rate limited"))
+        assertTrue("Execution status must be Failed", result.executionStatus is com.bit.models.messages.MessageExecutionStatus.Failed)
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
@@ -160,9 +161,9 @@ class RunawayLoopAndHarnessParityTest {
 
         val result = loop.run(prompt = "run tool")
 
-        val occurrences = result.finalText.split("Stopped: tool budget reached").size - 1
-        assertEquals("Stopped notice must appear exactly once in finalText", 1, occurrences)
-        assertTrue(result.finalText.startsWith("Stopped: tool budget reached (1)."))
+        org.junit.Assert.assertFalse("Status text must never be in finalText", result.finalText.contains("Stopped: tool budget reached"))
+        assertTrue("Execution status must be Failed", result.executionStatus is com.bit.models.messages.MessageExecutionStatus.Failed)
+        assertTrue("Failed status holds reason", (result.executionStatus as com.bit.models.messages.MessageExecutionStatus.Failed).reason.contains("Stopped: tool budget reached (1)."))
     }
 
     // ─────────────────────────────────────────────────────────────────────────────

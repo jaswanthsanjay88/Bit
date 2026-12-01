@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merger version="3"><dataSet config="main" ignore_pattern="!.svn:!.git:!.ds_store:!*.scc:.*:&lt;dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"><source path="E:\BIT\bitnet-kt\src\main\jniLibs"><file name="arm64-v8a/libbitnet_engine.so" path="E:\BIT\bitnet-kt\src\main\jniLibs\arm64-v8a\libbitnet_engine.so"/></source></dataSet><dataSet config="release" ignore_pattern="!.svn:!.git:!.ds_store:!*.scc:.*:&lt;dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"><source path="E:\BIT\bitnet-kt\src\release\jniLibs"/></dataSet></merger>

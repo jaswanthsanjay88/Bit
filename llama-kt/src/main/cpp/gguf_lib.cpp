@@ -1337,7 +1337,7 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeLoadModel(
     // an explicit user choice (e.g. q4_0 to fit a 7B on 8 GB) is respected.
     const uint64_t n_params = llama_model_n_params(g_state.model);
     auto auto_kv = [&](const std::string & s) -> std::string {
-        if (s == "q8_0" && n_params > 0 && n_params < 1200000000ULL) return "f16";
+        if (s == "q8_0" && n_params > 0 && n_params < 4000000000ULL) return "f16";
         return s;
     };
     std::string eff_k = auto_kv(cacheK_s);
@@ -1773,6 +1773,7 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGenerateStream(
         if (llama_decode(g_state.ctx, sb) != 0) break;
         g_state.n_past++;
         n_generated++;
+        g_state.prev_prompt_tokens.push_back(id);
         auto ts4 = std::chrono::high_resolution_clock::now();
         g_state.last_decode_us += std::chrono::duration_cast<std::chrono::microseconds>(ts4 - ts3).count();
     }
@@ -2063,6 +2064,7 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGenerateStreamMultiTurn(
         if (llama_decode(g_state.ctx, sb) != 0) break;
         g_state.n_past++;
         n_generated++;
+        g_state.prev_prompt_tokens.push_back(id);
         auto ts4 = std::chrono::high_resolution_clock::now();
         g_state.last_decode_us += std::chrono::duration_cast<std::chrono::microseconds>(ts4 - ts3).count();
     }
@@ -4469,6 +4471,7 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeVlmGenerateStream(
         if (llama_decode(g_state.ctx, sb) != 0) break;
         g_state.n_past++;
         n_generated++;
+        g_state.prev_prompt_tokens.push_back(id);
     }
 
     // Flush remaining tokens

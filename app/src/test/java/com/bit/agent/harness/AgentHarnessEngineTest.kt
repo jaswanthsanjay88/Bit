@@ -496,49 +496,55 @@ class AgentHarnessEngineTest {
         tempFile.deleteOnExit()
         tempFile.delete() // Start absent for 'create'
 
-        val editorTool = com.bit.agent.harness.tools.StrReplaceEditorTool()
+        val prevProjectProvider = com.bit.agent.harness.tools.WorkspaceToolContext.activeProjectRootProvider
+        com.bit.agent.harness.tools.WorkspaceToolContext.activeProjectRootProvider = { tempFile.parentFile }
+        try {
+            val editorTool = com.bit.agent.harness.tools.StrReplaceEditorTool()
 
-        // 1. Create
-        val createArgs = org.json.JSONObject().apply {
-            put("command", "create")
-            put("path", tempFile.absolutePath)
-            put("file_text", "Line 1\nTarget line\nLine 3")
-        }.toString()
-        val createObs = editorTool.execute(createArgs)
-        assertEquals(ObservationStatus.SUCCESS, createObs.status)
+            // 1. Create
+            val createArgs = org.json.JSONObject().apply {
+                put("command", "create")
+                put("path", tempFile.absolutePath)
+                put("file_text", "Line 1\nTarget line\nLine 3")
+            }.toString()
+            val createObs = editorTool.execute(createArgs)
+            assertEquals(ObservationStatus.SUCCESS, createObs.status)
 
-        // 2. View
-        val viewArgs = org.json.JSONObject().apply {
-            put("command", "view")
-            put("path", tempFile.absolutePath)
-            put("view_range", org.json.JSONArray(listOf(1, 3)))
-        }.toString()
-        val viewObs = editorTool.execute(viewArgs)
-        assertEquals(ObservationStatus.SUCCESS, viewObs.status)
-        assertTrue(viewObs.payload!!.contains("Line 1"))
-        assertTrue(viewObs.payload!!.contains("Target line"))
+            // 2. View
+            val viewArgs = org.json.JSONObject().apply {
+                put("command", "view")
+                put("path", tempFile.absolutePath)
+                put("view_range", org.json.JSONArray(listOf(1, 3)))
+            }.toString()
+            val viewObs = editorTool.execute(viewArgs)
+            assertEquals(ObservationStatus.SUCCESS, viewObs.status)
+            assertTrue(viewObs.payload!!.contains("Line 1"))
+            assertTrue(viewObs.payload!!.contains("Target line"))
 
-        // 3. str_replace
-        val replaceArgs = org.json.JSONObject().apply {
-            put("command", "str_replace")
-            put("path", tempFile.absolutePath)
-            put("old_str", "Target line")
-            put("new_str", "Replaced line")
-        }.toString()
-        val replaceObs = editorTool.execute(replaceArgs)
-        assertEquals(ObservationStatus.SUCCESS, replaceObs.status)
-        assertEquals("Line 1\nReplaced line\nLine 3", tempFile.readText())
+            // 3. str_replace
+            val replaceArgs = org.json.JSONObject().apply {
+                put("command", "str_replace")
+                put("path", tempFile.absolutePath)
+                put("old_str", "Target line")
+                put("new_str", "Replaced line")
+            }.toString()
+            val replaceObs = editorTool.execute(replaceArgs)
+            assertEquals(ObservationStatus.SUCCESS, replaceObs.status)
+            assertEquals("Line 1\nReplaced line\nLine 3", tempFile.readText())
 
-        // 4. Insert
-        val insertArgs = org.json.JSONObject().apply {
-            put("command", "insert")
-            put("path", tempFile.absolutePath)
-            put("insert_line", 2)
-            put("new_str", "Inserted line")
-        }.toString()
-        val insertObs = editorTool.execute(insertArgs)
-        assertEquals(ObservationStatus.SUCCESS, insertObs.status)
-        assertEquals("Line 1\nReplaced line\nInserted line\nLine 3", tempFile.readText())
+            // 4. Insert
+            val insertArgs = org.json.JSONObject().apply {
+                put("command", "insert")
+                put("path", tempFile.absolutePath)
+                put("insert_line", 2)
+                put("new_str", "Inserted line")
+            }.toString()
+            val insertObs = editorTool.execute(insertArgs)
+            assertEquals(ObservationStatus.SUCCESS, insertObs.status)
+            assertEquals("Line 1\nReplaced line\nInserted line\nLine 3", tempFile.readText())
+        } finally {
+            com.bit.agent.harness.tools.WorkspaceToolContext.activeProjectRootProvider = prevProjectProvider
+        }
     }
 
     @Test
@@ -548,20 +554,26 @@ class AgentHarnessEngineTest {
         tempFile.writeText("Original text")
         com.bit.agent.harness.coding.FileReadTracker.recordRead(tempFile)
 
-        val editorTool = com.bit.agent.harness.tools.StrReplaceEditorTool()
+        val prevProjectProvider = com.bit.agent.harness.tools.WorkspaceToolContext.activeProjectRootProvider
+        com.bit.agent.harness.tools.WorkspaceToolContext.activeProjectRootProvider = { tempFile.parentFile }
+        try {
+            val editorTool = com.bit.agent.harness.tools.StrReplaceEditorTool()
 
-        // Conflict test: wrong expected_version fails gracefully
-        val conflictArgs = org.json.JSONObject().apply {
-            put("command", "str_replace")
-            put("path", tempFile.absolutePath)
-            put("old_str", "Original")
-            put("new_str", "Modified")
-            put("expected_version", "invalid_stale_hash_999")
-        }.toString()
+            // Conflict test: wrong expected_version fails gracefully
+            val conflictArgs = org.json.JSONObject().apply {
+                put("command", "str_replace")
+                put("path", tempFile.absolutePath)
+                put("old_str", "Original")
+                put("new_str", "Modified")
+                put("expected_version", "invalid_stale_hash_999")
+            }.toString()
 
-        val conflictObs = editorTool.execute(conflictArgs)
-        assertEquals(ObservationStatus.ERROR, conflictObs.status)
-        assertTrue(conflictObs.summary.contains("Version conflict"))
+            val conflictObs = editorTool.execute(conflictArgs)
+            assertEquals(ObservationStatus.ERROR, conflictObs.status)
+            assertTrue(conflictObs.summary.contains("Version conflict"))
+        } finally {
+            com.bit.agent.harness.tools.WorkspaceToolContext.activeProjectRootProvider = prevProjectProvider
+        }
     }
 
     @Test

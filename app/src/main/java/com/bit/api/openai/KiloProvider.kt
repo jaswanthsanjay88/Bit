@@ -2,6 +2,7 @@ package com.bit.api.openai
 
 import com.bit.api.Constants
 import com.bit.api.OpenAiChatRequest
+import com.bit.api.OpenAiReasoning
 import com.bit.api.ProviderConfig
 
 class KiloProvider : BaseOpenAiProvider() {
@@ -15,6 +16,8 @@ class KiloProvider : BaseOpenAiProvider() {
 
     override fun customizeRequest(request: OpenAiChatRequest, config: ProviderConfig): OpenAiChatRequest {
         val model = if (request.model.isBlank()) "kilo-auto/free" else request.model
-        return request.copy(model = model)
+        val reasoning = request.reasoning
+            ?: if (!config.thinkingEnabled) OpenAiReasoning(enabled = false) else null
+        return request.copy(model = model, reasoning = reasoning)
     }
 }

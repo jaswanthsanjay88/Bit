@@ -1,7 +1,9 @@
 #pragma once
 
+#include "llama-hparams.h"  // LLAMA_MAX_LAYERS
 #include "llama.h"
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -15,10 +17,14 @@ struct llama_cparams {
     uint32_t n_seq_max;
     uint32_t n_rs_seq;        // number of recurrent-state snapshots per seq for rollback
     uint32_t n_outputs_max;   // max outputs supported by the context
+    uint32_t n_outputs_max_per_seq;
     int32_t  n_threads;       // number of threads to use for generation
     int32_t  n_threads_batch; // number of threads to use for batch processing
 
     int32_t  nextn_layer_offset = 0;
+
+    // ARC-LAB: > 0: the next DECODER_MTP graph drafts this many tokens in one graph (llama_set_mtp_chain)
+    uint32_t mtp_chain_n = 0;
 
     float rope_freq_base;
     float rope_freq_scale;
@@ -34,6 +40,16 @@ struct llama_cparams {
     bool embeddings;
     bool embeddings_nextn;        // also extract the hidden state before the final output norm
     bool embeddings_nextn_masked; // extract for only rows where batch.logits != 0
+
+    // multi-layer hidden-state tap (EAGLE3 / dspark target-feature reuse)
+    // when n_capture_layers > 0 the model graph concatenates the per-layer output
+    // of each layer in capture_layer_idx[0..n_capture_layers) along dim0 and the
+    // context exposes it per position as a row of width [n_capture_layers * n_embd].
+    // the order of capture_layer_idx defines the concatenation order.
+    bool                                  embeddings_capture = false;
+    uint32_t                              n_capture_layers   = 0;
+    std::array<int32_t, LLAMA_MAX_LAYERS> capture_layer_idx  = {};
+
     bool causal_attn;
     bool offload_kqv;
     bool flash_attn;

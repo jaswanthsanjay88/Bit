@@ -78,7 +78,11 @@ internal fun AssistantMessageFooter(
     isAgentMode: Boolean = false,
     onEdit: ((Messages) -> Unit)? = null,
     versionInfo: MessageVersionInfo? = null,
-    onSelectVersion: ((String) -> Unit)? = null
+    onSelectVersion: ((String) -> Unit)? = null,
+    feedbackVote: Int = 0,
+    onFeedbackVote: ((Int) -> Unit)? = null,
+    sources: kotlinx.collections.immutable.ImmutableList<com.bit.ui.run.WebSource> = kotlinx.collections.immutable.persistentListOf(),
+    onOpenSources: (() -> Unit)? = null
 ) {
     val showMetrics = remember(message.decodingMetrics) {
         val m = message.decodingMetrics
@@ -98,19 +102,23 @@ internal fun AssistantMessageFooter(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (showMetrics) {
-            message.decodingMetrics?.let { metrics ->
-                MetricsDisplay(metrics, message.memoryMetrics)
+        // Debug stats (tokens/sec, token counts, cache, memory) are hidden from the main stream
+        // in agent runs and placed behind Summary Details (BIT v2 Mandatory fixes).
+        if (!isAgentMode && message.toolChainSteps.isNullOrEmpty()) {
+            if (showMetrics) {
+                message.decodingMetrics?.let { metrics ->
+                    MetricsDisplay(metrics, message.memoryMetrics)
+                }
             }
-        }
-        if (showImageMetrics) {
-            message.imageMetrics?.let { metrics ->
-                ImageMetricsDisplay(metrics)
+            if (showImageMetrics) {
+                message.imageMetrics?.let { metrics ->
+                    ImageMetricsDisplay(metrics)
+                }
             }
-        }
-        if (showMemoryMetrics && !showMetrics) {
-            message.memoryMetrics?.let { metrics ->
-                MemoryMetricsDisplay(metrics)
+            if (showMemoryMetrics && !showMetrics) {
+                message.memoryMetrics?.let { metrics ->
+                    MemoryMetricsDisplay(metrics)
+                }
             }
         }
         if (isTextContent && message.content.content.isNotEmpty()) {
@@ -132,7 +140,11 @@ internal fun AssistantMessageFooter(
                     isAgentMode = isAgentMode,
                     onEdit = onEdit,
                     versionInfo = versionInfo,
-                    onSelectVersion = onSelectVersion
+                    onSelectVersion = onSelectVersion,
+                    feedbackVote = feedbackVote,
+                    onFeedbackVote = onFeedbackVote,
+                    sources = sources,
+                    onOpenSources = onOpenSources
                 )
             }
         }
@@ -147,7 +159,7 @@ internal fun SmallActionButton(
     onClick: () -> Unit,
     contentDescription: String = "Action button",
     modifier: Modifier = Modifier,
-    tint: Color = Glass.TextMuted,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     enabled: Boolean = true
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -168,7 +180,7 @@ internal fun SmallActionButton(
 
     val iconColor by androidx.compose.animation.animateColorAsState(
         targetValue = if (!enabled) {
-            Glass.TextMuted.copy(alpha = 0.55f)
+            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
         } else if (isActive) {
             MaterialTheme.colorScheme.primary
         } else {
@@ -222,8 +234,13 @@ internal fun MessageActionRow(
     isAgentMode: Boolean = false,
     onEdit: ((Messages) -> Unit)? = null,
     versionInfo: MessageVersionInfo? = null,
-    onSelectVersion: ((String) -> Unit)? = null
+    onSelectVersion: ((String) -> Unit)? = null,
+    feedbackVote: Int = 0,
+    onFeedbackVote: ((Int) -> Unit)? = null,
+    sources: kotlinx.collections.immutable.ImmutableList<com.bit.ui.run.WebSource> = kotlinx.collections.immutable.persistentListOf(),
+    onOpenSources: (() -> Unit)? = null
 ) {
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var showCopied by remember { mutableStateOf(false) }
@@ -239,7 +256,7 @@ internal fun MessageActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // 1. Copy Action
@@ -250,7 +267,7 @@ internal fun MessageActionRow(
                 showCopied = true
             },
             contentDescription = "Copy",
-            tint = if (showCopied) MaterialTheme.colorScheme.primary else Glass.TextMuted
+            tint = if (showCopied) MaterialTheme.colorScheme.primary else mutedColor
         )
 
         // 2. Speaker (TTS) Action
@@ -264,7 +281,7 @@ internal fun MessageActionRow(
                 }
             },
             contentDescription = "Speak",
-            tint = if (isPlaying || isSynthesizing) MaterialTheme.colorScheme.primary else Glass.TextMuted
+            tint = if (isPlaying || isSynthesizing) MaterialTheme.colorScheme.primary else mutedColor
         )
 
         // 3. Regenerate Action
@@ -273,15 +290,19 @@ internal fun MessageActionRow(
                 icon = TnIcons.Refresh,
                 onClick = { if (isRegenerateEnabled) onRegenerate() },
                 contentDescription = "Regenerate",
-                tint = Glass.TextMuted,
+                tint = mutedColor,
                 enabled = isRegenerateEnabled
             )
         }
 
-        // 4. Agora / ChatGPT style Version Pager (< 1 / 2 >)
-        if (versionInfo != null && versionInfo.totalVersions > 1 && onSelectVersion != null) {
+        val hasVersions = versionInfo != null && versionInfo.totalVersions > 1 && onSelectVersion != null
+        val hasSourcesSummary = sources.isNotEmpty() && onOpenSources != null
+        if (hasVersions || hasSourcesSummary) {
             Spacer(Modifier.weight(1f))
-            val curr = versionInfo.currentVersion
+        }
+
+        if (hasVersions) {
+            val curr = versionInfo!!.currentVersion
             val total = versionInfo.totalVersions
             val siblings = versionInfo.siblingIds
             com.bit.ui.components.VersionPager(
@@ -289,14 +310,21 @@ internal fun MessageActionRow(
                 totalVersions = total,
                 onPrevious = {
                     if (curr > 1 && curr - 2 in siblings.indices) {
-                        onSelectVersion(siblings[curr - 2])
+                        onSelectVersion!!(siblings[curr - 2])
                     }
                 },
                 onNext = {
                     if (curr < total && curr in siblings.indices) {
-                        onSelectVersion(siblings[curr])
+                        onSelectVersion!!(siblings[curr])
                     }
                 }
+            )
+        }
+
+        if (hasSourcesSummary) {
+            com.bit.ui.run.SourcesSummaryActionPill(
+                sources = sources,
+                onClick = onOpenSources!!
             )
         }
     }

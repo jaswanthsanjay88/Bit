@@ -50,7 +50,7 @@ fun labelForTool(tool: String): String = when (tool.lowercase().trim()) {
     else -> if (tool.startsWith("mcp_")) "Using ${tool.removePrefix("mcp_")}" else "Running $tool"
 }
 
-enum class StepStatus { Running, Waiting, Done, Failed, Cancelled }
+enum class StepStatus { Queued, Running, Waiting, Done, Failed, Cancelled }
 
 /**
  * Invariant I1: Segmented Turn Model.
@@ -152,7 +152,8 @@ data class ToolStep(
     val endedAt: Long? = null,
     val repeatCount: Int = 1,
     val argsHash: Int = 0,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val rawArgs: String = ""
 ) {
     val summary: String? get() = output ?: error
     val success: Boolean get() = status != StepStatus.Failed
@@ -174,6 +175,7 @@ data class TurnUi(
     val reasoning: String = "",
     val steps: List<ToolStep> = emptyList(),
     val answer: String = "",
+    val reasoningTokens: Int = 0,
     val finished: Boolean = false,
     val thinkMs: Long = 0L,
     val expanded: Boolean = false,
@@ -264,7 +266,8 @@ data class TurnUi(
                     tool = event.tool,
                     status = StepStatus.Running,
                     startedAt = System.currentTimeMillis(),
-                    argsHash = callHash
+                    argsHash = callHash,
+                    rawArgs = event.rawArgs
                 )
             }
             val isFileOp = event.tool.contains("write_file", ignoreCase = true) ||

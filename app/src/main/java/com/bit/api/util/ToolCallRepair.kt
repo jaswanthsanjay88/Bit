@@ -20,7 +20,12 @@ import org.json.JSONObject
 object ToolCallRepair {
 
     sealed class RepairResult {
-        data class Success(val repairedJson: String, val jsonObject: JSONObject) : RepairResult()
+        data class Success(
+            val repairedJson: String,
+            val jsonObject: JSONObject,
+            /** True when the raw arguments were unbalanced (cut off by the output limit) and were auto-closed. */
+            val truncated: Boolean = false
+        ) : RepairResult()
         data class Failure(
             val reason: String,
             val missingField: String? = null,
@@ -59,33 +64,36 @@ object ToolCallRepair {
         // 2. Extract first balanced JSON object or array if surrounded by prose
         val balanced = extractFirstBalancedJson(unfenced) ?: unfenced
 
-        // 3. Repair common JSON syntax errors (trailing commas, quotes, Python literals, truncation)
-        val repairedSyntax = repairSyntax(balanced)
-
-        // 4. Parse into JSONObject (support XML parameter blocks or JSON)
+        // 3. Parse strictly FIRST; only apply syntax repair if direct strict parsing fails.
+        // Running regex repair unconditionally corrupts valid CSS/JS/code inside string values!
+        var truncatedArgs = false
         val parsedJson = if (unfenced.startsWith("<") && (unfenced.contains("<parameter") || unfenced.contains("<param") || unfenced.contains("<arg") || unfenced.contains("</"))) {
             parseXmlParameters(unfenced)
         } else {
-            try {
-                if (repairedSyntax.startsWith("[")) {
-                    // If it's a raw array, check if schema has a single array parameter or wrap in array
-                    val arr = JSONArray(repairedSyntax)
-                    val arrayPropName = schema?.function?.parameters?.properties?.entries
-                        ?.firstOrNull { it.value.type.equals("array", ignoreCase = true) }?.key ?: "items"
-                    JSONObject().put(arrayPropName, arr)
-                } else {
-                    JSONObject(repairedSyntax)
-                }
-            } catch (e: Exception) {
-                // Attempt auto-close of truncated JSON
-                val autoClosed = autoCloseTruncatedJson(repairedSyntax)
+            parseStrictJsonOrNull(balanced, schema) ?: run {
+                val repairedSyntax = repairSyntax(balanced)
                 try {
-                    JSONObject(autoClosed)
-                } catch (_: Exception) {
-                    return RepairResult.Failure(
-                        reason = "Could not parse JSON arguments for '$toolName': ${e.message}",
-                        rawSnippet = rawArgs.take(300)
-                    )
+                    parseStrictJsonOrNull(repairedSyntax, schema)
+                        ?: if (repairedSyntax.startsWith("[")) {
+                            val arr = JSONArray(repairedSyntax)
+                            val arrayPropName = schema?.function?.parameters?.properties?.entries
+                                ?.firstOrNull { it.value.type.equals("array", ignoreCase = true) }?.key ?: "items"
+                            JSONObject().put(arrayPropName, arr)
+                        } else {
+                            JSONObject(repairedSyntax)
+                        }
+                } catch (e: Exception) {
+                    // Arguments are unbalanced: cut off by the output limit. Auto-close so the
+                    // call can still be understood, but flag it so callers never execute it.
+                    val autoClosed = autoCloseTruncatedJson(repairedSyntax)
+                    try {
+                        JSONObject(autoClosed).also { truncatedArgs = true }
+                    } catch (_: Exception) {
+                        return RepairResult.Failure(
+                            reason = "Could not parse JSON arguments for '$toolName': ${e.message}",
+                            rawSnippet = rawArgs.take(300)
+                        )
+                    }
                 }
             }
         }
@@ -188,7 +196,7 @@ object ToolCallRepair {
             }
         }
 
-        return RepairResult.Success(parsedJson.toString(), parsedJson)
+        return RepairResult.Success(parsedJson.toString(), parsedJson, truncated = truncatedArgs)
     }
 
     /**
@@ -267,35 +275,31 @@ object ToolCallRepair {
         return input.substring(startIdx)
     }
 
+    private fun parseStrictJsonOrNull(raw: String, schema: ToolDefinition?): JSONObject? {
+        val trimmed = raw.trim()
+        if (!JsonRepair.isValidStrictJson(trimmed)) return null
+        return try {
+            if (trimmed.startsWith("[")) {
+                val arr = JSONArray(trimmed)
+                val arrayPropName = schema?.function?.parameters?.properties?.entries
+                    ?.firstOrNull { it.value.type.equals("array", ignoreCase = true) }?.key ?: "items"
+                JSONObject().put(arrayPropName, arr)
+            } else {
+                JSONObject(trimmed)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /**
-     * Repairs trailing commas, single quotes, smart quotes, and Python literals.
+     * Repairs trailing commas, single quotes, smart quotes, and Python literals
+     * without corrupting string literal contents.
      */
     fun repairSyntax(raw: String): String {
-        var s = raw.trim()
+        val s = raw.trim()
         if (s.isEmpty()) return "{}"
-
-        // 1. Normalize smart quotes
-        s = s.replace('“', '"').replace('”', '"')
-            .replace('‘', '\'').replace('’', '\'')
-
-        // 2. Remove trailing commas before } or ]
-        s = s.replace(Regex(""",\s*([}\]])"""), "$1")
-
-        // 3. Convert Python literals outside quotes
-        s = s.replace(Regex("""\bTrue\b"""), "true")
-            .replace(Regex("""\bFalse\b"""), "false")
-            .replace(Regex("""\bNone\b"""), "null")
-
-        // 4. Quote unquoted keys (e.g. { path: "..." } -> { "path": "..." })
-        s = s.replace(Regex("""([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*:"""), "$1\"$2\":")
-
-        // 5. Single quote replacement where safe
-        s = JsonRepair.repair(s)
-
-        // 6. Second pass for trailing commas that might have appeared
-        s = s.replace(Regex(""",\s*([}\]])"""), "$1")
-
-        return s
+        return JsonRepair.repair(s)
     }
 
     /**
@@ -374,8 +378,7 @@ object ToolCallRepair {
         val balanced = extractFirstBalancedJson(unfenced)
         if (balanced != null) {
             try {
-                val repaired = repairSyntax(balanced)
-                val obj = JSONObject(repaired)
+                val obj = parseStrictJsonOrNull(balanced, null) ?: JSONObject(repairSyntax(balanced))
                 var name = obj.optString("name").ifBlank {
                     obj.optString("tool").ifBlank {
                         obj.optString("action")

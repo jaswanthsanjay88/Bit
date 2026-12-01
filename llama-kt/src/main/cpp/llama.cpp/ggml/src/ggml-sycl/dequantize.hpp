@@ -47,6 +47,39 @@ static __dpct_inline__ void dequantize_q2_0(const void *vx, const int64_t ib,
 #endif // GGML_SYCL_F16
 }
 
+// Trit of element e (0..127) in a PTQ1_0 block: 16 bytes x 5, 8 bytes x 5, then 2 qh bytes x 4.
+static __dpct_inline__ int ptq1_0_trit(const uint8_t * qs, const uint8_t * qh, const int e) {
+    uint32_t v;
+    int      t;
+    if (e < 80) {
+        v = qs[e % 16];
+        t = e / 16;
+    } else if (e < 120) {
+        v = qs[16 + (e - 80) % 8];
+        t = (e - 80) / 8;
+    } else {
+        v = qh[(e - 120) % 2];
+        t = (e - 120) / 2;
+    }
+    for (int i = 0; i < t; ++i) {
+        v = (v * 3) & 0xFF;
+    }
+    return (int) ((v * 3) >> 8);
+}
+
+// ARC-LAB: f32 output whatever GGML_SYCL_F16 says, for GET_ROWS (MTP chain draft-token embeddings). (trit - 1) * d
+// with d widened from fp16 is exact in f32 (the product of 0 / +-1 and d), so the rows match the CPU's
+// dequantize_row_ptq1_0 bit for bit.
+static __dpct_inline__ void dequantize_ptq1_0_f32(const void *vx, const int64_t ib,
+                                                  const int iqs, float &v0, float &v1) {
+    const block_ptq1_0 * x = (const block_ptq1_0 *) vx;
+
+    const float d = (float) x[ib].d;
+
+    v0 = (float) (ptq1_0_trit(x[ib].qs, x[ib].qh, iqs + 0) - 1) * d;
+    v1 = (float) (ptq1_0_trit(x[ib].qs, x[ib].qh, iqs + 1) - 1) * d;
+}
+
 static __dpct_inline__ void dequantize_q4_0(const void *vx, const int64_t ib,
                                             const int iqs, dfloat2 &v) {
     const block_q4_0 * x = (const block_q4_0 *) vx;
@@ -121,6 +154,59 @@ static __dpct_inline__ void dequantize_q1_0(const void *vx, const int64_t ib,
 
     v.x() = (2 * bit_0 - 1) * d;
     v.y() = (2 * bit_1 - 1) * d;
+}
+
+static __dpct_inline__ int ptq1_0_trit(const block_ptq1_0 * x, const int e) {
+    uint8_t b;
+    int n;
+    if (e < 80) {
+        b = x->qs[e & 15];
+        n = e >> 4;
+    } else if (e < 120) {
+        const int t = e - 80;
+        b = x->qs[16 + (t & 7)];
+        n = t >> 3;
+    } else {
+        const int t = e - 120;
+        b = x->qh[t & 1];
+        n = t >> 1;
+    }
+
+    uint32_t v = b;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        if (i < n) {
+            v = (v * 3) & 0xFF;
+        }
+    }
+    return (int) ((v * 3) >> 8) - 1;
+}
+
+static __dpct_inline__ void dequantize_ptq1_0(const void * vx, const int64_t ib,
+                                              const int iqs, dfloat2 & v) {
+    const block_ptq1_0 * x = (const block_ptq1_0 *) vx;
+    const dfloat d = x[ib].d;
+
+    v.x() = ptq1_0_trit(&x[ib], iqs + 0) * d;
+    v.y() = ptq1_0_trit(&x[ib], iqs + 1) * d;
+}
+
+static __dpct_inline__ void dequantize_pq2_0(const void * vx, const int64_t ib,
+                                             const int iqs, dfloat2 & v) {
+    const block_pq2_0 * x = (const block_pq2_0 *) vx;
+    const dfloat d = x[ib].d;
+
+    const int byte_index_0 = iqs / 4;
+    const int bit_offset_0 = (iqs % 4) * 2;
+
+    const int byte_index_1 = (iqs + 1) / 4;
+    const int bit_offset_1 = ((iqs + 1) % 4) * 2;
+
+    const int c0 = (x[ib].qs[byte_index_0] >> bit_offset_0) & 0x3;
+    const int c1 = (x[ib].qs[byte_index_1] >> bit_offset_1) & 0x3;
+
+    v.x() = (c0 - 1) * d;
+    v.y() = (c1 - 1) * d;
 }
 
 static __dpct_inline__ void dequantize_q4_1(const void *vx, const int64_t ib,
@@ -941,6 +1027,47 @@ static void dequantize_block_q2_K(const void * __restrict__ vx, dst_t * __restri
     y[32] = dall * (x[i].scales[is+2] & 0xF) * ((q >> 4) & 3) - dmin * (x[i].scales[is+2] >> 4);
 #endif
 
+}
+
+template<typename dst_t>
+static void dequantize_block_q2_K_reorder(const void * __restrict__ vx, dst_t * __restrict__ yy,
+                                          const sycl::nd_item<3> & item_ct1, int64_t n_blocks) {
+#if QK_K == 256
+    const int64_t i = item_ct1.get_group(2);
+    if (i >= n_blocks) {
+        return;
+    }
+
+    const uint8_t * base          = static_cast<const uint8_t *>(vx);
+    const size_t    qs_offset     = i * (QK_K / 4);
+    const size_t    scales_offset = n_blocks * (QK_K / 4) + i * (QK_K / 16);
+    const size_t    dm_offset     = n_blocks * (QK_K / 4) + n_blocks * (QK_K / 16) + i * sizeof(ggml_half2);
+
+    const uint8_t *     qs     = base + qs_offset;
+    const uint8_t *     scales = base + scales_offset;
+    const ggml_half2 * dm     = reinterpret_cast<const ggml_half2 *>(base + dm_offset);
+
+    const int64_t tid = item_ct1.get_local_id(2);
+    const int64_t n    = tid / 32;
+    const int64_t l    = tid - 32 * n;
+    const int64_t is   = 8 * n + l / 16;
+
+    const uint8_t q = qs[32 * n + l];
+    dst_t * y = yy + i * QK_K + 128 * n;
+
+    const float dall = (*dm)[0];
+    const float dmin = (*dm)[1];
+    y[l+ 0] = dall * (scales[is+0] & 0xF) * ((q >> 0) & 3) - dmin * (scales[is+0] >> 4);
+    y[l+32] = dall * (scales[is+2] & 0xF) * ((q >> 2) & 3) - dmin * (scales[is+2] >> 4);
+    y[l+64] = dall * (scales[is+4] & 0xF) * ((q >> 4) & 3) - dmin * (scales[is+4] >> 4);
+    y[l+96] = dall * (scales[is+6] & 0xF) * ((q >> 6) & 3) - dmin * (scales[is+6] >> 4);
+#else
+    GGML_UNUSED(vx);
+    GGML_UNUSED(yy);
+    GGML_UNUSED(item_ct1);
+    GGML_UNUSED(n_blocks);
+    GGML_ABORT("Q2_K reorder dequantize not supported for QK_K != 256");
+#endif
 }
 
 template<typename dst_t>

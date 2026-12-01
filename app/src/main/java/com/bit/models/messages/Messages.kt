@@ -29,8 +29,35 @@ data class Messages(
     val agentPlan: String? = null,
     val agentSummary: String? = null,
     val researchTrace: com.bit.agent.harness.model.ResearchTrace? = null,
-    val interrupted: Boolean = false
+    val interrupted: Boolean = false,
+    val truncated: Boolean = false,
+    val executionStatus: MessageExecutionStatus? = null
 )
+
+@Serializable
+sealed interface MessageExecutionStatus {
+    @Serializable
+    data object Streaming : MessageExecutionStatus
+
+    @Serializable
+    data class ToolRunning(val toolName: String) : MessageExecutionStatus
+
+    @Serializable
+    data class Retrying(val attempt: Int) : MessageExecutionStatus
+
+    @Serializable
+    data class Failed(val reason: String) : MessageExecutionStatus
+
+    @Serializable
+    data class Cancelled(val by: CancellationOrigin) : MessageExecutionStatus
+}
+
+@Serializable
+enum class CancellationOrigin {
+    User,
+    System,
+    NewMessage
+}
 
 @Serializable
 data class ToolChainStepData(

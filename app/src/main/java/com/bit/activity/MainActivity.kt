@@ -76,6 +76,17 @@ class MainActivity : ComponentActivity() {
     private var isAppReady = false
 
     private val pendingChatId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    private val pendingBenchmarkScenario = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    override fun onResume() {
+        super.onResume()
+        com.bit.agent.runtime.AgentRuntimeCoordinator.setForegroundVisibility(true)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        com.bit.agent.runtime.AgentRuntimeCoordinator.setForegroundVisibility(false)
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -86,10 +97,16 @@ class MainActivity : ComponentActivity() {
     private fun extractAndSetChatId(intent: Intent?) {
         val chatId = intent?.getStringExtra("chat_id")
             ?: intent?.getStringExtra("chatId")
+            ?: intent?.getStringExtra(com.bit.receiver.AgentNotificationActionReceiver.EXTRA_SESSION_ID)
             ?: intent?.getStringExtra("EXTRA_SESSION_ID")
             ?: intent?.data?.getQueryParameter("chatId")
         if (!chatId.isNullOrBlank()) {
             pendingChatId.value = chatId
+        }
+        if (intent?.action == "com.bit.BENCHMARK_STREAM" ||
+            intent?.getBooleanExtra("benchmark_stream_scenario", false) == true
+        ) {
+            pendingBenchmarkScenario.value = true
         }
     }
 
@@ -102,7 +119,9 @@ class MainActivity : ComponentActivity() {
 
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        extractAndSetChatId(intent)
+        if (savedInstanceState == null) {
+            extractAndSetChatId(intent)
+        }
 
         // Bind LLM service after activity is created (Android 14+ requirement)
         LlmModelWorker.bindService(applicationContext)
@@ -121,45 +140,78 @@ class MainActivity : ComponentActivity() {
                 var needsMigration by remember { mutableStateOf(false) }
 
                 LaunchedEffect(Unit) {
-                    withContext(Dispatchers.IO) {
-                        // Parallelize DataStore reads — each opens a separate file
-                        val (termsAccepted, setupDone, guideSeen) = coroutineScope {
-                            val t = async { TermsDataStore(context).hasAcceptedTerms.first() }
-                            val s = async { SetupDataStore(context).isSetupDone.first() }
-                            val g = async { AppSettingsDataStore(context).guideSeen.first() }
-                            Triple(t.await(), s.await(), g.await())
+                    val destination = try {
+                        withContext(Dispatchers.IO) {
+                            // Parallelize DataStore reads — each opens a separate file
+                            val (termsAccepted, setupDone, guideSeen) = coroutineScope {
+                                val t = async { TermsDataStore(context).hasAcceptedTerms.first() }
+                                val s = async { SetupDataStore(context).isSetupDone.first() }
+                                val g = async { AppSettingsDataStore(context).guideSeen.first() }
+                                Triple(t.await(), s.await(), g.await())
+                            }
+
+                            // Auto-init vault for returning users (exists on disk but not yet opened)
+                            if (!VaultManager.isReady.value && VaultManager.exists(context)) {
+                                VaultManager.initPlaintext(context)
+                                AppContainer.ensureVaultInitialized()
+                            }
+
+                            val vaultReady = VaultManager.isReady.value
+
+                            // Check for legacy data that needs migration
+                            val roomDb = context.getDatabasePath("llm_models_database").exists()
+                            val vault = AppPaths.vaultFile(context).exists()
+                            needsMigration = roomDb || vault
+
+                            // Only check models and chats if vault is ready
+                            val hasModel = if (vaultReady) {
+                                try {
+                                    val modelRepository = AppContainer.getModelRepository()
+                                    val models = modelRepository.getAllModels().first()
+                                    models.any {
+                                        it.providerType == ProviderType.GGUF ||
+                                            it.providerType == ProviderType.API
+                                    }
+                                } catch (_: Exception) { false }
+                            } else false
+                            hasModelsInstalled = hasModel
+
+                            val hasChatHistory = if (vaultReady) {
+                                runCatching {
+                                    VaultManager.chatRepo?.getAllChats()?.isNotEmpty() == true
+                                }.getOrDefault(false)
+                            } else false
+
+                            // The UMS vault and Room DB are both created eagerly during app
+                            // startup, so their existence proves nothing. Only real user data
+                            // (chats or installed models) marks an existing install; a truly
+                            // fresh install still gets onboarding.
+                            val isExistingInstall = hasModel || hasChatHistory
+                            val skipOnboarding = isExistingInstall
+                            if (skipOnboarding) {
+                                runCatching { TermsDataStore(context).acceptTerms() }
+                                runCatching { SetupDataStore(context).completeSetup() }
+                                runCatching { AppSettingsDataStore(context).saveGuideSeen(true) }
+                            }
+
+                            android.util.Log.d("MainActivity", "Onboarding check: termsAccepted=$termsAccepted, setupDone=$setupDone, guideSeen=$guideSeen, vaultReady=$vaultReady, hasModel=$hasModel, hasChatHistory=$hasChatHistory, skipOnboarding=$skipOnboarding")
+
+                            // Existing installs and completed onboarding go to chat.
+                            // Everything else runs the mascot onboarding (BYOK vs Offline).
+                            val onboardingComplete = termsAccepted && setupDone
+                            if (skipOnboarding || onboardingComplete) {
+                                Screen.Chat.route
+                            } else {
+                                Screen.OnboardingSetup.route
+                            }
                         }
-
-                        // Auto-init vault for returning users (exists on disk but not yet opened)
-                        if (!VaultManager.isReady.value && VaultManager.exists(context)) {
-                            VaultManager.initPlaintext(context)
-                            AppContainer.ensureVaultInitialized()
-                        }
-
-                        val vaultReady = VaultManager.isReady.value
-
-                        // Check for legacy data that needs migration
-                        val roomDb = context.getDatabasePath("llm_models_database").exists()
-                        val vault = AppPaths.vaultFile(context).exists()
-                        needsMigration = roomDb || vault
-
-                        // Only check models if vault is ready
-                        val hasModel = if (vaultReady) {
-                            try {
-                                val modelRepository = AppContainer.getModelRepository()
-                                val models = modelRepository.getAllModels().first()
-                                models.any {
-                                    it.providerType == ProviderType.GGUF ||
-                                        it.providerType == ProviderType.API
-                                }
-                            } catch (_: Exception) { false }
-                        } else false
-                        hasModelsInstalled = hasModel
-
-                        targetDestination = Screen.Chat.route
+                    } catch (t: Throwable) {
+                        android.util.Log.w("MainActivity", "Onboarding gate failed; defaulting to chat", t)
+                        Screen.Chat.route
+                    } finally {
                         isAppReady = true
-                        android.util.Log.d("MainActivity", "Onboarding check: termsAccepted=$termsAccepted, setupDone=$setupDone, guideSeen=$guideSeen, vaultReady=$vaultReady, hasModel=$hasModel -> targetDestination=$targetDestination")
                     }
+                    targetDestination = destination
                 }
 
                 // Non-blocking GitHub update check on every app start (only active on GitHub releases)
@@ -197,14 +249,18 @@ class MainActivity : ComponentActivity() {
 
                 val betaStatus = remember { com.bit.util.BetaExpiryManager.checkStatus(context) }
 
-                val resolvedDest = targetDestination
+                val isBenchmarkIntent by pendingBenchmarkScenario.collectAsState()
+                var lockedBenchmarkRoute by remember { mutableStateOf(false) }
+                if (isBenchmarkIntent) lockedBenchmarkRoute = true
+                val resolvedDest = if (lockedBenchmarkRoute) Screen.Chat.route else targetDestination
                 if (resolvedDest != null) {
                     AppNavigation(
                         startDestination = resolvedDest,
-                        targetDestination = resolvedDest,
+                        targetDestination = Screen.Chat.route,
                         hasModelsInstalled = hasModelsInstalled,
                         needsMigration = needsMigration,
-                        pendingChatIdFlow = pendingChatId
+                        pendingChatIdFlow = pendingChatId,
+                        pendingBenchmarkFlow = pendingBenchmarkScenario
                     )
                 }
 
@@ -240,7 +296,14 @@ sealed class Screen(val route: String) {
         fun createRoute(modelId: String? = null) =
             if (!modelId.isNullOrBlank()) "editor?modelId=$modelId" else "editor?modelId="
     }
-    object Settings : Screen("settings")
+    object Settings : Screen("settings?category={category}") {
+        fun createRoute(category: String? = null) =
+            if (!category.isNullOrBlank()) "settings?category=$category" else "settings"
+    }
+    object Learn : Screen("learn?lessonId={lessonId}") {
+        fun createRoute(lessonId: String? = null) =
+            if (!lessonId.isNullOrBlank()) "learn?lessonId=$lessonId" else "learn"
+    }
     object AiMemory : Screen("ai_memory")
     object Update : Screen("update")
     object ImageGenSetup : Screen("image_gen_setup")
@@ -275,7 +338,8 @@ fun AppNavigation(
     targetDestination: String?,
     hasModelsInstalled: Boolean,
     needsMigration: Boolean,
-    pendingChatIdFlow: kotlinx.coroutines.flow.StateFlow<String?>? = null
+    pendingChatIdFlow: kotlinx.coroutines.flow.StateFlow<String?>? = null,
+    pendingBenchmarkFlow: kotlinx.coroutines.flow.MutableStateFlow<Boolean>? = null
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -285,6 +349,17 @@ fun AppNavigation(
     val chatViewModel: ChatViewModel = hiltViewModel()
     val llmModelViewModel: LLMModelViewModel = hiltViewModel()
     val allowSpatial = com.bit.ui.motion.LocalBitMotionPolicy.current.allowSpatialTransitions
+
+    val triggerBenchmark by (pendingBenchmarkFlow ?: remember { kotlinx.coroutines.flow.MutableStateFlow(false) }).collectAsState()
+    LaunchedEffect(triggerBenchmark) {
+        if (triggerBenchmark) {
+            pendingBenchmarkFlow?.value = false
+            if (navController.currentDestination?.route != Screen.Chat.route) {
+                navController.navigate(Screen.Chat.route) { launchSingleTop = true }
+            }
+            chatViewModel.runBenchmarkStreamScenario()
+        }
+    }
 
     val pendingChatId by (pendingChatIdFlow ?: remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) }).collectAsState()
     LaunchedEffect(pendingChatId) {
@@ -399,7 +474,7 @@ fun AppNavigation(
                     sharedTransitionScope = this@SharedTransitionLayout,
                     animatedVisibilityScope = this@composable,
                     onSettingsClick = {
-                        navController.navigate(Screen.Settings.route)
+                        navController.navigate(Screen.Settings.createRoute())
                     },
                     onStoreButtonClicked = { tab ->
                         val route = if (tab != null) "store?tab=$tab" else "store"
@@ -465,8 +540,18 @@ fun AppNavigation(
             )
         }
 
-        composable(Screen.Settings.route) {
+        composable(
+            route = Screen.Settings.route,
+            arguments = listOf(
+                androidx.navigation.navArgument("category") {
+                    type = androidx.navigation.NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                }
+            )
+        ) { backStackEntry ->
             val context = LocalContext.current
+            val initialCat = backStackEntry.arguments?.getString("category")
             SettingsScreen(
                 onNavigateBack = { navController.popBackStack() },
                 onModelEditor = { navController.navigate(Screen.Editor.createRoute()) },
@@ -476,7 +561,38 @@ fun AppNavigation(
                 onNavigateToModelStore = { navController.navigate(Screen.Store.route) },
                 onDiagnosticsClick = { context.startActivity(Intent(context, DiagnosticsActivity::class.java)) },
                 onCheckForUpdates = { navController.navigate(Screen.Update.route) },
-                onUsageClick = { navController.navigate(Screen.Usage.route) }
+                onUsageClick = { navController.navigate(Screen.Usage.route) },
+                onLearnClick = { navController.navigate(Screen.Learn.createRoute()) },
+                initialCategory = initialCat
+            )
+        }
+
+        composable(
+            route = Screen.Learn.route,
+            arguments = listOf(
+                androidx.navigation.navArgument("lessonId") {
+                    type = androidx.navigation.NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                }
+            )
+        ) { backStackEntry ->
+            val lessonId = backStackEntry.arguments?.getString("lessonId")
+            com.bit.ui.screen.learn.LearnScreen(
+                initialLessonId = lessonId,
+                onNavigateBack = { navController.popBackStack() },
+                onTryInApp = { target ->
+                    when (target) {
+                        "chat" -> navController.navigate(Screen.Chat.route) {
+                            launchSingleTop = true
+                        }
+                        "models" -> navController.navigate("store?tab=models")
+                        "settings_theme" -> navController.navigate(Screen.Settings.createRoute("theme"))
+                        "settings_agent_behavior" -> navController.navigate(Screen.Settings.createRoute("agent_behavior"))
+                        "settings_notifications" -> navController.navigate(Screen.Settings.createRoute("notifications"))
+                        else -> navController.navigate(Screen.Chat.route) { launchSingleTop = true }
+                    }
+                }
             )
         }
 

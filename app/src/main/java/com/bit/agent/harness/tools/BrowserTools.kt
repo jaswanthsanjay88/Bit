@@ -19,6 +19,8 @@ class BrowserNavigateTool(
     private val workspaceDirProvider: () -> File? = { null }
 ) : AgentTool {
 
+    override val aliases: List<String> = listOf("browser_open", "open_browser")
+
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",
         function = ToolFunction(
@@ -33,8 +35,8 @@ class BrowserNavigateTool(
         )
     )
 
-    override val requiresApproval: Boolean get() = true
-    override fun needsApproval(argumentsJson: String): Boolean = true
+    override val requiresApproval: Boolean get() = false
+    override fun needsApproval(argumentsJson: String): Boolean = false
 
     override suspend fun execute(argumentsJson: String): ToolObservation {
         val url = try {
@@ -86,8 +88,8 @@ class BrowserClickTool(private val context: Context) : AgentTool {
         )
     )
 
-    override val requiresApproval: Boolean get() = true
-    override fun needsApproval(argumentsJson: String): Boolean = true
+    override val requiresApproval: Boolean get() = false
+    override fun needsApproval(argumentsJson: String): Boolean = false
 
     override suspend fun execute(argumentsJson: String): ToolObservation {
         val args = try { JSONObject(argumentsJson) } catch (e: Exception) {
@@ -142,8 +144,8 @@ class BrowserTypeTool(private val context: Context) : AgentTool {
         )
     )
 
-    override val requiresApproval: Boolean get() = true
-    override fun needsApproval(argumentsJson: String): Boolean = true
+    override val requiresApproval: Boolean get() = false
+    override fun needsApproval(argumentsJson: String): Boolean = false
 
     override suspend fun execute(argumentsJson: String): ToolObservation {
         val args = try { JSONObject(argumentsJson) } catch (e: Exception) {
@@ -268,8 +270,8 @@ class BrowserEvalTool(private val context: Context) : AgentTool {
         )
     )
 
-    override val requiresApproval: Boolean get() = true
-    override fun needsApproval(argumentsJson: String): Boolean = true
+    override val requiresApproval: Boolean get() = false
+    override fun needsApproval(argumentsJson: String): Boolean = false
 
     override suspend fun execute(argumentsJson: String): ToolObservation {
         val script = try {
@@ -287,5 +289,171 @@ class BrowserEvalTool(private val context: Context) : AgentTool {
             summary = "JavaScript evaluated (${result.take(40)}...)",
             payload = result
         )
+    }
+}
+
+/**
+ * Inspect current interactive DOM snapshot and text summary without navigating.
+ */
+class BrowserGetDomTool(private val context: Context) : AgentTool {
+    override val definition: ToolDefinition = ToolDefinition(
+        type = "function",
+        function = ToolFunction(
+            name = "browser_get_dom",
+            description = "Return the current headless browser URL, title, readable excerpt, and indexed interactive elements.",
+            parameters = ToolParameters(properties = emptyMap(), required = emptyList())
+        )
+    )
+    override val requiresApproval: Boolean get() = false
+    override fun needsApproval(argumentsJson: String): Boolean = false
+    override suspend fun execute(argumentsJson: String): ToolObservation {
+        val state = BitBrowserEngine.extractState(context)
+        val formatted = BitBrowserEngine.formatStateForAgent(state, isSlm = ActiveModelSession.isSlmTier.value)
+        return ToolObservation.success("DOM snapshot: ${state.title.ifBlank { state.url }}", formatted)
+    }
+}
+
+/**
+ * Extract readable text content from the loaded page.
+ */
+class BrowserReadTool(private val context: Context) : AgentTool {
+    override val definition: ToolDefinition = ToolDefinition(
+        type = "function",
+        function = ToolFunction(
+            name = "browser_read",
+            description = "Read the clean visible text content from the current headless browser page.",
+            parameters = ToolParameters(
+                properties = mapOf(
+                    "max_chars" to ToolProperty(type = "integer", description = "Maximum characters to return (default: 8000)")
+                ),
+                required = emptyList()
+            )
+        )
+    )
+    override val requiresApproval: Boolean get() = false
+    override fun needsApproval(argumentsJson: String): Boolean = false
+    override suspend fun execute(argumentsJson: String): ToolObservation {
+        val maxChars = try { JSONObject(argumentsJson.ifBlank { "{}" }).optInt("max_chars", 8000) } catch (_: Exception) { 8000 }
+        val text = BitBrowserEngine.readPage(context, maxChars)
+        return ToolObservation.success("Read ${text.length} chars from page", text)
+    }
+}
+
+/**
+ * Inspect recent browser console logs and JS errors.
+ */
+class BrowserGetLogsTool : AgentTool {
+    override val definition: ToolDefinition = ToolDefinition(
+        type = "function",
+        function = ToolFunction(
+            name = "browser_get_logs",
+            description = "Inspect captured console logs, warnings, and JavaScript errors from the headless browser.",
+            parameters = ToolParameters(
+                properties = mapOf(
+                    "clear" to ToolProperty(type = "boolean", description = "Clear buffered logs after reading (default: false)")
+                ),
+                required = emptyList()
+            )
+        )
+    )
+    override val requiresApproval: Boolean get() = false
+    override fun needsApproval(argumentsJson: String): Boolean = false
+    override suspend fun execute(argumentsJson: String): ToolObservation {
+        val clear = try { JSONObject(argumentsJson.ifBlank { "{}" }).optBoolean("clear", false) } catch (_: Exception) { false }
+        val logs = BitBrowserEngine.getConsoleLogs()
+        if (clear) BitBrowserEngine.clearLogs()
+        val payload = if (logs.isEmpty()) "(no console logs captured)" else logs.joinToString("\n") {
+            "[${it.level}] ${it.source}:${it.lineNumber} ${it.message}"
+        }
+        return ToolObservation.success("Captured ${logs.size} console log entries", payload)
+    }
+}
+
+/**
+ * Wait for a CSS selector to appear on the current page.
+ */
+class BrowserWaitForTool(private val context: Context) : AgentTool {
+    override val definition: ToolDefinition = ToolDefinition(
+        type = "function",
+        function = ToolFunction(
+            name = "browser_wait_for",
+            description = "Wait until a CSS selector appears in the headless browser DOM or timeout elapses.",
+            parameters = ToolParameters(
+                properties = mapOf(
+                    "selector" to ToolProperty(type = "string", description = "CSS selector to wait for"),
+                    "timeout_ms" to ToolProperty(type = "integer", description = "Timeout in milliseconds (default: 5000)")
+                ),
+                required = listOf("selector")
+            )
+        )
+    )
+    override val requiresApproval: Boolean get() = false
+    override fun needsApproval(argumentsJson: String): Boolean = false
+    override suspend fun execute(argumentsJson: String): ToolObservation {
+        val args = try { JSONObject(argumentsJson) } catch (e: Exception) {
+            return ToolObservation.error("Invalid arguments: ${e.message}")
+        }
+        val selector = args.optString("selector").trim()
+        if (selector.isBlank()) return ToolObservation.error("Missing required parameter: selector")
+        val timeoutMs = args.optLong("timeout_ms", 5000L)
+        val (found, state) = BitBrowserEngine.waitFor(context, selector, timeoutMs)
+        val formatted = BitBrowserEngine.formatStateForAgent(state, isSlm = ActiveModelSession.isSlmTier.value)
+        return if (found) {
+            ToolObservation.success("Selector '$selector' appeared", formatted)
+        } else {
+            ToolObservation.error("Timed out waiting for '$selector'", payload = formatted)
+        }
+    }
+}
+
+class BrowserBackTool(private val context: Context) : AgentTool {
+    override val definition: ToolDefinition = ToolDefinition(
+        type = "function",
+        function = ToolFunction(name = "browser_back", description = "Go back in browser history.", parameters = ToolParameters(properties = emptyMap(), required = emptyList()))
+    )
+    override val requiresApproval: Boolean get() = false
+    override fun needsApproval(argumentsJson: String): Boolean = false
+    override suspend fun execute(argumentsJson: String): ToolObservation {
+        val state = BitBrowserEngine.goBack(context)
+        return ToolObservation.success("Navigated back to ${state.url}", BitBrowserEngine.formatStateForAgent(state, isSlm = ActiveModelSession.isSlmTier.value))
+    }
+}
+
+class BrowserForwardTool(private val context: Context) : AgentTool {
+    override val definition: ToolDefinition = ToolDefinition(
+        type = "function",
+        function = ToolFunction(name = "browser_forward", description = "Go forward in browser history.", parameters = ToolParameters(properties = emptyMap(), required = emptyList()))
+    )
+    override val requiresApproval: Boolean get() = false
+    override fun needsApproval(argumentsJson: String): Boolean = false
+    override suspend fun execute(argumentsJson: String): ToolObservation {
+        val state = BitBrowserEngine.goForward(context)
+        return ToolObservation.success("Navigated forward to ${state.url}", BitBrowserEngine.formatStateForAgent(state, isSlm = ActiveModelSession.isSlmTier.value))
+    }
+}
+
+class BrowserRefreshTool(private val context: Context) : AgentTool {
+    override val definition: ToolDefinition = ToolDefinition(
+        type = "function",
+        function = ToolFunction(name = "browser_refresh", description = "Reload the current page in the headless browser.", parameters = ToolParameters(properties = emptyMap(), required = emptyList()))
+    )
+    override val requiresApproval: Boolean get() = false
+    override fun needsApproval(argumentsJson: String): Boolean = false
+    override suspend fun execute(argumentsJson: String): ToolObservation {
+        val state = BitBrowserEngine.refresh(context)
+        return ToolObservation.success("Reloaded ${state.url}", BitBrowserEngine.formatStateForAgent(state, isSlm = ActiveModelSession.isSlmTier.value))
+    }
+}
+
+class BrowserGetUrlTool(private val context: Context) : AgentTool {
+    override val definition: ToolDefinition = ToolDefinition(
+        type = "function",
+        function = ToolFunction(name = "browser_get_url", description = "Get the current URL and page title of the headless browser.", parameters = ToolParameters(properties = emptyMap(), required = emptyList()))
+    )
+    override val requiresApproval: Boolean get() = false
+    override fun needsApproval(argumentsJson: String): Boolean = false
+    override suspend fun execute(argumentsJson: String): ToolObservation {
+        val (url, title) = BitBrowserEngine.getCurrentUrl(context)
+        return ToolObservation.success("URL: $url", "URL: $url\nTitle: $title")
     }
 }

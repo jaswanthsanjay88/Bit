@@ -1,0 +1,9 @@
+com.bit.bitnet.bitnet-kt-pngs-0 E:\BIT\bitnet-kt\build\generated\res\pngs\debug
+com.bit.bitnet.bitnet-kt-updated_navigation_xml-1 E:\BIT\bitnet-kt\build\generated\updated_navigation_xml\debug
+com.bit.bitnet.bitnet-kt-mergeDebugResources-2 E:\BIT\bitnet-kt\build\intermediates\incremental\debug\mergeDebugResources\merged.dir
+com.bit.bitnet.bitnet-kt-mergeDebugResources-3 E:\BIT\bitnet-kt\build\intermediates\incremental\debug\mergeDebugResources\stripped.dir
+com.bit.bitnet.bitnet-kt-debug-4 E:\BIT\bitnet-kt\build\intermediates\merged_res\debug\mergeDebugResources
+com.bit.bitnet.bitnet-kt-debug-5 E:\BIT\bitnet-kt\build\intermediates\packaged_res\debug\packageDebugResources
+com.bit.bitnet.bitnet-kt-debug-6 E:\BIT\bitnet-kt\src\debug\res
+com.bit.bitnet.bitnet-kt-main-7 E:\BIT\bitnet-kt\src\main\res
+gradleHome-0 C:\Users\jaswa\.gradle

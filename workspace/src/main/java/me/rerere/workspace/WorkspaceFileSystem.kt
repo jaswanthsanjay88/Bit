@@ -69,10 +69,33 @@ class WorkspaceFileSystem(
         return candidate
     }
 
+    fun createFolder(root: File, path: String): WorkspaceFileEntry {
+        require(path.isNotBlank() && path != ".") { "Cannot create root directory" }
+        val dir = resolvePath(root, path)
+        require(!dir.exists()) { "Directory or file already exists: $path" }
+        require(dir.mkdirs()) { "Failed to create directory: $path" }
+        return dir.toEntry(root)
+    }
+
     fun delete(root: File, path: String, recursive: Boolean = false): Boolean {
-        require(path.isNotBlank() && path != ".") { "Refusing to delete workspace root" }
+        val trimmed = path.trim().replace('\\', '/').trimStart('/')
+        require(trimmed.isNotBlank() && trimmed != ".") { "Refusing to delete workspace root" }
+        val normalizedLower = trimmed.lowercase()
+        require(normalizedLower != ".git" && !normalizedLower.startsWith(".git/")) {
+            "Refusing to delete .git directory"
+        }
+        require(!normalizedLower.contains(".shadowgit")) {
+            "Refusing to delete ShadowGit directory"
+        }
+
         val file = resolvePath(root, path)
-        if (!file.exists()) return false
+        if (!file.exists() && !Files.isSymbolicLink(file.toPath())) return false
+
+        // If it's a symlink, delete the link itself without following into target
+        if (Files.isSymbolicLink(file.toPath())) {
+            return Files.deleteIfExists(file.toPath())
+        }
+
         return if (file.isDirectory) {
             require(recursive) { "Directory delete requires recursive = true" }
             file.deleteRecursively()
@@ -172,21 +195,54 @@ class WorkspaceFileSystem(
 
     private fun resolvePath(root: File, path: String): File {
         root.mkdirs()
-        val normalized = path
+        val raw = path.trim()
+        require(!raw.contains('\u0000')) { "Path contains invalid character" }
+        require(!raw.startsWith("~")) { "Tilde path is not permitted: $path" }
+
+        val rootRealPath = try {
+            root.toPath().toRealPath()
+        } catch (e: Exception) {
+            root.canonicalFile.toPath()
+        }
+
+        val normalized = raw
             .replace('\\', '/')
-            .trim()
             .trimStart('/')
             .ifBlank { "." }
-        require(!normalized.contains('\u0000')) { "Path contains invalid character" }
 
-        val rootFile = root.canonicalFile
-        val target = if (normalized == ".") rootFile else File(rootFile, normalized).canonicalFile
-        val rootPath = rootFile.path
-        val targetPath = target.path
-        require(targetPath == rootPath || targetPath.startsWith(rootPath + File.separator)) {
+        val targetFile = if (normalized == ".") {
+            root.canonicalFile
+        } else {
+            val candidate = File(normalized)
+            if (candidate.isAbsolute) {
+                candidate
+            } else {
+                File(root, normalized)
+            }
+        }
+
+        // Walk up to nearest existing parent for realPath resolution
+        var checkFile: File? = targetFile
+        while (checkFile != null && !checkFile.exists()) {
+            checkFile = checkFile.parentFile
+        }
+        val existingFile = checkFile ?: root
+        val existingRealPath = try {
+            existingFile.toPath().toRealPath()
+        } catch (e: Exception) {
+            existingFile.canonicalFile.toPath()
+        }
+
+        require(existingRealPath.startsWith(rootRealPath)) {
             "Path escapes workspace root: $path"
         }
-        return target
+
+        val canonicalTarget = targetFile.canonicalFile
+        val canonicalRoot = root.canonicalFile
+        require(canonicalTarget == canonicalRoot || canonicalTarget.path.startsWith(canonicalRoot.path + File.separator)) {
+            "Path escapes workspace root: $path"
+        }
+        return canonicalTarget
     }
 
     fun resolve(root: File, path: String): File = resolvePath(root, path)

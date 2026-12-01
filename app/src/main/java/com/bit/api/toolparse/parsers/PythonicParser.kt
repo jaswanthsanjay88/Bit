@@ -24,10 +24,20 @@ class PythonicParser : ToolCallParser {
     private val buffer = StringBuilder()
 
     companion object {
+        private const val IDENT = """[a-zA-Z_][a-zA-Z0-9_]*"""
         private val WRAPPER_START = Regex("""<\|?tool_call_start\|?>""", RegexOption.IGNORE_CASE)
         private val WRAPPER_END = Regex("""<\|?tool_call_end\|?>""", RegexOption.IGNORE_CASE)
-        private val CALL_PATTERN = Regex("""(?:<\|?tool_call_start\|?>\s*)?\[?([a-zA-Z_][a-zA-Z0-9_]*)\s*\((.*?)\)\]?(?:\s*<\|?tool_call_end\|?>)?""", RegexOption.DOT_MATCHES_ALL)
-        private val SNIFF_REGEX = Regex("""(?:<\|?tool_call_start\|?>|\[?[a-zA-Z_][a-zA-Z0-9_]*\s*\(.*?\))""", RegexOption.DOT_MATCHES_ALL)
+        // A bare `name(...)` is only a tool call when at line start with at least one
+        // `key=value` assignment (never `==`, `!=`, etc.); otherwise prose like
+        // "ids (old==new)" or "an AI (minimax) opponent" would be stripped from visible text.
+        private val CALL_PATTERN = Regex(
+            """(?:<\|?tool_call_start\|>\s*(?:\[\s*($IDENT)\s*\(([^)]*)\)\s*]|($IDENT)\s*\((\s*$IDENT\s*=(?!=)[^)]*)\))|\[\s*($IDENT)\s*\(([^)]*)\)\s*]|(?:^|\n)\s*($IDENT)\s*\((\s*$IDENT\s*=(?!=)[^)]*)\))(?:\s*<\|?tool_call_end\|?>)?""",
+            RegexOption.DOT_MATCHES_ALL
+        )
+        private val SNIFF_REGEX = Regex(
+            """<\|?tool_call_start\|>|\[\s*$IDENT\s*\([^)]*\)\s*]|(?:^|\n)\s*$IDENT\s*\(\s*$IDENT\s*=(?!=)""",
+            RegexOption.DOT_MATCHES_ALL
+        )
 
         fun parseArguments(inner: String): String {
             val obj = JSONObject()
@@ -85,8 +95,12 @@ class PythonicParser : ToolCallParser {
             if (start > 0) {
                 events.add(ParseEvent.TextDelta(buffer.substring(0, start)))
             }
-            val name = match.groupValues[1].trim()
-            val inner = match.groupValues[2].trim()
+            val name = listOf(1, 3, 5, 7).firstNotNullOfOrNull { idx ->
+                match.groupValues.getOrNull(idx)?.takeIf { it.isNotBlank() }
+            }.orEmpty().trim()
+            val inner = listOf(2, 4, 6, 8).firstNotNullOfOrNull { idx ->
+                match.groupValues.getOrNull(idx)?.takeIf { it.isNotBlank() }
+            }.orEmpty().trim()
             val args = parseArguments(inner)
             val id = "call_${UUID.randomUUID().toString().take(6)}"
             events.add(ParseEvent.ToolStart(id, name))

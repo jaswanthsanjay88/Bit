@@ -1,6 +1,18 @@
 package com.bit.ui.screen.settings
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import com.bit.api.free.FreeModelCatalog
+import com.bit.mcp.McpStatus
+import com.bit.ui.theme.ColorMode
+import com.bit.ui.theme.findBitPresetTheme
+import com.bit.worker.ActiveModelSession
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -19,6 +31,8 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.OutlinedTextField
@@ -27,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +60,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.AltRoute
@@ -66,7 +82,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.bit.ui.components.GuardedAnimatedContent
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -81,10 +96,15 @@ import com.bit.plugins.PluginManager
 import com.bit.service.ModelDownloadService
 import com.bit.ui.components.ActionButton
 import com.bit.ui.components.GlassCard
+import com.bit.ui.components.GlassElevation
 import com.bit.ui.components.GlassSectionCard
 import com.bit.ui.components.GlassDivider
+import com.bit.ui.components.GlassSurface
+import com.bit.ui.components.resolveEffectiveGlassMode
 import com.bit.ui.icons.TnIcons
+import com.bit.ui.motion.LocalBitMotionPolicy
 import com.bit.ui.theme.Glass
+import com.bit.ui.theme.GlassEffectMode
 import com.bit.viewmodel.SettingsViewModel
 import com.bit.stt.SherpaSTTEngine
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -95,226 +115,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Surface
 import com.bit.ui.screen.model_config.ConfigEditorPanel
-
-data class SettingsSearchEntry(
-    val title: String,
-    val description: String,
-    val categoryId: String,
-    val categoryName: String,
-    val icon: androidx.compose.ui.graphics.vector.ImageVector,
-    val keywords: List<String> = emptyList()
-)
-
-val SETTINGS_SEARCH_INDEX = listOf(
-    SettingsSearchEntry(
-        title = "Usage & Statistics",
-        description = "Model activity, token counts, estimated cost, cache hit rate & AI code changes",
-        categoryId = "usage",
-        categoryName = "Agents & Tools",
-        icon = TnIcons.Gauge,
-        keywords = listOf("usage", "stats", "statistics", "tokens", "token", "cost", "price", "cache", "code changes", "lines added", "lines removed", "requests", "by model")
-    ),
-    SettingsSearchEntry(
-        title = "Agent Behavior & Safety Mode",
-        description = "Harness approval permissions, message queueing mid-turn vs direct send, and autonomy controls",
-        categoryId = "agent_behavior",
-        categoryName = "Agents & Tools",
-        icon = androidx.compose.material.icons.Icons.Outlined.Tune,
-        keywords = listOf("queue", "steering", "steer", "agent", "behavior", "mid-turn", "follow-up", "busy", "interrupt", "direct send", "after task", "approval", "permission", "turbo", "safety", "mode")
-    ),
-    SettingsSearchEntry(
-        title = "Todo & Task Lists",
-        description = "Claude-style progressive checklist, strike-through completion, and inline task cards",
-        categoryId = "chat",
-        categoryName = "Responses & Chat",
-        icon = androidx.compose.material.icons.Icons.Default.Checklist,
-        keywords = listOf("todo", "tasks", "checklist", "strike-through", "in_progress", "todo_write")
-    ),
-    SettingsSearchEntry(
-        title = "Automations & Scheduled Tasks",
-        description = "Periodic tasks, WorkManager scheduling, battery constraints, and execution limits",
-        categoryId = "automations",
-        categoryName = "Agents & Tools",
-        icon = androidx.compose.material.icons.Icons.Default.Schedule,
-        keywords = listOf("automation", "scheduled", "cron", "workmanager", "battery", "limits", "background")
-    ),
-    SettingsSearchEntry(
-        title = "ShadowGit & Revert Checkpoints",
-        description = "Instant undo of turn edits, file and folder restoration from git snapshots",
-        categoryId = "workspaces",
-        categoryName = "Agents & Tools",
-        icon = androidx.compose.material.icons.Icons.Default.Restore,
-        keywords = listOf("shadowgit", "git", "snapshot", "rollback", "undo", "revert", "diff", "turn edits")
-    ),
-    SettingsSearchEntry(
-        title = "Appearance & Theming",
-        description = "Color mode, dynamic Monet colors, preset palettes, fonts, and live font scaling",
-        categoryId = "theme",
-        categoryName = "General Settings",
-        icon = TnIcons.Palette,
-        keywords = listOf("theme", "color", "dark", "light", "dynamic", "monet", "font", "typography", "scale", "manrope", "google sans", "palette")
-    ),
-    SettingsSearchEntry(
-        title = "Linux Workspaces",
-        description = "Manage isolated Linux PRoot containers, file sandboxes, and interactive terminal",
-        categoryId = "workspaces",
-        categoryName = "Agents & Tools",
-        icon = Icons.Default.Terminal,
-        keywords = listOf("workspace", "linux", "proot", "terminal", "rootfs", "ubuntu", "alpine", "shell", "bash", "pty")
-    ),
-    SettingsSearchEntry(
-        title = "Model Benchmark & Evaluation",
-        description = "Evaluate local GGUF models on TTFT latency, tokens/sec, and BFCL tool calling accuracy",
-        categoryId = "benchmark",
-        categoryName = "Device & Storage",
-        icon = TnIcons.Gauge,
-        keywords = listOf("benchmark", "eval", "bfcl", "speed", "ttft", "tokens", "latency", "accuracy", "tools", "gguf")
-    ),
-    SettingsSearchEntry(
-        title = "Installed Models",
-        description = "Configure LLMs, context lengths, and model parameters",
-        categoryId = "services",
-        categoryName = "Services & Models",
-        icon = TnIcons.Sparkles,
-        keywords = listOf("llm", "gguf", "onnx", "load", "model", "temperature", "top_k", "top_p", "parameters")
-    ),
-    SettingsSearchEntry(
-        title = "RAG Embeddings Setup",
-        description = "Configure document search embedding models and RAG indexing",
-        categoryId = "services",
-        categoryName = "Services & Models",
-        icon = TnIcons.Folder,
-        keywords = listOf("rag", "embedding", "document", "pdf", "search", "retrieval")
-    ),
-    SettingsSearchEntry(
-        title = "Hugging Face Access Token",
-        description = "Authenticate with Hugging Face to download gated models",
-        categoryId = "services",
-        categoryName = "Services & Models",
-        icon = Icons.Default.Key,
-        keywords = listOf("hf", "token", "huggingface", "api", "auth", "login", "gated")
-    ),
-    SettingsSearchEntry(
-        title = "Streaming Responses",
-        description = "Stream tokens in real-time as they are generated by the model",
-        categoryId = "chat",
-        categoryName = "Responses & Chat",
-        icon = Icons.AutoMirrored.Filled.Chat,
-        keywords = listOf("stream", "streaming", "tokens", "realtime", "generation", "typing")
-    ),
-    SettingsSearchEntry(
-        title = "Chat Memory",
-        description = "Maintain conversation history and context across chat sessions",
-        categoryId = "chat",
-        categoryName = "Responses & Chat",
-        icon = Icons.Default.Psychology,
-        keywords = listOf("memory", "context", "history", "conversations", "chat")
-    ),
-    SettingsSearchEntry(
-        title = "Speed Mode",
-        description = "Turbocharge inference speed with optimized sampling and context",
-        categoryId = "chat",
-        categoryName = "Responses & Chat",
-        icon = Icons.Default.Bolt,
-        keywords = listOf("speed", "fast", "turbo", "inference", "performance", "quick")
-    ),
-    SettingsSearchEntry(
-        title = "Global System Prompt",
-        description = "Set default persona and behavioral instructions for all conversations",
-        categoryId = "chat",
-        categoryName = "Responses & Chat",
-        icon = Icons.Default.Description,
-        keywords = listOf("system", "prompt", "instructions", "persona", "rules", "prepend", "postpend")
-    ),
-    SettingsSearchEntry(
-        title = "Code Syntax Highlighting",
-        description = "Highlight code blocks with programming language syntax colors",
-        categoryId = "chat",
-        categoryName = "Responses & Chat",
-        icon = Icons.Default.Code,
-        keywords = listOf("syntax", "code", "programming", "python", "kotlin", "highlight", "theme")
-    ),
-    SettingsSearchEntry(
-        title = "Blur Generated Images",
-        description = "Blur generated images by default with tap to reveal",
-        categoryId = "chat",
-        categoryName = "Responses & Chat",
-        icon = TnIcons.Photo,
-        keywords = listOf("blur", "image", "nsfw", "privacy", "generate", "photo", "reveal")
-    ),
-    SettingsSearchEntry(
-        title = "Tool Calling & Function Execution",
-        description = "Allow models to invoke local capabilities, calculators, and web tools",
-        categoryId = "skills",
-        categoryName = "Agent Skills",
-        icon = Icons.Default.Build,
-        keywords = listOf("tools", "plugins", "function", "calling", "calc", "weather", "web", "skills")
-    ),
-    SettingsSearchEntry(
-        title = "Text-to-Speech (TTS)",
-        description = "Voice synthesis voice models, speed, pitch, and startup loading",
-        categoryId = "voice",
-        categoryName = "Voice Settings",
-        icon = Icons.Default.RecordVoiceOver,
-        keywords = listOf("tts", "voice", "speech", "audio", "kokoro", "speak", "sound", "volume", "pitch")
-    ),
-    SettingsSearchEntry(
-        title = "Speech-to-Text (STT)",
-        description = "On-device voice transcription, Whisper/Sherpa models, and language",
-        categoryId = "voice",
-        categoryName = "Voice Settings",
-        icon = Icons.Default.Mic,
-        keywords = listOf("stt", "whisper", "sherpa", "microphone", "transcribe", "voice input", "language")
-    ),
-    SettingsSearchEntry(
-        title = "Hardware Tuning & CPU Threads",
-        description = "CPU threads, compute cores, and GPU layer offloading",
-        categoryId = "hardware",
-        categoryName = "Hardware Tuning",
-        icon = Icons.Default.Memory,
-        keywords = listOf("cpu", "threads", "gpu", "hardware", "cores", "ram", "tuning", "compute")
-    ),
-    SettingsSearchEntry(
-        title = "Performance Modes",
-        description = "Battery Saver, Balanced, Performance, and Extreme SoC power modes",
-        categoryId = "hardware",
-        categoryName = "Hardware Tuning",
-        icon = Icons.Default.Speed,
-        keywords = listOf("performance", "battery", "extreme", "turbo", "profile", "mode")
-    ),
-    SettingsSearchEntry(
-        title = "SoC Hardware Profile",
-        description = "Optimizations for Snapdragon, MediaTek Dimensity, Google Tensor, and Exynos",
-        categoryId = "hardware",
-        categoryName = "Hardware Tuning",
-        icon = Icons.Default.DeveloperBoard,
-        keywords = listOf("soc", "snapdragon", "dimensity", "mediatek", "tensor", "exynos", "chip", "adreno", "mali")
-    ),
-    SettingsSearchEntry(
-        title = "System Storage & Backups",
-        description = "Manage storage footprint, export/import chats, and database maintenance",
-        categoryId = "storage",
-        categoryName = "Storage & Diagnostics",
-        icon = Icons.Default.Storage,
-        keywords = listOf("storage", "clear", "cache", "backup", "export", "import", "reset", "database")
-    ),
-    SettingsSearchEntry(
-        title = "System Diagnostics & Logs",
-        description = "View real-time logs, native crash reports, and device auditing",
-        categoryId = "storage",
-        categoryName = "Storage & Diagnostics",
-        icon = TnIcons.Terminal,
-        keywords = listOf("logs", "diagnostics", "debug", "crash", "audit", "terminal", "report")
-    ),
-    SettingsSearchEntry(
-        title = "About BIT & Credits",
-        description = "App version, licenses, release notes, and developer credits",
-        categoryId = "about",
-        categoryName = "About",
-        icon = Icons.Default.Info,
-        keywords = listOf("about", "version", "credits", "developer", "license", "update", "rating")
-    )
-)
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
 @Composable
 fun SettingsGroup(
@@ -415,9 +217,8 @@ fun SettingsPanel(
 ) {
     androidx.compose.material3.Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+        shape = AppleSettingsCardShape,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         content = {
             Column(modifier = Modifier.fillMaxWidth(), content = content)
         }
@@ -433,79 +234,14 @@ fun SettingsHomeRow(
     trailingBadge: String? = null,
     showDivider: Boolean = true
 ) {
-    val haptics = com.bit.ui.theme.LocalBitHaptics.current
-    val colors = MaterialTheme.colorScheme
-    androidx.compose.material3.Surface(
-        onClick = {
-            haptics.selection()
-            onClick()
-        },
-        color = colors.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Box(
-                Modifier
-                    .size(40.dp)
-                    .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = colors.primary,
-                    modifier = Modifier.size(21.dp)
-                )
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.onSurface
-                )
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
-                )
-            }
-            if (trailingBadge != null) {
-                androidx.compose.material3.Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = colors.primaryContainer.copy(alpha = 0.5f),
-                    modifier = Modifier.padding(end = 4.dp)
-                ) {
-                    Text(
-                        text = trailingBadge,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.primary,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-            }
-            Icon(
-                imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = colors.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-    if (showDivider) {
-        androidx.compose.material3.HorizontalDivider(
-            modifier = Modifier.padding(start = 70.dp, end = 16.dp),
-            color = colors.outlineVariant.copy(alpha = 0.4f),
-        )
-    }
+    AppleSettingsNavigationRow(
+        title = title,
+        description = description,
+        icon = icon,
+        onClick = onClick,
+        trailingBadge = trailingBadge,
+        showDivider = showDivider
+    )
 }
 
 @Composable
@@ -520,51 +256,14 @@ fun HarnessAppHeader(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.surface)
-            .statusBarsPadding()
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 60.dp)
-                .padding(start = 4.dp, end = 8.dp),
-        ) {
-            if (onBack != null) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = colors.onSurface
-                    )
-                }
-            } else {
-                Spacer(modifier = Modifier.width(16.dp))
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp),
-            ) {
-                Text(
-                    text = title,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurface
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
-                    )
-                }
-            }
-            actions()
-        }
+        com.bit.ui.components.BitHeaderRow(
+            title = title,
+            subtitle = subtitle,
+            onBack = onBack,
+            backgroundColor = colors.surface,
+            actions = actions
+        )
         androidx.compose.material3.HorizontalDivider(
             color = colors.outlineVariant.copy(alpha = 0.35f),
             thickness = 1.dp
@@ -584,16 +283,26 @@ fun SettingsScreen(
     onDiagnosticsClick: () -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
     onUsageClick: () -> Unit = {},
+    onLearnClick: () -> Unit = {},
+    initialCategory: String? = null,
     viewModel: SettingsViewModel = viewModel(),
     configEditorViewModel: ModelConfigEditorViewModel = hiltViewModel(),
     llmModelViewModel: com.bit.viewmodel.LLMModelViewModel = hiltViewModel()
 ) {
-    var selectedCategory by remember { mutableStateOf<String?>(null) }
+    var selectedCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
+    var highlightedSettingId by remember { mutableStateOf<String?>(null) }
     var editorModel by remember { mutableStateOf<com.bit.models.table_schema.Model?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showCredits by remember { mutableStateOf(false) }
     var isSearching by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+    val bgColor = MaterialTheme.colorScheme.background
+    val settingsBackdrop = rememberLayerBackdrop {
+        drawRect(bgColor)
+        drawContent()
+    }
     val context = androidx.compose.ui.platform.LocalContext.current
     val appMode by viewModel.appMode.collectAsStateWithLifecycle()
     var isIgnoringBattery by remember { mutableStateOf(com.bit.util.OemBatteryUtils.isIgnoringBatteryOptimizations(context)) }
@@ -611,7 +320,7 @@ fun SettingsScreen(
         }
     }
 
-    val hideSettingsTopBar = selectedCategory == "workspaces"
+    val hideSettingsTopBar = selectedCategory == "workspaces" || selectedCategory == "github"
 
     // Intercept back actions to close search or go back to category list
     BackHandler {
@@ -690,51 +399,100 @@ fun SettingsScreen(
     val hfTokenState by viewModel.hfTokenState.collectAsStateWithLifecycle()
     val hfTestResult by viewModel.hfTestResult.collectAsStateWithLifecycle()
 
+    val appearancePrefs by viewModel.appearancePrefs.collectAsStateWithLifecycle()
+    val mcpServers by viewModel.mcpManager.servers.collectAsStateWithLifecycle()
+    val mcpStatusMap by viewModel.mcpManager.syncingStatus.collectAsStateWithLifecycle()
+    val activeSessionModelId by ActiveModelSession.currentModelId.collectAsStateWithLifecycle()
+    val mcpConnectedCount = remember(mcpServers, mcpStatusMap) {
+        mcpStatusMap.values.count { it is McpStatus.Connected }
+    }
+    val activeModelTrailing = remember(installedModels, activeSessionModelId) {
+        installedModels.firstOrNull {
+            it.isActive &&
+                it.providerType != com.bit.models.enums.ProviderType.TTS &&
+                it.providerType != com.bit.models.enums.ProviderType.STT &&
+                !it.id.startsWith("free-")
+        }?.modelName
+            ?: activeSessionModelId.takeIf { it.isNotBlank() }?.let {
+                FreeModelCatalog.find(it)?.modelName ?: it
+            }
+    }
+    val appearanceTrailing = remember(appearancePrefs) {
+        val themeLabel = when (appearancePrefs.colorMode) {
+            ColorMode.SYSTEM -> "System"
+            ColorMode.LIGHT -> "Light"
+            ColorMode.DARK -> "Dark"
+            ColorMode.AMOLED -> "AMOLED"
+        }
+        val paletteLabel = if (appearancePrefs.wallpaperColorsEnabled) {
+            "Wallpaper"
+        } else {
+            findBitPresetTheme(appearancePrefs.paletteId, appearancePrefs.customPalettes).name
+        }
+        "$themeLabel, $paletteLabel"
+    }
+
+    val dashboardListState = rememberLazyListState()
+    var showBottomSearchBar by remember { mutableStateOf(true) }
+    val searchPillNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -8f) showBottomSearchBar = false
+                else if (available.y > 8f) showBottomSearchBar = true
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(dashboardListState.firstVisibleItemIndex, dashboardListState.firstVisibleItemScrollOffset) {
+        if (dashboardListState.firstVisibleItemIndex == 0 && dashboardListState.firstVisibleItemScrollOffset < 24) {
+            showBottomSearchBar = true
+        }
+    }
+    LaunchedEffect(selectedCategory) {
+        if (selectedCategory == null) {
+            showBottomSearchBar = true
+        }
+    }
+
     val voices = ttsVoices.ifEmpty { DEFAULT_VOICES }
+    val dashboardCollapse by com.bit.ui.components.rememberCollapseProgress(dashboardListState)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             if (!hideSettingsTopBar) {
-                HarnessAppHeader(
-                    title = when (selectedCategory) {
-                        "services" -> "Services & Models"
-                        "web_access" -> "Web Access (BIT in Browser)"
-                        "mcp" -> "MCP Servers"
-                        "skills" -> "Agent Skills"
-                        "github" -> "GitHub Integration"
-                        "workspaces" -> "Linux Workspaces"
-                        "agent_behavior" -> "Agent Behavior"
-                        "theme" -> "Appearance & Theming"
-                        "chat" -> "Responses & Chat"
-                        "hardware" -> "Hardware Tuning"
-                        "intelligence" -> "Intelligence & Tools"
-                        "voice" -> "Voice Settings"
-                        "storage" -> "Storage & Diagnostics"
-                        "benchmark" -> "Model Benchmark & Eval"
-                        "about" -> "About BIT"
-                        else -> "Settings"
-                    },
-                    subtitle = when (selectedCategory) {
-                        "services" -> "Installed LLMs and RAG embeddings"
-                        "web_access" -> "Remote LAN browser access"
-                        "mcp" -> "Model Context Protocol remote tools & SSE"
-                        "skills" -> "Agent capabilities, injections & workflows"
-                        "github" -> "Device Flow sign-in, repo access & encrypted storage"
-                        "workspaces" -> "Linux sandboxes and PRoot terminal"
-                        "agent_behavior" -> "Message queueing, mid-task steering & autonomy controls"
-                        "theme" -> "Color mode, dynamic Monet colors, and fonts"
-                        "chat" -> "System prompts, language models, and chat experience"
-                        "hardware" -> "CPU threads, compute cores, and performance profiles"
-                        "intelligence" -> "Tool calling capabilities, router, and AI memory vault"
-                        "voice" -> "Text-to-Speech (TTS) and Speech-to-Text (STT) models"
-                        "storage" -> "Manage memory, diagnostics, and app data"
-                        "benchmark" -> "Benchmark local GGUF models on speed and tool accuracy"
-                        "about" -> "App version, licenses, release notes, and credits"
-                        else -> null
-                    },
+                val topTitle = when (selectedCategory) {
+                    "services" -> "Services and models"
+                    "web_access" -> "Web access"
+                    "mcp" -> "MCP servers"
+                    "skills" -> "Agent skills"
+                    "github" -> "GitHub integration"
+                    "workspaces" -> "Linux workspaces"
+                    "agent_behavior" -> "Agent behavior"
+                    "theme" -> "Appearance and theming"
+                    "chat" -> "Responses and chat"
+                    "hardware" -> "Hardware tuning"
+                    "intelligence" -> "Intelligence & tools"
+                    "voice" -> "Voice settings"
+                    "storage" -> "Storage and diagnostics"
+                    "notifications" -> "Notifications"
+                    "benchmark" -> "Model benchmark and eval"
+                    "usage" -> "Usage and statistics"
+                    "about" -> "About BIT"
+                    else -> "Settings"
+                }
+                val collapsedTitleAlpha = if (selectedCategory != null) {
+                    1f
+                } else {
+                    ((dashboardCollapse - 0.35f) / 0.45f).coerceIn(0f, 1f)
+                }
+                com.bit.ui.components.BitHeaderRow(
+                    title = topTitle,
+                    titleAlpha = collapsedTitleAlpha,
+                    backdrop = settingsBackdrop,
+                    backgroundColor = MaterialTheme.colorScheme.background,
                     onBack = {
-                        haptics.selection()
                         if (searchQuery.isNotEmpty()) {
                             searchQuery = ""
                         } else if (selectedCategory != null) {
@@ -748,501 +506,243 @@ fun SettingsScreen(
         }
     ) { padding ->
         val effectivePadding = if (hideSettingsTopBar) PaddingValues(0.dp) else padding
-        GuardedAnimatedContent(
-                targetState = selectedCategory,
-                forward = selectedCategory != null,
-                modifier = Modifier.padding(effectivePadding).background(MaterialTheme.colorScheme.background)
-            ) { category ->
-                when (category) {
-                    "skills" -> {
-                        SkillsScreen(skillManager = viewModel.skillManager)
-                    }
-                    "mcp" -> {
-                        McpServersScreen(mcpManager = viewModel.mcpManager)
-                    }
-                    "benchmark" -> {
-                        BenchmarkScreen(
-                            installedModels = installedModels,
-                            onBack = { selectedCategory = null },
-                            onNavigateToModelStore = onNavigateToModelStore
+        val showSiteIcons by viewModel.showSiteIcons.collectAsStateWithLifecycle()
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(effectivePadding)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            var expandedTwoPane by remember { mutableStateOf(false) }
+
+            // Layer 1 (recorded into settingsBackdrop — contains NO GlassSurface sampling settingsBackdrop)
+            androidx.compose.runtime.CompositionLocalProvider(com.bit.ui.components.LocalBackdrop provides null) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .layerBackdrop(settingsBackdrop)
+                        .background(MaterialTheme.colorScheme.background)
+                ) {
+                val isExpandedTwoPane = maxWidth >= 840.dp && selectedCategory != "workspaces"
+                expandedTwoPane = isExpandedTwoPane
+
+                if (isExpandedTwoPane) {
+                    val activePaneKey = selectedCategory ?: "theme"
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        SettingsDashboardPane(
+                            activeKey = activePaneKey,
+                            appMode = appMode,
+                            showSiteIcons = showSiteIcons,
+                            activeModelTrailing = activeModelTrailing,
+                            mcpConnectedCount = mcpConnectedCount,
+                            mcpHasServers = mcpServers.isNotEmpty(),
+                            isIgnoringBattery = isIgnoringBattery,
+                            appearanceTrailing = appearanceTrailing,
+                            appVersion = viewModel.appVersion,
+                            highlightedSettingId = highlightedSettingId,
+                            dashboardListState = dashboardListState,
+                            searchPillNestedScroll = searchPillNestedScroll,
+                            collapseProgress = dashboardCollapse,
+                            onSelectCategory = { selectedCategory = it },
+                            onSetAppMode = { mode ->
+                                if (mode == com.bit.data.AppMode.OFFLINE && llmModelViewModel.isApiModelActive()) {
+                                    llmModelViewModel.unloadModel()
+                                }
+                                viewModel.setAppMode(mode)
+                            },
+                            onSetShowSiteIcons = { viewModel.setShowSiteIcons(it) },
+                            onRequestBatteryExemption = {
+                                com.bit.util.OemBatteryUtils.requestBatteryExemption(context)
+                            },
+                            onUsageClick = { selectedCategory = "usage" },
+                            onLearnClick = onLearnClick,
+                            modifier = Modifier
+                                .width(360.dp)
+                                .fillMaxHeight()
                         )
-                    }
-                    "github" -> {
-                        com.bit.github.ui.ConnectGitHubScreen(
-                            onNavigateBack = { selectedCategory = null }
+                        androidx.compose.material3.VerticalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                         )
-                    }
-                    "workspaces" -> {
-                        com.bit.ui.screen.workspace.WorkspaceHostScreen(
-                            onBack = { selectedCategory = null }
-                        )
-                    }
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .imePadding()
-                            .background(MaterialTheme.colorScheme.background),
-                        contentPadding = PaddingValues(horizontal = Standards.SpacingMd, vertical = Standards.SpacingSm),
-                        verticalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
-                    ) {
-                        when (category) {
-                            "theme" -> {
-                                themeSettingsSection(viewModel = viewModel)
-                            }
-                            "services" -> {
-                                // ── Material 3 Services & Models ──
-                                servicesAndModelsSection(
-                                    hardwareTuningEnabled = hardwareTuningEnabled,
-                                    installedModels = installedModels,
-                                    tokenState = hfTokenState,
-                                    testResult = hfTestResult,
-                                    onModelSelected = { model -> 
-                                        if (onModelSelected != null) {
-                                            onModelSelected(model)
-                                        } else {
-                                            configEditorViewModel.selectModel(model)
-                                            editorModel = model 
-                                        }
-                                    },
-                                    onEmbeddingSetup = onEmbeddingSetupClick,
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        ) {
+                            AnimatedContent(
+                                targetState = activePaneKey,
+                                transitionSpec = {
+                                    fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                                },
+                                label = "settings_two_pane_detail"
+                            ) { paneCat ->
+                                SettingsCategoryDetailContent(
+                                    categoryKey = paneCat,
+                                    viewModel = viewModel,
+                                    configEditorViewModel = configEditorViewModel,
+                                    snackbarHostState = snackbarHostState,
+                                    highlightedSettingId = highlightedSettingId,
+                                    onHighlightConsumed = { highlightedSettingId = null },
+                                    onSelectCategory = { selectedCategory = it },
+                                    onEditModel = { editorModel = it },
+                                    onModelSelected = onModelSelected,
+                                    onEmbeddingSetupClick = onEmbeddingSetupClick,
                                     onModelEditor = onModelEditor,
                                     onNavigateToModelStore = onNavigateToModelStore,
-                                    onSaveToken = viewModel::saveHfToken,
-                                    onClearToken = viewModel::clearHfToken,
-                                    onTestConnection = viewModel::testHfConnection
+                                    onTriggerCredits = { showCredits = true },
+                                    installedModels = installedModels,
+                                    hardwareTuningEnabled = hardwareTuningEnabled,
+                                    hardwareProfile = hardwareProfile,
+                                    performanceMode = performanceMode,
+                                    hfTokenState = hfTokenState,
+                                    hfTestResult = hfTestResult,
+                                    streamingEnabled = streamingEnabled,
+                                    chatMemoryEnabled = chatMemoryEnabled,
+                                    speedModeEnabled = speedModeEnabled,
+                                    globalSystemPrompt = globalSystemPrompt,
+                                    globalPrependPrompt = globalPrependPrompt,
+                                    globalPostpendPrompt = globalPostpendPrompt,
+                                    codeHighlightEnabled = codeHighlightEnabled,
+                                    installedTtsModelId = installedTtsModelId,
+                                    installedTtsModelIds = installedTtsModelIds,
+                                    ttsDownloadStates = ttsDownloadStates,
+                                    ttsModelLoaded = ttsModelLoaded,
+                                    loadTTSOnStart = loadTTSOnStart,
+                                    ttsSettings = ttsSettings,
+                                    voices = voices,
+                                    hasSttModel = hasSttModel,
+                                    sttThreads = sttThreads,
+                                    sttLanguage = sttLanguage
                                 )
                             }
-                            "web_access" -> {
-                                webAccessSection(webAccessManager = viewModel.webAccessManager)
-                            }
-                            "agent_behavior" -> {
-                                agentBehaviorSection(viewModel = viewModel)
-                            }
-                    "chat" -> {
-                        // ── Responses & Chat Experience ──
-                        llmSettingsSection(
-                            streamingEnabled = streamingEnabled,
-                            chatMemoryEnabled = chatMemoryEnabled,
-                            speedModeEnabled = speedModeEnabled,
-                            viewModel = viewModel
-                        )
-                        systemPromptSection(
-                            globalSystemPrompt = globalSystemPrompt,
-                            globalPrependPrompt = globalPrependPrompt,
-                            globalPostpendPrompt = globalPostpendPrompt,
-                            viewModel = viewModel
-                        )
-                        chatSettingsSection(
-                            codeHighlightEnabled = codeHighlightEnabled,
-                            viewModel = viewModel
-                        )
-                    }
-                    "hardware" -> {
-                        // ── Hardware Tuning ──
-                        hardwareTuningSection(
-                            hardwareTuningEnabled = hardwareTuningEnabled,
-                            performanceMode = performanceMode,
-                            hardwareProfile = hardwareProfile,
-                            viewModel = viewModel
-                        )
-                    }
-                    "voice" -> {
-                        // ── Voice Settings (TTS & STT) ──
-                        ttsSettingsSection(
-                            installedTtsModelId = installedTtsModelId,
-                            installedTtsModelIds = installedTtsModelIds,
-                            ttsDownloadStates = ttsDownloadStates,
-                            ttsModelLoaded = ttsModelLoaded,
-                            loadTTSOnStart = loadTTSOnStart,
-                            ttsSettings = ttsSettings,
-                            voices = voices,
-                            viewModel = viewModel
-                        )
-                        sttSettingsSection(
-                            hasSttModel = hasSttModel,
-                            sttThreads = sttThreads,
-                            sttLanguage = sttLanguage,
-                            sttDownloadStates = ttsDownloadStates,
-                            viewModel = viewModel
-                        )
-                    }
-                    "storage" -> {
-                        // ── Storage Dashboard ──
-                        item {
-                            StorageManagementSection(viewModel = viewModel)
-                        }
-
-                        item {
-                            GlassSectionCard(
-                                title = "Encrypted Backups & Migration",
-                                icon = TnIcons.Refresh,
-                                description = "Securely export, import, or reset your local database and settings"
-                            ) {
-                                DataManagementSection(viewModel = viewModel)
-                            }
                         }
                     }
-                    "about" -> {
-                        // ── About ──
-                        aboutSection(
-                            appVersion = viewModel.appVersion,
-                            onTriggerCredits = { showCredits = true }
-                        )
-                    }
-                    else -> {
-                        // ── Main Dashboard list (Ported exactly from Sanuu7/AndroidHarness) ──
-                        item(key = "settings_search_field") {
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                placeholder = {
-                                    Text(
-                                        "Search settings...",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = androidx.compose.material.icons.Icons.Outlined.Search,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                },
-                                trailingIcon = {
-                                    if (searchQuery.isNotEmpty()) {
-                                        IconButton(onClick = { searchQuery = "" }) {
-                                            Icon(
-                                                imageVector = androidx.compose.material.icons.Icons.Filled.Close,
-                                                contentDescription = "Clear",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(18.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                    focusedBorderColor = MaterialTheme.colorScheme.primary
-                                ),
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
-                            )
-                        }
-
-                        if (searchQuery.isNotBlank()) {
-                            if (searchResults.isEmpty()) {
-                                item(key = "search_empty") {
-                                    Column(
-                                        Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Icon(
-                                            androidx.compose.material.icons.Icons.Outlined.Search,
-                                            null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(32.dp)
-                                        )
-                                        Text(
-                                            "No settings found",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            "Try searching for models, themes, workspaces, or tools",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
+                } else {
+                    AnimatedContent(
+                        targetState = selectedCategory,
+                        modifier = Modifier.fillMaxSize(),
+                        transitionSpec = {
+                            if (reduceMotion) {
+                                fadeIn(tween(100)) togetherWith fadeOut(tween(100))
+                            } else if (targetState != null) {
+                                (slideInHorizontally(tween(260)) { fullW -> fullW } + fadeIn(tween(220))) togetherWith
+                                    (slideOutHorizontally(tween(260)) { fullW -> -(fullW * 0.25f).toInt() } + fadeOut(tween(180)))
                             } else {
-                                item(key = "search_results_panel") {
-                                    SettingsPanel {
-                                        searchResults.forEachIndexed { index, result ->
-                                            SettingsHomeRow(
-                                                title = result.title,
-                                                description = "${result.categoryName} · ${result.description}",
-                                                icon = result.icon,
-                                                onClick = {
-                                                    haptics.selection()
-                                                    if (result.categoryId == "usage") {
-                                                        onUsageClick()
-                                                    } else {
-                                                        selectedCategory = result.categoryId
-                                                    }
-                                                    searchQuery = ""
-                                                },
-                                                showDivider = index != searchResults.lastIndex
-                                            )
-                                        }
-                                    }
-                                }
+                                (slideInHorizontally(tween(260)) { fullW -> -(fullW * 0.25f).toInt() } + fadeIn(tween(220))) togetherWith
+                                    (slideOutHorizontally(tween(260)) { fullW -> fullW } + fadeOut(tween(180)))
                             }
+                        },
+                        label = "settings_navigation"
+                    ) { category ->
+                        if (category == null) {
+                            SettingsDashboardPane(
+                                activeKey = null,
+                                appMode = appMode,
+                                showSiteIcons = showSiteIcons,
+                                activeModelTrailing = activeModelTrailing,
+                                mcpConnectedCount = mcpConnectedCount,
+                                mcpHasServers = mcpServers.isNotEmpty(),
+                                isIgnoringBattery = isIgnoringBattery,
+                                appearanceTrailing = appearanceTrailing,
+                                appVersion = viewModel.appVersion,
+                                highlightedSettingId = highlightedSettingId,
+                                dashboardListState = dashboardListState,
+                                searchPillNestedScroll = searchPillNestedScroll,
+                                collapseProgress = dashboardCollapse,
+                                onSelectCategory = { selectedCategory = it },
+                                onSetAppMode = { mode ->
+                                    if (mode == com.bit.data.AppMode.OFFLINE && llmModelViewModel.isApiModelActive()) {
+                                        llmModelViewModel.unloadModel()
+                                    }
+                                    viewModel.setAppMode(mode)
+                                },
+                                onSetShowSiteIcons = { viewModel.setShowSiteIcons(it) },
+                                onRequestBatteryExemption = {
+                                    com.bit.util.OemBatteryUtils.requestBatteryExemption(context)
+                                },
+                                onUsageClick = { selectedCategory = "usage" },
+                                onLearnClick = onLearnClick
+                            )
                         } else {
-                            item(key = "group_models_chat") {
-                                Text(
-                                    text = "MODELS & CHAT",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
-                                )
-                                SettingsPanel {
-                                    SettingsHomeRow(
-                                        title = "Responses & Chat",
-                                        description = "System prompts, streaming, and chat experience",
-                                        icon = androidx.compose.material.icons.Icons.Outlined.ChatBubbleOutline,
-                                        onClick = { selectedCategory = "chat" },
-                                        showDivider = true
-                                    )
-                                    SettingsHomeRow(
-                                        title = "Services & Models",
-                                        description = "Manage installed LLMs and RAG embeddings",
-                                        icon = TnIcons.Sparkles,
-                                        onClick = { selectedCategory = "services" },
-                                        showDivider = true
-                                    )
-                                    SettingsHomeRow(
-                                        title = "Voice Settings",
-                                        description = "Text-to-Speech (TTS) and Speech-to-Text (STT) models",
-                                        icon = androidx.compose.material.icons.Icons.Outlined.Mic,
-                                        onClick = { selectedCategory = "voice" },
-                                        showDivider = false
-                                    )
-                                }
-                            }
-
-                            if (appMode != com.bit.data.AppMode.OFFLINE) {
-                                item(key = "group_agents_tools") {
-                                    Text(
-                                        text = "AGENTS & TOOLS",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(start = 4.dp, top = 4.dp)
-                                    )
-                                    SettingsPanel {
-                                        SettingsHomeRow(
-                                            title = "Usage & Statistics",
-                                            description = "Model activity, token counts, estimated cost & AI code changes",
-                                            icon = TnIcons.Gauge,
-                                            onClick = onUsageClick,
-                                            showDivider = true
-                                        )
-                                        SettingsHomeRow(
-                                            title = "Agent Behavior",
-                                            description = "Message queueing, mid-task steering & autonomy controls",
-                                            icon = androidx.compose.material.icons.Icons.Outlined.Tune,
-                                            onClick = { selectedCategory = "agent_behavior" },
-                                            showDivider = true
-                                        )
-                                        SettingsHomeRow(
-                                            title = "MCP Servers",
-                                            description = "Model Context Protocol remote tools & SSE servers",
-                                            icon = TnIcons.Mcp,
-                                            onClick = { selectedCategory = "mcp" },
-                                            showDivider = true
-                                        )
-                                        SettingsHomeRow(
-                                            title = "Agent Skills",
-                                            description = "Custom capabilities, prompt injections & tool workflows",
-                                            icon = TnIcons.Code,
-                                            onClick = { selectedCategory = "skills" },
-                                            showDivider = true
-                                        )
-                                        SettingsHomeRow(
-                                            title = "GitHub Integration",
-                                            description = "Device Flow sign-in, encrypted token storage & repository cloning",
-                                            icon = TnIcons.BrandGithub,
-                                            onClick = { selectedCategory = "github" },
-                                            showDivider = true
-                                        )
-                                        SettingsHomeRow(
-                                            title = "Linux Workspaces",
-                                            description = "On-device Linux sandboxes (Ubuntu, Alpine) and PRoot terminal",
-                                            icon = androidx.compose.material.icons.Icons.Outlined.Terminal,
-                                            onClick = { selectedCategory = "workspaces" },
-                                            showDivider = true
-                                        )
-                                        SettingsHomeRow(
-                                            title = "Web Access (BIT in Browser)",
-                                            description = "Remote LAN access to chat from any device or PC",
-                                            icon = androidx.compose.material.icons.Icons.Outlined.TravelExplore,
-                                            onClick = { selectedCategory = "web_access" },
-                                            showDivider = false
-                                        )
-                                    }
-                                }
-                            }
-
-                            item(key = "group_app_mode") {
-                                Text(
-                                    text = "OPERATING MODE & PRIVACY",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
-                                )
-                                SettingsPanel {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Column {
-                                            Text(
-                                                text = "Thinking Mode",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = if (appMode == com.bit.data.AppMode.OFFLINE)
-                                                    "100% on-device · 0 bytes leave your phone"
-                                                else
-                                                    "Full Agentic Agent · Cloud, BYOK, local models & Linux workspaces",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            modifier = Modifier.fillMaxWidth().height(42.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxSize().padding(3.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                val modes = listOf(
-                                                    Triple(com.bit.data.AppMode.BOTH, "BYOK & Agent", TnIcons.Sparkles),
-                                                    Triple(com.bit.data.AppMode.OFFLINE, "Offline Only", androidx.compose.material.icons.Icons.Outlined.Shield)
-                                                )
-
-                                                modes.forEach { (mode, label, icon) ->
-                                                    val isSelected = (mode == com.bit.data.AppMode.OFFLINE && appMode == com.bit.data.AppMode.OFFLINE) ||
-                                                                     (mode == com.bit.data.AppMode.BOTH && appMode != com.bit.data.AppMode.OFFLINE)
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .fillMaxHeight()
-                                                            .clip(RoundedCornerShape(9.dp))
-                                                            .background(
-                                                                if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                                                                else Color.Transparent
-                                                            )
-                                                            .clickable {
-                                                                haptics.selection()
-                                                                if (mode == com.bit.data.AppMode.OFFLINE && llmModelViewModel.isApiModelActive()) {
-                                                                    llmModelViewModel.unloadModel()
-                                                                }
-                                                                viewModel.setAppMode(mode)
-                                                            },
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = icon,
-                                                                contentDescription = null,
-                                                                modifier = Modifier.size(15.dp),
-                                                                tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                                                                else MaterialTheme.colorScheme.onSurfaceVariant
-                                                            )
-                                                            Text(
-                                                                text = label,
-                                                                style = MaterialTheme.typography.labelMedium,
-                                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                                                                else MaterialTheme.colorScheme.onSurfaceVariant
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            item(key = "group_system_performance") {
-                                Text(
-                                    text = "SYSTEM & PERFORMANCE",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
-                                )
-                                SettingsPanel {
-                                    SettingsHomeRow(
-                                        title = "Background Runtime",
-                                        description = if (isIgnoringBattery) "Unrestricted · Downloads & workflows stay active"
-                                                               else "Optimized · Tap to allow uninterrupted background runtime",
-                                        icon = androidx.compose.material.icons.Icons.Outlined.Notifications,
-                                        onClick = {
-                                            haptics.selection()
-                                            com.bit.util.OemBatteryUtils.requestBatteryExemption(context)
-                                        },
-                                        trailingBadge = if (isIgnoringBattery) "Unrestricted" else "Optimized",
-                                        showDivider = true
-                                    )
-                                    SettingsHomeRow(
-                                        title = "Appearance & Theming",
-                                        description = "Color mode, dynamic Monet colors, palettes, and fonts",
-                                        icon = androidx.compose.material.icons.Icons.Outlined.Palette,
-                                        onClick = { selectedCategory = "theme" },
-                                        showDivider = true
-                                    )
-                                    SettingsHomeRow(
-                                        title = "Hardware Tuning",
-                                        description = "CPU threads, compute cores, and performance modes",
-                                        icon = androidx.compose.material.icons.Icons.Outlined.Memory,
-                                        onClick = { selectedCategory = "hardware" },
-                                        showDivider = true
-                                    )
-                                    SettingsHomeRow(
-                                        title = "Model Benchmark & Eval",
-                                        description = "Benchmark local GGUF models on speed and tool accuracy",
-                                        icon = androidx.compose.material.icons.Icons.Outlined.BarChart,
-                                        onClick = { selectedCategory = "benchmark" },
-                                        showDivider = true
-                                    )
-                                    SettingsHomeRow(
-                                        title = "Storage & Diagnostics",
-                                        description = "Manage memory, diagnostics, and app data",
-                                        icon = androidx.compose.material.icons.Icons.Outlined.Storage,
-                                        onClick = { selectedCategory = "storage" },
-                                        showDivider = false
-                                    )
-                                }
-                            }
-
-                            item(key = "group_about") {
-                                Text(
-                                    text = "ABOUT",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
-                                )
-                                SettingsPanel {
-                                    SettingsHomeRow(
-                                        title = "About BIT",
-                                        description = "App version, licenses, release notes, and developer credits",
-                                        icon = androidx.compose.material.icons.Icons.Outlined.Info,
-                                        onClick = { selectedCategory = "about" },
-                                        showDivider = false
-                                    )
-                                }
-                            }
+                            SettingsCategoryDetailContent(
+                                categoryKey = category,
+                                viewModel = viewModel,
+                                configEditorViewModel = configEditorViewModel,
+                                snackbarHostState = snackbarHostState,
+                                highlightedSettingId = highlightedSettingId,
+                                onHighlightConsumed = { highlightedSettingId = null },
+                                onSelectCategory = { selectedCategory = it },
+                                onEditModel = { editorModel = it },
+                                onModelSelected = onModelSelected,
+                                onEmbeddingSetupClick = onEmbeddingSetupClick,
+                                onModelEditor = onModelEditor,
+                                onNavigateToModelStore = onNavigateToModelStore,
+                                onTriggerCredits = { showCredits = true },
+                                installedModels = installedModels,
+                                hardwareTuningEnabled = hardwareTuningEnabled,
+                                hardwareProfile = hardwareProfile,
+                                performanceMode = performanceMode,
+                                hfTokenState = hfTokenState,
+                                hfTestResult = hfTestResult,
+                                streamingEnabled = streamingEnabled,
+                                chatMemoryEnabled = chatMemoryEnabled,
+                                speedModeEnabled = speedModeEnabled,
+                                globalSystemPrompt = globalSystemPrompt,
+                                globalPrependPrompt = globalPrependPrompt,
+                                globalPostpendPrompt = globalPostpendPrompt,
+                                codeHighlightEnabled = codeHighlightEnabled,
+                                installedTtsModelId = installedTtsModelId,
+                                installedTtsModelIds = installedTtsModelIds,
+                                ttsDownloadStates = ttsDownloadStates,
+                                ttsModelLoaded = ttsModelLoaded,
+                                loadTTSOnStart = loadTTSOnStart,
+                                ttsSettings = ttsSettings,
+                                voices = voices,
+                                hasSttModel = hasSttModel,
+                                sttThreads = sttThreads,
+                                sttLanguage = sttLanguage
+                            )
                         }
                     }
                 }
             }
+            }
+
+            // Layer 2 (overlays outside settingsBackdrop — acyclic backdrop sampling)
+            if (selectedCategory == null && !expandedTwoPane) {
+                SettingsBottomSearchPill(
+                    backdrop = settingsBackdrop,
+                    visible = showBottomSearchBar && !isSearching,
+                    reduceMotion = reduceMotion,
+                    onOpenSearch = { isSearching = true },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            }
+
+            SettingsSearchOverlay(
+                visible = isSearching,
+                searchQuery = searchQuery,
+                searchResults = searchResults,
+                settingsBackdrop = settingsBackdrop,
+                reduceMotion = reduceMotion,
+                onQueryChange = { searchQuery = it },
+                onClose = {
+                    searchQuery = ""
+                    isSearching = false
+                },
+                onSelectResult = { result ->
+                    highlightedSettingId = result.id
+                    when (result.categoryId) {
+                        "learn" -> onLearnClick()
+                        "dashboard_privacy", "background_runtime" -> selectedCategory = null
+                        else -> selectedCategory = result.categoryId
+                    }
+                    searchQuery = ""
+                    isSearching = false
+                }
+            )
         }
     }
-}
 
     if (editorModel != null) {
         ModalBottomSheet(
@@ -1274,15 +774,15 @@ fun SettingsScreen(
         )
     }
 }
-}
 
 
-private fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection(
+internal fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection(
     viewModel: SettingsViewModel
 ) {
     item(key = "agent_behavior_panel") {
         val steeringMode by viewModel.steeringMode.collectAsStateWithLifecycle()
         val approvalMode by viewModel.approvalMode.collectAsStateWithLifecycle()
+        val context = androidx.compose.ui.platform.LocalContext.current
         val haptics = com.bit.ui.theme.LocalBitHaptics.current
         var pendingTurbo by remember { mutableStateOf(false) }
 
@@ -1362,55 +862,191 @@ private fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection(
                 }
             }
 
-            // ── Message Sending While Busy ──
+            // ── Queued Messages (Apple Segmented Control) ──
+            var showShortcutsDialog by remember { mutableStateOf(false) }
+
             GlassSectionCard(
-                title = "Message Sending While Busy",
+                title = "Queued messages",
                 icon = androidx.compose.material.icons.Icons.Outlined.Tune,
-                description = "Choose what happens when you send a follow-up message while the agent is generating"
+                description = "Configure when follow-up messages are sent."
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    com.bit.data.SteeringMode.entries.forEach { mode ->
-                        val isSelected = (steeringMode == mode)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .selectable(
-                                    selected = isSelected,
-                                    onClick = {
-                                        haptics.selection()
-                                        viewModel.setSteeringMode(mode)
-                                    }
-                                )
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            RadioButton(
-                                selected = isSelected,
-                                onClick = {
-                                    haptics.selection()
-                                    viewModel.setSteeringMode(mode)
-                                }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Queued messages",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold
                             )
-                            Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Configure when follow-up messages are sent.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        haptics.selection()
+                                        showShortcutsDialog = true
+                                    }
+                                    .padding(vertical = 2.dp)
+                            ) {
                                 Text(
-                                    text = mode.label,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                    text = "Keyboard shortcuts",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
-                                Text(
-                                    text = mode.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                Icon(
+                                    imageVector = androidx.compose.material.icons.Icons.Outlined.Info,
+                                    contentDescription = "Shortcuts info",
+                                    modifier = Modifier.size(13.dp),
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
+                            }
+                        }
+
+                        com.bit.ui.components.AppleSegmentedPill(
+                            options = listOf(
+                                com.bit.data.SteeringMode.AFTER_TASK to "Queue",
+                                com.bit.data.SteeringMode.AH_AUTO to "Send Immediately"
+                            ),
+                            selected = steeringMode,
+                            onSelect = { mode ->
+                                viewModel.setSteeringMode(mode)
+                            }
+                        )
+                    }
+
+                    Text(
+                        text = when (steeringMode) {
+                            com.bit.data.SteeringMode.AFTER_TASK -> "Follow-up messages wait in a lightweight queue badge and dispatch automatically as soon as the active turn finishes."
+                            com.bit.data.SteeringMode.AH_AUTO -> "Follow-up messages are sent immediately to redirect or steer the agent at the next step boundary without discarding completed work."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                    )
+                }
+
+                if (showShortcutsDialog) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { showShortcutsDialog = false },
+                        title = { Text("Keyboard Shortcuts") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("• Enter: Send message or Queue if agent is running", style = MaterialTheme.typography.bodyMedium)
+                                Text("• Shift + Enter: Insert new line in composer", style = MaterialTheme.typography.bodyMedium)
+                                Text("• Esc / Stop Button: Cancel active generation", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(onClick = { showShortcutsDialog = false }) {
+                                Text("Got it")
+                            }
+                        }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // ── Remembered Permissions ──
+            val grantsRevision by com.bit.agent.approval.RememberedGrants.revision.collectAsStateWithLifecycle()
+            var prefixVersion by remember { mutableStateOf(0) }
+            val sessionGrantsMap = remember(grantsRevision) { com.bit.agent.approval.RememberedGrants.listAll() }
+            val wsRootDir = remember(context) { com.bit.workspace.WorkspacePaths.root(context) }
+            val projectPrefixes = remember(prefixVersion, wsRootDir) {
+                com.bit.agent.loop.ProjectCommandApprovalStore.loadAllowedPrefixes(wsRootDir).toList()
+            }
+            GlassSectionCard(
+                title = "Permissions",
+                icon = androidx.compose.material.icons.Icons.Outlined.Shield,
+                description = "Remembered tool and terminal command permissions"
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (sessionGrantsMap.isEmpty() && projectPrefixes.isEmpty()) {
+                        Text(
+                            text = "No remembered permissions yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        projectPrefixes.forEach { prefix ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Project command: $prefix",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Always allowed in project",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                androidx.compose.material3.TextButton(onClick = {
+                                    com.bit.agent.loop.ProjectCommandApprovalStore.removeAllowedPrefix(wsRootDir, prefix)
+                                    prefixVersion++
+                                }) {
+                                    Text("Revoke", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                        sessionGrantsMap.forEach { (sid, keys) ->
+                            keys.forEach { grantKey ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = grantKey,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Chat session rule",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    androidx.compose.material3.TextButton(onClick = {
+                                        com.bit.agent.approval.RememberedGrants.revoke(sid, grantKey)
+                                    }) {
+                                        Text("Revoke", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            androidx.compose.material3.TextButton(onClick = {
+                                com.bit.agent.approval.RememberedGrants.clearAll()
+                                projectPrefixes.forEach {
+                                    com.bit.agent.loop.ProjectCommandApprovalStore.removeAllowedPrefix(wsRootDir, it)
+                                }
+                                prefixVersion++
+                            }) {
+                                Text("Clear all", color = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
                 }
-
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -1456,5 +1092,150 @@ private fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection(
                 }
             }
         }
+    }
+}
+
+internal fun androidx.compose.foundation.lazy.LazyListScope.notificationsSection(
+    viewModel: SettingsViewModel
+) {
+    item(key = "notifications_panel") {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val prefs by viewModel.notificationPrefs.collectAsStateWithLifecycle()
+        val hasOsPermission = remember {
+            mutableStateOf(com.bit.notification.NotificationHelper.hasPermission(context))
+        }
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    hasOsPermission.value = com.bit.notification.NotificationHelper.hasPermission(context)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            GlassSectionCard(
+                title = "System permission",
+                icon = Icons.Outlined.Notifications,
+                description = "BIT keeps alerts quiet while you are already viewing that chat."
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (hasOsPermission.value) "Notifications enabled" else "Notifications turned off",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (hasOsPermission.value) {
+                                    "Customize individual channels in Android system settings."
+                                } else {
+                                    "Allow notifications so approvals and finished runs can reach you."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        androidx.compose.material3.TextButton(
+                            onClick = { com.bit.notification.NotificationHelper.openSystemNotificationSettings(context) }
+                        ) {
+                            Text("System settings")
+                        }
+                    }
+                }
+            }
+
+            GlassSectionCard(
+                title = "Alert categories",
+                icon = Icons.Outlined.Shield,
+                description = "Choose which events notify you outside an open chat."
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    NotificationToggleRow(
+                        title = "Approvals & questions",
+                        subtitle = "High-priority alerts when a tool or plan needs your decision",
+                        checked = prefs.approvalsEnabled,
+                        onCheckedChange = viewModel::setNotifApprovals
+                    )
+                    androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    NotificationToggleRow(
+                        title = "Plan ready",
+                        subtitle = "Notify when a planning step is ready to review",
+                        checked = prefs.planReadyEnabled,
+                        onCheckedChange = viewModel::setNotifPlanReady
+                    )
+                    androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    NotificationToggleRow(
+                        title = "Finished & stopped runs",
+                        subtitle = "Alert when a background task completes or hits an error",
+                        checked = prefs.finishAndFailureEnabled,
+                        onCheckedChange = viewModel::setNotifFinishFail
+                    )
+                    androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    NotificationToggleRow(
+                        title = "Live background progress",
+                        subtitle = "Quiet ongoing status bar indicator during long tasks and downloads",
+                        checked = prefs.longRunProgressEnabled,
+                        onCheckedChange = viewModel::setNotifLongRunProgress
+                    )
+                }
+            }
+
+            GlassSectionCard(
+                title = "Lock screen privacy",
+                icon = Icons.Outlined.Info,
+                description = "By default, lock screen notifications say \"BIT needs your approval\" without exposing chat content."
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    NotificationToggleRow(
+                        title = "Show chat previews on lock screen",
+                        subtitle = "Include chat titles and tool prompts when device is locked",
+                        checked = prefs.showLockscreenPreview,
+                        onCheckedChange = viewModel::setNotifLockscreenPreview
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        com.bit.ui.components.BitSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
     }
 }

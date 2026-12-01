@@ -31,20 +31,37 @@ object CompatHistory {
                     results += messages[i++]
                 }
                 val ids = toolCalls.map { it.id }
-                val valid = ids.all { it.isNotBlank() && it !in seen } &&
+                val callsValid = ids.all { it.isNotBlank() && it !in seen } &&
                     ids.distinct().size == ids.size &&
                     toolCalls.all { tc ->
                         tc.function.name.isNotBlank() &&
                         runCatching { Json.parseToJsonElement(tc.function.arguments) is JsonObject }.getOrDefault(false)
-                    } &&
-                    results.size == ids.size &&
-                    results.mapNotNull { it.toolCallId }.toSet() == ids.toSet()
+                    }
+                val resultIdsMatch = results.mapNotNull { it.toolCallId }.toSet() == ids.toSet()
 
                 seen += ids
-                if (valid) {
-                    out += m
-                    out += results
+                if (callsValid && results.size == ids.size) {
+                    if (resultIdsMatch) {
+                        out += m
+                        out += results
+                    } else {
+                        // Same call/result cardinality but drifted ids (blank or legacy).
+                        // Re-bind results positionally instead of discarding real outcomes.
+                        com.bit.api.debug.StreamDebugLog.log(
+                            "COMPAT_REID",
+                            "tools=${toolCalls.joinToString(",") { it.function.name }} ids=${ids.size} results=${results.size} " +
+                                "resultIds=${results.map { it.toolCallId ?: "<blank>" }}"
+                        )
+                        out += m
+                        results.forEachIndexed { idx, r -> out += r.copy(toolCallId = ids[idx]) }
+                    }
                 } else {
+                    val idsMatch = resultIdsMatch
+                    com.bit.api.debug.StreamDebugLog.log(
+                        "COMPAT_DROP",
+                        "tools=${toolCalls.joinToString(",") { it.function.name }} ids=${ids.size} results=${results.size} " +
+                            "idSetMatch=$idsMatch blankId=${ids.any { it.isBlank() }} dupId=${ids.distinct().size != ids.size}"
+                    )
                     val originalText = m.content.firstOrNull { it.type == "text" }?.text.orEmpty()
                     val fallbackText = buildString {
                         if (originalText.isNotBlank()) append(originalText).append("\n")

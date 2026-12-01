@@ -1,6 +1,7 @@
 package com.bit.api.openai
 
 import com.bit.api.*
+import com.bit.api.debug.StreamDebugLog
 import com.bit.api.util.CompatHistory
 import com.bit.api.util.StreamingThinkTagParser
 import com.bit.api.util.convertToOpenAiMessages
@@ -79,12 +80,13 @@ abstract class BaseOpenAiProvider : LlmProvider {
         )
         val apiMessages = CompatHistory.normalizeOpenAiMessages(rawApiMessages)
 
-        val safeMaxTokens = config.maxTokens?.takeIf { it > 0 }?.coerceAtLeast(1) ?: 4096
+        val safeMaxTokens = config.maxTokens?.takeIf { it > 0 }?.coerceAtLeast(1)
+            ?: com.bit.api.ModelCapabilityProfiles.forModel(config.modelId).maxOutputTokens
         var request = OpenAiChatRequest(
             model = config.modelId,
             messages = apiMessages,
             stream = true,
-            streamOptions = if (name == Constants.PROVIDER_OPENAI || name == Constants.PROVIDER_OPEN_ROUTER) OpenAiStreamOptions(includeUsage = true) else null,
+            streamOptions = if (name == Constants.PROVIDER_OPENAI || name == Constants.PROVIDER_OPEN_ROUTER || name == Constants.PROVIDER_DEEPSEEK) OpenAiStreamOptions(includeUsage = true) else null,
             tools = config.tools,
             toolChoice = config.toolChoice ?: if (!config.tools.isNullOrEmpty()) "auto" else null,
             temperature = config.temperature,
@@ -100,6 +102,12 @@ abstract class BaseOpenAiProvider : LlmProvider {
         try {
             val requestBodyJson = json.encodeToString(OpenAiChatRequest.serializer(), request)
             Log.d("BitAPI", "[$name] REQ -> ${endpointUrls.first()} | model=${config.modelId} | msgs=${apiMessages.size} | tools=${config.tools?.size ?: 0}")
+            StreamDebugLog.log(
+                "REQUEST",
+                "provider=$name model=${config.modelId} msgs=${apiMessages.size} " +
+                    "offered=${config.tools?.size ?: 0} offeredNames=${request.tools?.joinToString(",") { it.function.name } ?: ""}"
+            )
+            StreamDebugLog.log("REQUEST_BODY", requestBodyJson)
 
             val headers = mutableMapOf("Content-Type" to "application/json")
             if (config.apiKey.isNotBlank()) headers["Authorization"] = "Bearer ${config.apiKey}"
@@ -117,7 +125,9 @@ abstract class BaseOpenAiProvider : LlmProvider {
                 while (endpointIndex < endpointUrls.size && !finished && !retryScheduled) {
                     val endpointUrl = endpointUrls[endpointIndex]
                     val handle = try {
-                        HttpClient.streamPost(endpointUrl, requestBodyJson, headers)
+                        val res = HttpClient.streamPost(endpointUrl, requestBodyJson, headers)
+                        android.util.Log.i("PERF_TRACE", "first_byte code=${res.code} t=${System.currentTimeMillis()}")
+                        res
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -158,6 +168,10 @@ abstract class BaseOpenAiProvider : LlmProvider {
                             }
 
                             Log.e("BitAPI", "[$name] ERR ${handle.code} at $endpointUrl: $errorRaw")
+                            StreamDebugLog.log(
+                                "HTTP_ERR",
+                                "provider=$name model=${config.modelId} code=${handle.code} attempt=$attempt/$maxAttempts body=${errorRaw.take(400).replace('\n', ' ')}"
+                            )
 
                             if (handle.code in retryableStatusCodes && attempt < maxAttempts) {
                                 val retryDelayMs = ProviderRetryPolicy.delayMillis(attempt)
@@ -180,10 +194,13 @@ abstract class BaseOpenAiProvider : LlmProvider {
         } catch (e: CancellationException) {
             throw e
         } catch (e: SocketTimeoutException) {
+            StreamDebugLog.log("STREAM_ERR", "provider=$name model=${config.modelId} SocketTimeoutException")
             emit(StreamEvent.Error(GenerationError.Timeout))
         } catch (e: ConnectException) {
+            StreamDebugLog.log("STREAM_ERR", "provider=$name model=${config.modelId} ConnectException: ${e.message?.take(200)}")
             emit(StreamEvent.Error(GenerationError.Network(statusCode = 0, message = e.localizedMessage ?: "Connection refused")))
         } catch (e: UnknownHostException) {
+            StreamDebugLog.log("STREAM_ERR", "provider=$name model=${config.modelId} UnknownHostException: ${e.message?.take(200)}")
             emit(StreamEvent.Error(GenerationError.Network(statusCode = 0, message = e.localizedMessage ?: "Unknown host")))
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
@@ -193,6 +210,7 @@ abstract class BaseOpenAiProvider : LlmProvider {
                 msg.contains("Canceled", ignoreCase = true)) {
                 // Benign stream cancellation or socket abort, do not emit error
             } else if (currentCoroutineContext().isActive) {
+                StreamDebugLog.log("STREAM_ERR", "provider=$name model=${config.modelId} ${e.javaClass.simpleName}: ${msg.take(200)}")
                 emit(StreamEvent.Error(GenerationError.Unknown(e)))
             }
         }
@@ -206,9 +224,17 @@ abstract class BaseOpenAiProvider : LlmProvider {
     ) {
         val pendingToolCalls = linkedMapOf<String, PendingToolCall>()
         val indexToId = mutableMapOf<Int, String>()
+        val dbgOffered: Set<String> = config.tools?.map { it.function.name }?.toSet() ?: emptySet()
+        val dbgRawContent = StringBuilder()
+        val dbgEmittedText = StringBuilder()
+        val dbgEmittedThought = StringBuilder()
+        val dbgNativeNames = linkedSetOf<String>()
         val toolParser = com.bit.api.util.StreamingToolParser(
             allowedToolNames = config.tools?.map { it.function.name }?.toSet(),
             modelId = config.modelId,
+            // Without offered tools a text-encoded call cannot be valid; parsing
+            // plain prose/code here would strip legitimate text as tool calls.
+            bypassParser = config.tools.isNullOrEmpty(),
             onMalformedToolCall = { raw, err ->
                 emit(StreamEvent.MalformedToolCall(raw, err))
             }
@@ -218,12 +244,29 @@ abstract class BaseOpenAiProvider : LlmProvider {
             if (event is StreamEvent.TextChunk) {
                 toolParser.feed(
                     content = event.text,
-                    onText = { emit(StreamEvent.TextChunk(it)) },
+                    onText = { out ->
+                        dbgEmittedText.append(out)
+                        emit(StreamEvent.TextChunk(out))
+                    },
                     onToolCall = { name, args ->
-                        emit(StreamEvent.ToolCallRequest(com.bit.api.util.HistoryMessageRepairer.generateUniqueToolCallId("call_${name}"), name, args))
+                        when {
+                            dbgNativeNames.isNotEmpty() -> StreamDebugLog.log(
+                                "TOOLCALL",
+                                "source=textparser-dropped(native-present) name=$name"
+                            )
+                            config.tools?.isNotEmpty() == true && name !in dbgOffered -> StreamDebugLog.log(
+                                "TOOLCALL",
+                                "source=textparser-dropped(not-offered) name=$name"
+                            )
+                            else -> {
+                                StreamDebugLog.log("TOOLCALL", "source=textparser name=$name args=${args.take(300)} inOffered=${name in dbgOffered}")
+                                emit(StreamEvent.ToolCallRequest(com.bit.api.util.HistoryMessageRepairer.generateUniqueToolCallId("call_${name}"), name, args))
+                            }
+                        }
                     }
                 )
             } else {
+                if (event is StreamEvent.ThoughtChunk) dbgEmittedThought.append(event.thought)
                 emit(event)
             }
         }
@@ -240,7 +283,11 @@ abstract class BaseOpenAiProvider : LlmProvider {
 
             if (!line.startsWith("data:")) continue
             val jsonStr = line.substring(5).trim()
-            if (jsonStr == "[DONE]") break
+            if (jsonStr == "[DONE]") {
+                StreamDebugLog.log("SSE", "[DONE]")
+                break
+            }
+            StreamDebugLog.log("SSE", "class=${classifySse(jsonStr)} ${line.take(12000)}")
 
             try {
                 val response = json.decodeFromString<OpenAiStreamResponse>(jsonStr)
@@ -251,6 +298,10 @@ abstract class BaseOpenAiProvider : LlmProvider {
                 }
 
                 choice?.delta?.let { delta ->
+                    delta.content?.let { if (it.isNotEmpty()) dbgRawContent.append(it) }
+                    delta.toolCalls?.forEach { tc ->
+                        tc.function?.name?.let { if (it.isNotEmpty()) dbgNativeNames.add(it) }
+                    }
                     parseDeltaContent(delta, config, thinkParser) { customEmitter(it) }
 
                     delta.toolCalls?.let { calls ->
@@ -262,19 +313,22 @@ abstract class BaseOpenAiProvider : LlmProvider {
 
                 if (choice?.finishReason == "tool_calls" && pendingToolCalls.isNotEmpty()) {
                     val calls = drainPendingCalls(pendingToolCalls)
+                    calls.forEach { StreamDebugLog.log("TOOLCALL", "source=native-finish name=${it.name} args=${it.arguments.take(300)} inOffered=${it.name in dbgOffered}") }
                     if (calls.size == 1) emit(calls.first())
                     else if (calls.size > 1) emit(StreamEvent.ToolCallsRequest(calls))
                 }
 
                 response.usage?.let { usage ->
                     val reasoning = usage.completionTokensDetails?.reasoningTokens ?: 0
-                    Log.d("BitAPI", "Usage: prompt=${usage.promptTokens}, completion=${usage.completionTokens}, reasoning=$reasoning, total=${usage.totalTokens}")
+                    val cached = usage.promptTokensDetails?.cachedTokens ?: (usage.promptCacheHitTokens ?: 0)
+                    Log.d("BitAPI", "Usage: prompt=${usage.promptTokens}, completion=${usage.completionTokens}, cached=$cached, reasoning=$reasoning, total=${usage.totalTokens}")
                     emit(
                         StreamEvent.UsageUpdate(
                             promptTokens = usage.promptTokens,
                             completionTokens = usage.completionTokens,
                             totalTokens = usage.totalTokens,
                             reasoningTokens = reasoning,
+                            cachedTokens = cached,
                             tokenCount = usage.completionTokens,
                             thoughtsTokenCount = reasoning
                         )
@@ -288,6 +342,7 @@ abstract class BaseOpenAiProvider : LlmProvider {
         // Flush any remaining tool calls if provider finished stream without finishReason == "tool_calls"
         if (pendingToolCalls.isNotEmpty()) {
             val calls = drainPendingCalls(pendingToolCalls)
+            calls.forEach { StreamDebugLog.log("TOOLCALL", "source=native-flush name=${it.name} args=${it.arguments.take(300)} inOffered=${it.name in dbgOffered}") }
             if (calls.size == 1) emit(calls.first())
             else if (calls.size > 1) emit(StreamEvent.ToolCallsRequest(calls))
         }
@@ -300,14 +355,53 @@ abstract class BaseOpenAiProvider : LlmProvider {
         toolParser.flush(
             onText = { emit(StreamEvent.TextChunk(it)) },
             onToolCall = { name, args ->
-                emit(StreamEvent.ToolCallRequest(com.bit.api.util.HistoryMessageRepairer.generateUniqueToolCallId("call_${name}"), name, args))
+                if (dbgNativeNames.isNotEmpty() || (config.tools?.isNotEmpty() == true && name !in dbgOffered)) {
+                    StreamDebugLog.log("TOOLCALL", "source=textparser-flush-dropped name=$name")
+                } else {
+                    StreamDebugLog.log("TOOLCALL", "source=textparser-flush name=$name args=${args.take(300)} inOffered=${name in dbgOffered}")
+                    emit(StreamEvent.ToolCallRequest(com.bit.api.util.HistoryMessageRepairer.generateUniqueToolCallId("call_${name}"), name, args))
+                }
             }
         )
 
+        val dbgRaw = dbgRawContent.toString()
+        val dbgEmitted = dbgEmittedText.toString()
+        StreamDebugLog.log(
+            "DIFF",
+            "rawContentLen=${dbgRaw.length} emittedTextLen=${dbgEmitted.length} " +
+                "emittedThoughtLen=${dbgEmittedThought.length} nativeNameFragments=${dbgNativeNames.joinToString(",")}"
+        )
+        StreamDebugLog.log("DIFF_REMOVED", StreamDebugLog.removedChars(dbgRaw, dbgEmitted).take(4000))
+        StreamDebugLog.log("DIFF_ADDED", StreamDebugLog.removedChars(dbgEmitted, dbgRaw).take(4000))
+        StreamDebugLog.log("RAW_TEXT", dbgRaw.take(12000))
+        StreamDebugLog.log("EMITTED_TEXT", dbgEmitted.take(12000))
+
         emit(StreamEvent.Finish(finishReason = latestFinishReason, httpStatusCode = handle.code))
+        android.util.Log.i("PERF_TRACE", "stream_end t=${System.currentTimeMillis()}")
 
         if (!currentCoroutineContext().isActive) {
             throw CancellationException("Stream cancelled")
+        }
+    }
+
+    private fun classifySse(jsonStr: String): String {
+        return try {
+            val o = org.json.JSONObject(jsonStr)
+            val choice = o.optJSONArray("choices")?.optJSONObject(0)
+            val delta = choice?.optJSONObject("delta")
+            val hasContent = delta?.has("content") == true && !delta.isNull("content")
+            val hasTool = delta?.has("tool_calls") == true && !delta.isNull("tool_calls")
+            val hasReason = (delta?.has("reasoning") == true && !delta.isNull("reasoning")) ||
+                (delta?.has("reasoning_content") == true && !delta.isNull("reasoning_content"))
+            val finish = choice?.optString("finish_reason")?.takeIf { it.isNotBlank() && it != "null" }
+            buildString {
+                append("content=").append(hasContent)
+                append(",tool_calls=").append(hasTool)
+                append(",reasoning=").append(hasReason)
+                if (finish != null) append(",finish=").append(finish)
+            }
+        } catch (_: Throwable) {
+            "unparsed"
         }
     }
 

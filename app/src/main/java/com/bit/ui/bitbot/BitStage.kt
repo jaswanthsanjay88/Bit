@@ -57,7 +57,7 @@ import kotlin.math.sin
  * Badge = a small label chip ("Working", "Browsing", "Hi!").
  */
 
-enum class BitAccessory { None, Cursor, Hand, ThoughtDots, Orbit, DotGreen, DotRed }
+enum class BitAccessory { None, Cursor, ThoughtDots, Orbit, DotGreen, DotRed }
 
 /** Everything the avatar needs to look like one moment of the agent's life. */
 data class BitMood(
@@ -152,7 +152,6 @@ private fun AccessoryLayer(
         withTransform({ scale(s, s, Offset.Zero) }) {
             when (shown) {
                 BitAccessory.Cursor -> drawCursor(a, t, if (cursorTarget != null) Offset(targetX, targetY) else null)
-                BitAccessory.Hand -> drawHand(a, t, bodyColor)
                 BitAccessory.ThoughtDots -> drawThoughtDots(a, t, bodyColor)
                 BitAccessory.Orbit -> drawOrbit(a, phase, accent ?: bodyColor)
                 BitAccessory.DotGreen -> drawStatusDot(a, 0f, Color(0xFF2EE66B))
@@ -181,29 +180,6 @@ private fun DrawScope.drawCursor(a: Float, t: Float, target: Offset?) {
     }) {
         drawPath(cursorPath, INK)
         drawPath(cursorPath, Color.White, style = Stroke(2.5f, join = StrokeJoin.Round))
-    }
-}
-
-// --- hand (greeting only) --------------------------------------------------------------------
-
-private fun DrawScope.handParts(color: Color, style: DrawStyle) {
-    drawRoundRect(color, Offset(-17f, -40f), Size(34f, 40f), CornerRadius(12f), style)           // palm
-    val fingers = arrayOf(-17f to 24f, -8.2f to 29f, 0.6f to 27f, 9.4f to 21f)
-    for ((x, h) in fingers) drawRoundRect(color, Offset(x, -30f - h), Size(7.9f, h), CornerRadius(3.95f), style)
-    withTransform({ rotate(-38f, Offset(-18f, -10f)) }) {                                          // thumb
-        drawRoundRect(color, Offset(-24f, -36f), Size(10f, 28f), CornerRadius(5f), style)
-    }
-}
-
-private fun DrawScope.drawHand(a: Float, t: Float, fill: Color) {
-    val wave = sin(t * 3f) * 16f
-    withTransform({
-        translate(204f, 246f)                    // wrist
-        rotate(-8f + wave, Offset.Zero)
-        scale(1.45f * a, 1.45f * a, Offset.Zero)
-    }) {
-        handParts(INK, Stroke(7f, join = StrokeJoin.Round)) // outline pass
-        handParts(fill, Fill)                               // fill pass on top
     }
 }
 

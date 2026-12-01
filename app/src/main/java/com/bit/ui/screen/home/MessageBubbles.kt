@@ -87,36 +87,36 @@ internal fun UserMessageBubble(
         }
     }
 
+    val chatLayout = com.bit.ui.theme.LocalChatLayoutPrefs.current
     androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = Standards.SpacingSm, vertical = 2.dp),
+            .padding(horizontal = chatLayout.sideMarginDp.dp, vertical = 2.dp),
         contentAlignment = Alignment.CenterEnd
     ) {
-        val bubbleMaxWidth = minOf(560.dp, maxWidth * 0.88f)
-        val bubbleShape = RoundedCornerShape(12.dp, 12.dp, 4.dp, 12.dp)
-        val bubbleColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        val bubbleMaxWidth = minOf(560.dp, maxWidth * 0.80f)
+        val bubbleShape = MaterialTheme.shapes.large
 
         val haptics = com.bit.ui.theme.LocalBitHaptics.current
-        Surface(
-            modifier = Modifier
-                .widthIn(min = 40.dp, max = bubbleMaxWidth)
-                .then(
-                    if (onLongClick != null) {
-                        Modifier.combinedClickable(
-                            onClick = {},
-                            onLongClick = {
-                                haptics.selection()
-                                onLongClick(message)
-                            }
-                        )
-                    } else Modifier
-                ),
-            shape = bubbleShape,
-            color = bubbleColor,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-        ) {
+        Column(horizontalAlignment = Alignment.End) {
+            Surface(
+                modifier = Modifier
+                    .widthIn(min = 40.dp, max = bubbleMaxWidth)
+                    .then(
+                        if (onLongClick != null) {
+                            Modifier.combinedClickable(
+                                onClick = {},
+                                onLongClick = {
+                                    haptics.selection()
+                                    onLongClick(message)
+                                }
+                            )
+                        } else Modifier
+                    ),
+                shape = bubbleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ) {
             Column {
                 imageBitmap?.let { bmp ->
                     Image(
@@ -132,9 +132,11 @@ internal fun UserMessageBubble(
                 val rawText = message.content.content.trim()
                 if (rawText.isNotBlank()) {
                     SelectionContainer {
+                        val userBody = MaterialTheme.typography.bodyLarge
                         androidx.compose.material3.ProvideTextStyle(
-                            MaterialTheme.typography.bodyLarge.copy(
-                                fontWeight = FontWeight.Normal
+                            userBody.copy(
+                                fontWeight = FontWeight.Normal,
+                                lineHeight = (userBody.fontSize.value * chatLayout.lineSpacingMultiplier).sp
                             )
                         ) {
                             UserMessageContent(
@@ -147,6 +149,7 @@ internal fun UserMessageBubble(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -280,58 +283,26 @@ internal fun AssistantStreamingBubble(
     tokenRate: Float = 0f,
     reasoningTokens: Int = 0
 ) {
-    var revealedLen by remember { mutableIntStateOf(0) }
-    val latestText by rememberUpdatedState(text)
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
-
-    LaunchedEffect(Unit) {
-        var isFirstChunk = true
-        var lastHapticLen = 0
-        while (true) {
-            val target = latestText.length
-            if (revealedLen < target) {
-                if (isFirstChunk) {
-                    haptics.generationStart()
-                    isFirstChunk = false
-                }
-                
-                val behind = target - revealedLen
-                val step = when {
-                    behind > 100 -> behind / 2
-                    behind > 40 -> behind / 3
-                    behind > 15 -> 8
-                    behind > 5 -> 4
-                    else -> 2
-                }
-                revealedLen = minOf(revealedLen + step, target)
-                
-                // Pleasant rhythmic haptic feedback every ~20 characters
-                if (revealedLen - lastHapticLen >= 20) {
-                    haptics.generationTick()
-                    lastHapticLen = revealedLen
-                }
-                delay(16) // ~60 FPS smooth catch-up
-            } else {
-                delay(100) // idle — waiting for tokens, check less often
-            }
+    LaunchedEffect(text.isNotEmpty()) {
+        if (text.isNotEmpty()) {
+            haptics.generationStart()
         }
     }
 
-    val displayed = if (revealedLen < text.length) text.substring(0, revealedLen) else text
-
-    if (displayed.isEmpty()) {
+    if (text.isEmpty()) {
         if (!suppressThinking) {
             GeneratingIndicator(thinkingEnabled = thinkingEnabled)
         }
     } else {
-        val cleanDisplayed = remember(displayed) {
-            com.bit.ui.components.markdown.MarkdownPreprocessor.stripRawToolCallTags(displayed)
+        val cleanDisplayed = remember(text) {
+            com.bit.ui.components.markdown.MarkdownPreprocessor.stripRawToolCallTagsPreservingWhitespace(text)
         }
         val parsedMessage = remember(cleanDisplayed) { parseThinkingTags(cleanDisplayed) }
         val streamingState = remember { com.bit.ui.components.markdown.StreamingMarkdownRenderState() }
 
-        LaunchedEffect(parsedMessage.actualContent, revealedLen < text.length) {
-            streamingState.offer(parsedMessage.actualContent, isStreaming = revealedLen < text.length)
+        LaunchedEffect(parsedMessage.actualContent) {
+            streamingState.offer(parsedMessage.actualContent, isStreaming = true)
         }
 
         Column(
@@ -355,9 +326,19 @@ internal fun AssistantStreamingBubble(
                         .fillMaxWidth()
                         .padding(horizontal = Standards.SpacingMd)
                 ) {
+                    val bodyStyle = MaterialTheme.typography.bodyLarge
+                    val bodyColor = MaterialTheme.colorScheme.onSurface
                     com.bit.ui.components.markdown.IncrementalStreamingMarkdownView(
                         state = streamingState,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        renderLiveTail = { tailText ->
+                            Text(
+                                text = tailText,
+                                style = bodyStyle,
+                                color = bodyColor,
+                                modifier = Modifier.padding(horizontal = Standards.SpacingXs)
+                            )
+                        }
                     ) { blockText ->
                         MarkdownText(text = blockText)
                     }
@@ -655,16 +636,12 @@ internal fun ThinkingBlock(
 
     val elapsedSeconds = (elapsedMs / 1000f)
 
-    val tokenSuffix = if (tokens > 0) {
-        val pretty = if (tokens >= 1000) String.format(java.util.Locale.US, "%.1fk", tokens / 1000f) else tokens.toString()
-        " · $pretty tokens"
-    } else ""
-
+    // Debug token counts hidden from main stream (BIT v2 Mandatory fixes)
     val labelText = when {
-        isStreaming && elapsedSeconds >= 1f -> "Thinking · ${elapsedSeconds.toInt()}s$tokenSuffix"
-        isStreaming -> "Thinking…$tokenSuffix"
-        elapsedSeconds >= 1f -> "Thought for ${elapsedSeconds.toInt()}s$tokenSuffix"
-        else -> "Thought for 1s$tokenSuffix"
+        isStreaming && elapsedSeconds >= 1f -> "Thinking · ${elapsedSeconds.toInt()}s"
+        isStreaming -> "Thinking…"
+        elapsedSeconds >= 1f -> "Thought for ${elapsedSeconds.toInt()}s"
+        else -> "Thought for 1s"
     }
 
     val chevronRotation by animateFloatAsState(
@@ -677,7 +654,6 @@ internal fun ThinkingBlock(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 2.dp)
-            .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
     ) {
         // Collapsed row: accessible 48dp touch height, readable contrast
         Row(

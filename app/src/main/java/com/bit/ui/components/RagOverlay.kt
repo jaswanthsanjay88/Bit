@@ -375,13 +375,9 @@ private fun RagListItem(
                         else -> {}
                     }
 
-                    Switch(
+                    BitSwitch(
                         checked = rag.isEnabled,
-                        onCheckedChange = onToggleEnabled,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.primary,
-                            checkedTrackColor = MaterialTheme.colorScheme.primaryContainer
-                        )
+                        onCheckedChange = onToggleEnabled
                     )
                 }
             }

@@ -49,7 +49,12 @@ bit-dependencies/
 # Kotlin build cache
 .kotlin/
 
-# Reference directories
+# Backups and Harness references
+*.bak
+*.backup
+AndroidHarness/
+/AndroidHarness/
+
 /.aisystems_ref/
 /.toolneuron_ref/
 /.freebuff/
@@ -106,4 +111,32 @@ screen.png
 get_step.cjs
 .wrangler/
 **/.wrangler/
+
+# Root UI dumps and test screenshots
+/*_dump.xml
+/now.xml
+/window_dump.xml
+/app_launched_verify.png
+/automations_installed_screen.png
+/bit_*.png
+/current*.png
+/drawer_open.png
+/fixed_*.png
+/launcher_*.png
+/main_chat_screen.png
+/mcp_*.png
+/now.png
+/settings_*.png
+/skill_*.png
+/skills_*.png
+/verify_*.png
+/ws_*.png
+
+# Database and state dumps
+/*.ums
+/*.sqlite
+/llm_models_database
+
+# Local design reference captures
+/docs/reference/cursor/
 

@@ -334,11 +334,10 @@ private fun ClaudeTodoItemRow(
             }
 
             // Task Content with animated strike-through & dimming
-            Text(
+            AnimatedStrikeText(
                 text = todo.content,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    textDecoration = if (strikeProgress > 0.5f) TextDecoration.LineThrough else TextDecoration.None
-                ),
+                isCompleted = todo.isCompleted,
+                style = MaterialTheme.typography.bodyMedium,
                 color = if (todo.isCompleted) {
                     scheme.onSurfaceVariant.copy(alpha = 0.55f)
                 } else {

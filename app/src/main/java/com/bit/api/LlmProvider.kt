@@ -274,7 +274,15 @@ data class OpenAiUsage(
     @SerialName("prompt_tokens") val promptTokens: Int,
     @SerialName("completion_tokens") val completionTokens: Int,
     @SerialName("total_tokens") val totalTokens: Int,
-    @SerialName("completion_tokens_details") val completionTokensDetails: OpenAiCompletionTokensDetails? = null
+    @SerialName("completion_tokens_details") val completionTokensDetails: OpenAiCompletionTokensDetails? = null,
+    @SerialName("prompt_tokens_details") val promptTokensDetails: OpenAiPromptTokensDetails? = null,
+    @SerialName("prompt_cache_hit_tokens") val promptCacheHitTokens: Int? = null,
+    @SerialName("prompt_cache_miss_tokens") val promptCacheMissTokens: Int? = null
+)
+
+@Serializable
+data class OpenAiPromptTokensDetails(
+    @SerialName("cached_tokens") val cachedTokens: Int = 0
 )
 
 @Serializable

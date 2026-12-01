@@ -90,6 +90,14 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalDensity
+import com.bit.ui.theme.extendedColors
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.Manifest
@@ -205,13 +213,37 @@ internal fun BottomBar(
     onLiveVoiceClick: () -> Unit = {},
     onSettingsClick: () -> Unit = {},
     onWorkspaceClick: () -> Unit = {},
-    liquidState: LiquidState? = null
+    onOpenProjectPicker: () -> Unit = {},
+    liquidState: LiquidState? = null,
+    backdrop: com.kyant.backdrop.Backdrop? = null
 ) {
     val context = LocalContext.current
     var showSttDownloadDialog by remember { mutableStateOf(false) }
-    var value by remember { mutableStateOf("") }
+    var showPermissionPicker by remember { mutableStateOf(false) }
+    val value by chatViewModel.composerDraft.collectAsStateWithLifecycle()
+    val updateValue: (String) -> Unit = remember(chatViewModel) { { chatViewModel.setComposerDraft(it) } }
     var attachedSkill by remember { mutableStateOf<com.bit.models.Skill?>(null) }
-    var isInputExpanded by remember { mutableStateOf(false) }
+    var composerState by remember { mutableStateOf(com.bit.ui.composer.ComposerState.Collapsed) }
+    var isComposerFocused by remember { mutableStateOf(false) }
+    val composerFocusRequester = remember { FocusRequester() }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val planModeEnabled by chatViewModel.planModeEnabled.collectAsStateWithLifecycle()
+    val dualPlanningEnabled by chatViewModel.dualPlanningEnabled.collectAsStateWithLifecycle()
+    val isPlanMode = planModeEnabled && !dualPlanningEnabled
+    val activePlan by chatViewModel.activePlanUiState.collectAsStateWithLifecycle()
+    val composerFocusRequestCount by chatViewModel.composerFocusRequestCount.collectAsStateWithLifecycle()
+    var openAfterRunFilesDialog by remember { mutableStateOf<kotlinx.collections.immutable.ImmutableList<com.bit.agent.harness.coding.SessionFileChange>?>(null) }
+
+    LaunchedEffect(composerFocusRequestCount) {
+        if (composerFocusRequestCount > 0) {
+            composerState = com.bit.ui.composer.ComposerState.Expanded
+            try {
+                composerFocusRequester.requestFocus()
+            } catch (_: Exception) {}
+            keyboardController?.show()
+        }
+    }
 
     val allSkills by remember { com.bit.skills.SkillManager.getInstance(context).skills }.collectAsStateWithLifecycle(emptyList())
     val activeSlash = remember(value) { findActiveSlash(value) }
@@ -267,13 +299,21 @@ internal fun BottomBar(
     val huggingFaceToken by chatViewModel.huggingFaceToken.collectAsStateWithLifecycle()
     val isAgentMode by chatViewModel.isAgentMode.collectAsStateWithLifecycle()
     val currentTodos by chatViewModel.currentTodos.collectAsStateWithLifecycle()
+    val activeQuestionBatch by chatViewModel.activeQuestionBatch.collectAsStateWithLifecycle()
     val approvalMode by chatViewModel.approvalMode.collectAsStateWithLifecycle()
     val steeringMode by chatViewModel.currentSteeringMode.collectAsStateWithLifecycle()
+    val appMode by chatViewModel.appMode.collectAsStateWithLifecycle(initialValue = com.bit.data.AppMode.BOTH)
+    val isOfflineOnly = appMode == com.bit.data.AppMode.OFFLINE
+    var showOfflineNoticeBanner by remember { mutableStateOf(false) }
 
     val currentModelName = remember(currentModelID, installedModels) {
         val id = currentModelID
-        if (id.isBlank() || id.contains("auto", ignoreCase = true)) "Auto"
-        else installedModels.firstOrNull { it.id == id }?.modelName ?: id
+        when {
+            id.isBlank() || id.contains("auto", ignoreCase = true) -> "Select model"
+            else -> com.bit.api.free.FreeModelCatalog.find(id)?.modelName
+                ?: installedModels.firstOrNull { it.id == id }?.modelName
+                ?: id
+        }
     }
     val currentProjectId by chatViewModel.currentProjectId.collectAsStateWithLifecycle()
     val currentWorkspaceId by chatViewModel.currentWorkspaceId.collectAsStateWithLifecycle()
@@ -442,10 +482,34 @@ internal fun BottomBar(
         else -> null
     }
 
+    val launchLiveVoice: () -> Unit = {
+        val hasPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasPermission) {
+            if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context) &&
+                !android.speech.SpeechRecognizer.isRecognitionAvailable(context)
+            ) {
+                showSttDownloadDialog = true
+            } else {
+                onLiveVoiceClick()
+            }
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     // Add Attachment Sheet
     AddAttachmentBottomSheet(
         show = showAttachmentSheet,
         onDismiss = { showAttachmentSheet = false },
+        isPlanMode = isPlanMode,
+        onSelectPlanMode = { enabled -> chatViewModel.setPlanMode(enabled) },
+        onLiveVoiceClick = {
+            showAttachmentSheet = false
+            launchLiveVoice()
+        },
         onModelClick = {
             if (config.showModelList) chatViewModel.hideModelList() else chatViewModel.showModelList()
             showAttachmentSheet = false
@@ -481,99 +545,67 @@ internal fun BottomBar(
             showAttachmentSheet = false
         },
         isThinkingEnabled = chatState.thinkingEnabled,
-        onThinkingToggle = { chatViewModel.setThinkingMode(it) }
+        onThinkingToggle = { chatViewModel.setThinkingMode(it) },
+        isOfflineOnly = isOfflineOnly,
+        onOperatingModeChange = { mode ->
+            chatViewModel.setAppMode(mode)
+            if (mode != com.bit.data.AppMode.OFFLINE) showOfflineNoticeBanner = false
+        },
+        onOfflineNetworkAttempt = { showOfflineNoticeBanner = true }
     )
 
-    Column(
-        modifier = Modifier.then(if (liquidState != null) Modifier.liquid(liquidState) else Modifier)
-    ) {
-        AnimatedVisibility(config.showModelList && installedModels.isNotEmpty()) {
-            ModelList(
-                installedModels = installedModels,
-                currentModelID = currentModelID,
-                onClickListener = { selectedModel ->
-                    if (currentModelID == selectedModel.id) {
-                        llmModelViewModel.unloadModel()
-                        chatViewModel.hideModelList()
-                    } else {
-                        llmModelViewModel.loadModel(selectedModel)
-                        onModelSelectedNavigate(selectedModel)
-                        chatViewModel.hideModelList()
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(Standards.SpacingSm)
-                    .background(Glass.Surface, shape = RoundedCornerShape(Standards.RadiusMd))
-                    .border(1.dp, Glass.BorderSubtle, RoundedCornerShape(Standards.RadiusMd)),
-                maxHeight = 200.dp
-            )
-        }
-
-        // ── Main bottom bar container (Transparent floating gradient scrim matching theme) ──
-        val scrimColor = MaterialTheme.colorScheme.background
-        val bottomScrim = androidx.compose.ui.graphics.Brush.verticalGradient(
-            colors = listOf(
-                Color.Transparent,
-                scrimColor.copy(alpha = 0.45f),
-                scrimColor.copy(alpha = 0.85f),
-                scrimColor
-            )
+    if (showPermissionPicker) {
+        com.bit.ui.components.ApprovalModePickerDialog(
+            currentMode = approvalMode,
+            onSelectMode = { chatViewModel.setApprovalMode(it) },
+            onDismiss = { showPermissionPicker = false }
         )
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .background(brush = bottomScrim)
-        ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = Standards.SpacingMd)
-                    .padding(top = Standards.SpacingSm, bottom = Standards.SpacingMd)
-            ) {
+    }
 
-                // Message Queue card (shows when user queues mid-task follow-ups)
-                val queuedMessages by chatViewModel.queuedMessages.collectAsStateWithLifecycle()
-                if (queuedMessages.isNotEmpty()) {
-                    com.bit.ui.components.MessageQueueCard(
-                        queue = queuedMessages,
-                        onRemove = { chatViewModel.removeQueuedMessage(it) },
-                        onSendNow = { chatViewModel.sendQueuedMessageNow(it) },
-                        modifier = Modifier.padding(bottom = Standards.SpacingSm)
-                    )
-                }
-
-                AnimatedVisibility(visible = isSttTranscribing) {
-                    Row(
-                        modifier = Modifier
-                            .padding(bottom = Standards.SpacingSm)
-                            .background(Glass.Surface, shape = RoundedCornerShape(Standards.RadiusMd))
-                            .border(1.dp, Glass.BorderSubtle, RoundedCornerShape(Standards.RadiusMd))
-                            .padding(horizontal = Standards.SpacingSm, vertical = Standards.SpacingXs),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(Standards.SpacingXs),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(12.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.width(Standards.SpacingXs))
-                            Text(
-                                text = "Transcribing...",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+    if (showSttDownloadDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showSttDownloadDialog = false },
+            title = { Text("Speech Model Required") },
+            text = { Text("To use voice features, please download the speech model first. You can find it under Speech Settings.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        showSttDownloadDialog = false
+                        onSettingsClick()
                     }
+                ) {
+                    Text("Go to Settings")
                 }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { showSttDownloadDialog = false }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Message Queue card state + STT/Run state observed once at BottomBar level
+    val queuedMessages by chatViewModel.queuedMessages.collectAsStateWithLifecycle()
+    val openInProjectSuggestion by chatViewModel.openInProjectSuggestion.collectAsStateWithLifecycle()
+    val activityState by chatViewModel.activityState.collectAsStateWithLifecycle()
+    val pendingApprovalState by chatViewModel.pendingApproval.collectAsStateWithLifecycle()
+    val harnessState by chatViewModel.harnessState.collectAsStateWithLifecycle()
+    val activeRunSummaries by chatViewModel.activeRunSummaries.collectAsStateWithLifecycle()
+    val otherActiveRuns = remember(activeRunSummaries, chatState.currentChatId) {
+        activeRunSummaries.filter { it.chatId != chatState.currentChatId }
+    }
+    val isWaitingForUser = activeQuestionBatch != null || pendingApprovalState != null ||
+        harnessState is com.bit.agent.harness.state.AgentHarnessState.AwaitingApproval
+    val isRunActive = chatState.isGenerating || activityState.isRunning || isWaitingForUser
+    val activeProviderType by com.bit.worker.ActiveModelSession.currentModelType.collectAsStateWithLifecycle()
+    // No local model and no active remote API provider: the chip sends the user to the store.
+    val noModelsInstalled = installedModels.isEmpty() &&
+        activeProviderType != com.bit.models.enums.ProviderType.API &&
+        activityState.modelName.isBlank() &&
+        (currentModelID.isBlank() || currentModelID.contains("auto", ignoreCase = true))
 
                 // ── Send Handler & Capabilities ──
                 val canSend = value.isNotBlank() || attachedSkill != null || attachedImages.isNotEmpty() || attachedFiles.isNotEmpty()
@@ -605,11 +637,13 @@ internal fun BottomBar(
                                     } else {
                                         chatViewModel.enqueueMessage(trimmedValue)
                                     }
-                                    value = ""
+                                    updateValue("")
                                     attachedSkill = null
                                     attachedImages = emptyList()
                                     attachedFiles = emptyList()
-                                    isInputExpanded = false
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    composerState = com.bit.ui.composer.ComposerState.Collapsed
                                 }
                                 return@handleSendMessage
                             }
@@ -662,11 +696,13 @@ internal fun BottomBar(
                                 }
 
                                 chatViewModel.sendImageRequest(cleanPrompt, inputImage = inputImagePath)
-                                value = ""
+                                updateValue("")
                                 attachedSkill = null
                                 attachedImages = emptyList()
                                 attachedFiles = emptyList()
-                                isInputExpanded = false
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                composerState = com.bit.ui.composer.ComposerState.Collapsed
                             } else {
                                 val finalPrompt = effectivePrompt
                                 val hasPackages = loadedRags.isNotEmpty() && isRagEnabledForChat
@@ -678,11 +714,13 @@ internal fun BottomBar(
                                 val promptToSend = finalPrompt
                                 android.util.Log.i("PERF_TRACE", "send_tapped t=${System.currentTimeMillis()} prompt=\"$promptToSend\"")
                                 val imagesToProcess = attachedImages
-                                value = ""
+                                updateValue("")
                                 attachedSkill = null
                                 attachedImages = emptyList()
                                 attachedFiles = emptyList()
-                                isInputExpanded = false
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                composerState = com.bit.ui.composer.ComposerState.Collapsed
 
                                 if (imagesToProcess.isNotEmpty()) {
                                     scope.launch(Dispatchers.IO) {
@@ -739,110 +777,454 @@ internal fun BottomBar(
                     }
                 }
 
-                // ── Slash Skills Suggestions Popup ──
-                AnimatedVisibility(
-                    visible = showSlashSuggestions && filteredSkills.isNotEmpty(),
-                    enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
-                    exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { it / 2 }
+    val isImageInputMode = isImageModelLoaded &&
+        (!isTextModelLoaded || chatState.generationType == ModelType.IMAGE_GENERATION)
+
+    val displayModelLabel = remember(currentModelName, activityState.modelName) {
+        if (currentModelName != "Select model") currentModelName
+        else activityState.modelName.ifBlank { "Select model" }
+    }
+
+    val allMessages = chatViewModel.messages
+    val latestTurnChanges = remember(allMessages.size, allMessages.lastOrNull()?.msgId, isRunActive) {
+        if (isRunActive) emptyList()
+        else {
+            val tailSteps = allMessages.asReversed()
+                .takeWhile { it.role != com.bit.models.messages.Role.User }
+                .flatMap { it.toolChainSteps.orEmpty() }
+            com.bit.agent.harness.coding.SessionChangesTracker.extractTurnFileChanges(tailSteps)
+                .filter { !it.isDirectory }
+        }
+    }
+    val latestAnswerText = remember(allMessages.size, allMessages.lastOrNull()?.msgId) {
+        allMessages.lastOrNull { it.role == com.bit.models.messages.Role.Assistant }?.content?.content.orEmpty()
+    }
+    val afterRunViewable = remember(latestTurnChanges, latestAnswerText, isRunActive) {
+        if (isRunActive) null
+        else com.bit.ui.run.RunStreamMapper.detectPrimaryViewable(latestTurnChanges, latestAnswerText)
+    }
+    val openBrowser = com.bit.ui.components.LocalOpenBrowser.current
+    val openEditor = com.bit.ui.screen.workspace.LocalOpenEditor.current
+    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+    openAfterRunFilesDialog?.let { files ->
+        com.bit.ui.run.FilesChangedDialog(
+            files = files,
+            workspaceRoot = chatViewModel.getActiveProjectRoot(),
+            onOpenFile = { path -> openEditor(path) },
+            onUndoAll = { chatViewModel.undoLastAgentTurn() },
+            onDismiss = { openAfterRunFilesDialog = null }
+        )
+    }
+
+    com.bit.ui.composer.BitComposerOverlay(
+        composerState = composerState,
+        onExpand = { composerState = com.bit.ui.composer.ComposerState.Expanded },
+        onCollapse = { composerState = com.bit.ui.composer.ComposerState.Collapsed },
+        value = value,
+        onValueChange = updateValue,
+        isRunning = isRunActive,
+        hasAttachments = attachedImages.isNotEmpty() || attachedFiles.isNotEmpty(),
+        attachedSkillName = attachedSkill?.name,
+        isImageMode = isImageInputMode,
+        isPlanMode = isPlanMode,
+        onClearPlanMode = { chatViewModel.setPlanMode(false) },
+        onFocusStateChanged = { isComposerFocused = it },
+        focusRequester = composerFocusRequester,
+        liquidState = liquidState,
+        backdrop = backdrop,
+        workspaceLabel = projectName ?: "No workspace",
+        onWorkspaceClick = onOpenProjectPicker,
+        modelLabel = displayModelLabel,
+        onModelClick = { chatViewModel.showDynamicWindow() },
+        approvalModeLabel = approvalMode.shortLabel,
+        isTurboApproval = approvalMode == com.bit.agent.approval.ApprovalMode.TURBO,
+        onPermissionClick = { showPermissionPicker = true },
+        isOfflineOnly = isOfflineOnly,
+        onToggleOperatingMode = {
+            val next = if (isOfflineOnly) com.bit.data.AppMode.BOTH else com.bit.data.AppMode.OFFLINE
+            chatViewModel.setAppMode(next)
+            if (next != com.bit.data.AppMode.OFFLINE) showOfflineNoticeBanner = false
+        },
+        onAttachClick = { showAttachmentSheet = true },
+        onMicClick = {
+            val hasPermission = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasPermission) {
+                if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context)) {
+                    showSttDownloadDialog = true
+                } else {
+                    chatViewModel.startSttRecording()
+                }
+            } else {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        },
+        onLiveVoiceClick = launchLiveVoice,
+        onSendClick = handleSendMessage,
+        onStopClick = { chatViewModel.stop() },
+        onClearAttachedSkill = { attachedSkill = null },
+        visualTransformation = slashVisualTransformation,
+        topBanners = {
+            val reduceMotionBanners = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
+
+            AnimatedVisibility(
+                visible = showOfflineNoticeBanner && isOfflineOnly,
+                enter = if (reduceMotionBanners) EnterTransition.None else fadeIn(tween(150)) + expandVertically(),
+                exit = if (reduceMotionBanners) ExitTransition.None else fadeOut(tween(120)) + shrinkVertically()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                 ) {
-                    Column(
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Offline mode blocks web & remote providers",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                chatViewModel.setAppMode(com.bit.data.AppMode.BOTH)
+                                showOfflineNoticeBanner = false
+                            }
+                        ) {
+                            Text("Switch", color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = otherActiveRuns.isNotEmpty() &&
+                    !isImeVisible &&
+                    composerState == com.bit.ui.composer.ComposerState.Collapsed,
+                enter = if (reduceMotionBanners) EnterTransition.None else fadeIn(tween(180)) + expandVertically(com.bit.ui.composer.ComposerMotion.ExpandSpringIntSize),
+                exit = if (reduceMotionBanners) ExitTransition.None else fadeOut(tween(120)) + shrinkVertically(com.bit.ui.composer.ComposerMotion.CollapseSpringIntSize)
+            ) {
+                val activeRun = otherActiveRuns.firstOrNull()
+                if (activeRun != null) {
+                    val isWaiting = activeRun.status == com.bit.agent.run.ChatRunStatus.WAITING_APPROVAL
+                    val ext = MaterialTheme.extendedColors
+                    val scheme = MaterialTheme.colorScheme
+                    Surface(
+                        onClick = { chatViewModel.loadChat(activeRun.chatId) },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isWaiting) scheme.surfaceContainerHigh else scheme.surfaceContainer,
+                        border = androidx.compose.foundation.BorderStroke(
+                            0.5.dp,
+                            if (isWaiting) ext.warning.copy(alpha = 0.45f) else scheme.outlineVariant
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 8.dp)
-                            .background(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                            .clip(RoundedCornerShape(16.dp))
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f))
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = TnIcons.Terminal,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
-                                    tint = MaterialTheme.colorScheme.primary
+                            if (isWaiting) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(ext.warning)
+                                )
+                            } else {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = scheme.primary
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = activeRun.title.ifBlank { "Background task" },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = scheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Agent Skills & Commands",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    text = if (isWaiting) "Needs your approval · Tap to review" else activeRun.statusLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isWaiting) ext.warning else scheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
                             }
                             Text(
-                                text = "${filteredBuiltins.size + filteredSkills.size} available",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "Switch",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = scheme.primary
                             )
                         }
+                    }
+                }
+            }
 
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 220.dp)
+            // Plan Ready Card: floats directly above composer; hides while keyboard/expanded card is up
+            AnimatedVisibility(
+                visible = activePlan?.isPlanReady == true &&
+                    !isRunActive &&
+                    !isImeVisible &&
+                    composerState == com.bit.ui.composer.ComposerState.Collapsed,
+                enter = if (reduceMotionBanners) EnterTransition.None else fadeIn(tween(180)) + expandVertically(com.bit.ui.composer.ComposerMotion.ExpandSpringIntSize),
+                exit = if (reduceMotionBanners) ExitTransition.None else fadeOut(tween(120)) + shrinkVertically(com.bit.ui.composer.ComposerMotion.CollapseSpringIntSize)
+            ) {
+                activePlan?.let { plan ->
+                    com.bit.ui.run.PlanReadyCard(
+                        plan = plan,
+                        onOpenPlan = { chatViewModel.openPlanPage() },
+                        onBuildClick = { chatViewModel.buildActivePlan() },
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(config.showModelList && installedModels.isNotEmpty()) {
+                ModelList(
+                    installedModels = installedModels,
+                    currentModelID = currentModelID,
+                    onClickListener = { selectedModel ->
+                        if (currentModelID == selectedModel.id) {
+                            llmModelViewModel.unloadModel()
+                            chatViewModel.hideModelList()
+                        } else {
+                            llmModelViewModel.loadModel(selectedModel)
+                            onModelSelectedNavigate(selectedModel)
+                            chatViewModel.hideModelList()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = Standards.SpacingSm)
+                        .background(
+                            MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant,
+                            RoundedCornerShape(16.dp)
+                        ),
+                    maxHeight = 200.dp
+                )
+            }
+
+            if (queuedMessages.isNotEmpty()) {
+                com.bit.ui.components.MessageQueueCard(
+                    queue = queuedMessages,
+                    onRemove = { chatViewModel.removeQueuedMessage(it) },
+                    onSendNow = { chatViewModel.sendQueuedMessageNow(it) },
+                    modifier = Modifier.padding(bottom = Standards.SpacingSm)
+                )
+            }
+
+            AnimatedVisibility(
+                visible = activeQuestionBatch != null,
+                enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+                exit = fadeOut(tween(140)) + shrinkVertically(tween(180))
+            ) {
+                activeQuestionBatch?.let { batch ->
+                    com.bit.ui.components.AskUserDockedPanel(
+                        batch = batch,
+                        onSubmit = { answers, skipped ->
+                            chatViewModel.submitQuestionBatch(answers, skipped)
+                        },
+                        modifier = Modifier.padding(bottom = Standards.SpacingSm)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = composerState == com.bit.ui.composer.ComposerState.Expanded &&
+                    showSlashSuggestions &&
+                    (filteredSkills.isNotEmpty() || filteredBuiltins.isNotEmpty()),
+                enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
+                exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { it / 2 }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .background(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            items(filteredBuiltins, key = { "cmd_${it.command}" }) { spec ->
-                                Row(
+                            Icon(
+                                imageVector = TnIcons.Terminal,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Agent Skills & Commands",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = "${filteredBuiltins.size + filteredSkills.size} available",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                    ) {
+                        items(filteredBuiltins, key = { "cmd_${it.command}" }) { spec ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val currentSlash = findActiveSlash(value)
+                                        updateValue(if (currentSlash != null) {
+                                            val before = value.substring(0, currentSlash.slashIndex)
+                                            val after = value.substring((currentSlash.range.last + 1).coerceAtMost(value.length))
+                                            "$before${spec.command} $after"
+                                        } else {
+                                            if (value.isNotBlank()) "$value ${spec.command} " else "${spec.command} "
+                                        })
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            val currentSlash = findActiveSlash(value)
-                                            value = if (currentSlash != null) {
-                                                val before = value.substring(0, currentSlash.slashIndex)
-                                                val after = value.substring((currentSlash.range.last + 1).coerceAtMost(value.length))
-                                                "$before${spec.command} $after"
-                                            } else {
-                                                if (value.isNotBlank()) "$value ${spec.command} " else "${spec.command} "
-                                            }
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        .size(32.dp)
+                                        .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(8.dp)),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(8.dp)),
-                                        contentAlignment = Alignment.Center
+                                    Icon(
+                                        imageVector = TnIcons.Terminal,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = TnIcons.Terminal,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                        Text(
+                                            text = spec.command,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = "command",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = spec.command,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                            Text(
-                                                text = "command",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                    Text(
+                                        text = spec.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        items(filteredSkills, key = { it.id }) { skill ->
+                            val slug = com.bit.skills.SkillManager.getSkillSlug(skill)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val currentSlash = findActiveSlash(value)
+                                        if (currentSlash != null) {
+                                            val before = value.substring(0, currentSlash.slashIndex)
+                                            val after = value.substring((currentSlash.range.last + 1).coerceAtMost(value.length))
+                                            updateValue("$before/$slug $after")
+                                        } else {
+                                            updateValue(if (value.isNotBlank()) "$value /$slug " else "/$slug ")
                                         }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(8.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    val iconVector = when (skill.icon) {
+                                        "mcp" -> TnIcons.Mcp
+                                        "search" -> TnIcons.Search
+                                        "storage" -> TnIcons.Database
+                                        "terminal" -> TnIcons.Terminal
+                                        else -> TnIcons.Sparkles
+                                    }
+                                    Icon(
+                                        imageVector = iconVector,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
                                         Text(
-                                            text = spec.description,
+                                            text = skill.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "/$slug",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                    if (skill.description.isNotBlank()) {
+                                        Text(
+                                            text = skill.description,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
@@ -851,655 +1233,123 @@ internal fun BottomBar(
                                     }
                                 }
                             }
-                            items(filteredSkills, key = { it.id }) { skill ->
-                                val slug = com.bit.skills.SkillManager.getSkillSlug(skill)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            val currentSlash = findActiveSlash(value)
-                                            if (currentSlash != null) {
-                                                val before = value.substring(0, currentSlash.slashIndex)
-                                                val after = value.substring((currentSlash.range.last + 1).coerceAtMost(value.length))
-                                                value = "$before/$slug $after"
-                                            } else {
-                                                value = if (value.isNotBlank()) "$value /$slug " else "/$slug "
-                                            }
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(8.dp)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        val iconVector = when (skill.icon) {
-                                            "mcp" -> TnIcons.Mcp
-                                            "search" -> TnIcons.Search
-                                            "storage" -> TnIcons.Database
-                                            "terminal" -> TnIcons.Terminal
-                                            else -> TnIcons.Sparkles
-                                        }
-                                        Icon(
-                                            imageVector = iconVector,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
-
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = skill.name,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "/$slug",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                        }
-                                        if (skill.description.isNotBlank()) {
-                                            Text(
-                                                text = skill.description,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
+            }
 
-                // ── Open-in-Project Suggestion Card ──
-                val openInProjectSuggestion by chatViewModel.openInProjectSuggestion.collectAsStateWithLifecycle()
-                openInProjectSuggestion?.let { suggestion ->
-                    OpenInProjectSuggestionCard(
-                        suggestion = suggestion,
-                        onConfirm = { chatViewModel.confirmOpenInProject() },
-                        onDismiss = { chatViewModel.dismissOpenInProjectSuggestion() },
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
-                    )
-                }
-
-                // ── Status belongs exclusively to the inline Run Card in BodyContent ──
-                val activityState by chatViewModel.activityState.collectAsStateWithLifecycle()
-                val pendingApprovalState by chatViewModel.pendingApproval.collectAsStateWithLifecycle()
-                val harnessState by chatViewModel.harnessState.collectAsStateWithLifecycle()
-                val isWaitingForUser = pendingApprovalState != null ||
-                    harnessState is com.bit.agent.harness.state.AgentHarnessState.AwaitingApproval
-                val isRunActive = chatState.isGenerating || activityState.isRunning || isWaitingForUser
-                val activeProviderType by com.bit.worker.ActiveModelSession.currentModelType.collectAsStateWithLifecycle()
-                // No local model and no active remote API provider: the chip sends the user to the store.
-                val noModelsInstalled = installedModels.isEmpty() &&
-                    activeProviderType != com.bit.models.enums.ProviderType.API &&
-                    activityState.modelName.isBlank() &&
-                    (currentModelID.isBlank() || currentModelID.contains("auto", ignoreCase = true))
-
-                // ── M3 Composer (Expanded vs Collapsed Pill) ──
-                if (isSttRecording || isSttTranscribing) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .padding(horizontal = Spacing.sm, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            ActionButton(
-                                onClickListener = { chatViewModel.cancelSttRecording() },
-                                icon = TnIcons.X,
-                                contentDescription = "Cancel recording",
-                                modifier = Modifier.size(32.dp),
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                )
-                            )
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
-                            ) {
-                                if (isSttTranscribing) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "Transcribing…",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1
-                                    )
-                                } else {
-                                    Text(
-                                        text = "Listening",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1
-                                    )
-                                    EqualizerBars(
-                                        amplitude = sttAmplitude,
-                                        modifier = Modifier.weight(1f).height(24.dp),
-                                        activeColor = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-
-                            ActionButton(
-                                onClickListener = {
-                                    chatViewModel.stopSttRecording { transcribedText ->
-                                        value = (value + " " + transcribedText).trim()
-                                    }
-                                },
-                                icon = TnIcons.Check,
-                                contentDescription = "Stop and transcribe",
-                                modifier = Modifier.size(32.dp),
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                ),
-                                enabled = !isSttTranscribing
-                            )
-                        }
-                    }
-                } else if (isInputExpanded) {
-                    // Expanded composer: same warm field, more room.
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                shape = RoundedCornerShape(22.dp)
-                            )
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp))
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (value.isNotEmpty() || attachedSkill != null) {
-                                    FilledTonalIconButton(
-                                        onClick = {
-                                            value = ""
-                                            attachedSkill = null
-                                        },
-                                        modifier = Modifier.size(28.dp),
-                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    ) {
-                                        Icon(
-                                            imageVector = TnIcons.Eraser,
-                                            contentDescription = "Clear",
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                }
-                                FilledTonalIconButton(
-                                    onClick = { isInputExpanded = false },
-                                    modifier = Modifier.size(28.dp),
-                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                ) {
-                                    Icon(
-                                        imageVector = TnIcons.Minimize,
-                                        contentDescription = "Collapse",
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        AttachmentRow(
-                            context = context,
-                            attachedImages = attachedImages,
-                            attachedFiles = attachedFiles,
-                            isRagProcessing = isRagProcessing,
-                            onRemoveImage = { attachedImages = attachedImages - it },
-                            onRemoveFile = {
-                                attachedFiles = attachedFiles - it
-                                chatViewModel.clearAttachedDocument()
-                            }
-                        )
-
-                        if (attachedSkill != null) {
-                            AttachedSkillChip(
-                                skill = attachedSkill!!,
-                                onRemove = { attachedSkill = null },
-                                modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 120.dp, max = 220.dp)
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            BasicTextField(
-                                value = value,
-                                onValueChange = { value = it },
-                                visualTransformation = slashVisualTransformation,
-                                enabled = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 2.dp)
-                                    .onPreviewKeyEvent { event ->
-                                        if (event.type == KeyEventType.KeyDown && event.key == Key.Backspace) {
-                                            if (value.isEmpty() && attachedSkill != null) {
-                                                attachedSkill = null
-                                                true
-                                            } else {
-                                                false
-                                            }
-                                        } else {
-                                            false
-                                        }
-                                    },
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                                decorationBox = { innerTextField ->
-                                    Box(contentAlignment = Alignment.TopStart) {
-                                        if (value.isEmpty()) {
-                                            val expandedPlaceholder = when {
-                                                isRunActive -> "Queue a follow-up..."
-                                                attachedSkill != null -> "Enter instructions for ${attachedSkill!!.name}..."
-                                                else -> "Instruct agent or enter / for skills..."
-                                            }
-                                            Text(
-                                                text = expandedPlaceholder,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                style = MaterialTheme.typography.bodyLarge
-                                            )
-                                        }
-                                        innerTextField()
-                                    }
-                                }
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = { showAttachmentSheet = true },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = TnIcons.Plus,
-                                    contentDescription = "Add attachment",
-                                    modifier = Modifier.size(20.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            FilledIconButton(
-                                onClick = handleSendMessage,
-                                enabled = canSend,
-                                modifier = Modifier.size(48.dp),
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.secondary,
-                                    contentColor = MaterialTheme.colorScheme.onSecondary
-                                )
-                            ) {
-                                Icon(
-                                    imageVector = TnIcons.ArrowUp,
-                                    contentDescription = if (isRunActive) "Queue follow-up" else "Send message",
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    var showPermissionPicker by remember { mutableStateOf(false) }
-                    if (showPermissionPicker) {
-                        com.bit.ui.components.ApprovalModePickerDialog(
-                            currentMode = approvalMode,
-                            onSelectMode = { chatViewModel.setApprovalMode(it) },
-                            onDismiss = { showPermissionPicker = false }
-                        )
-                    }
-
-                    // OpenCode-style tall composer: field on top, quiet action row, project/model row.
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(26.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                                RoundedCornerShape(26.dp)
-                            )
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        AttachmentRow(
-                            context = context,
-                            attachedImages = attachedImages,
-                            attachedFiles = attachedFiles,
-                            isRagProcessing = isRagProcessing,
-                            onRemoveImage = { attachedImages = attachedImages - it },
-                            onRemoveFile = {
-                                attachedFiles = attachedFiles - it
-                                chatViewModel.clearAttachedDocument()
-                            }
-                        )
-
-                        if (attachedSkill != null) {
-                            AttachedSkillChip(
-                                skill = attachedSkill!!,
-                                onRemove = { attachedSkill = null },
-                                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
-                            )
-                        }
-
-                        BasicTextField(
-                            value = value,
-                            onValueChange = { value = it },
-                            visualTransformation = slashVisualTransformation,
-                            enabled = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp, max = 180.dp)
-                                .padding(top = 4.dp, bottom = 2.dp)
-                                .onPreviewKeyEvent { event ->
-                                    if (event.type == KeyEventType.KeyDown && event.key == Key.Backspace) {
-                                        if (value.isEmpty() && attachedSkill != null) {
-                                            attachedSkill = null
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    } else {
-                                        false
-                                    }
-                                },
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                color = MaterialTheme.colorScheme.onSurface,
-                                lineHeight = 22.sp
-                            ),
-                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                            decorationBox = { innerTextField ->
-                                Box(contentAlignment = Alignment.TopStart) {
-                                    if (value.isEmpty()) {
-                                        val placeholder = when {
-                                            isRunActive -> "Queue a follow-up..."
-                                            attachedSkill != null -> "Instructions for ${attachedSkill!!.name}"
-                                            isImageModelLoaded && !isTextModelLoaded -> "Describe the image"
-                                            isImageModelLoaded && chatState.generationType == ModelType.IMAGE_GENERATION -> "Describe the image"
-                                            else -> "Use @ / ! # for helpers"
-                                        }
-                                        Text(
-                                            text = placeholder,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp)
-                                        )
-                                    }
-                                    innerTextField()
-                                }
-                            }
-                        )
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            ComposerIconButton(TnIcons.Plus, "Add attachment") { showAttachmentSheet = true }
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { showPermissionPicker = true }
-                                    .padding(vertical = 4.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(
-                                            if (approvalMode == com.bit.agent.approval.ApprovalMode.TURBO)
-                                                MaterialTheme.colorScheme.errorContainer
-                                            else MaterialTheme.colorScheme.surfaceContainerHighest
-                                        )
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = TnIcons.Shield,
-                                        contentDescription = "Approval mode: ${approvalMode.shortLabel}",
-                                        modifier = Modifier.size(14.dp),
-                                        tint = if (approvalMode == com.bit.agent.approval.ApprovalMode.TURBO)
-                                            MaterialTheme.colorScheme.error
-                                        else MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        text = approvalMode.shortLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (approvalMode == com.bit.agent.approval.ApprovalMode.TURBO)
-                                            MaterialTheme.colorScheme.onErrorContainer
-                                        else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                            ComposerIconButton(TnIcons.Sparkles, "Skills and tools") { showAttachmentSheet = true }
-                            if (value.lines().size > 1 || value.length > 50) {
-                                ComposerIconButton(TnIcons.Maximize, "Expand composer") { isInputExpanded = true }
-                            }
-
-                            Spacer(modifier = Modifier.weight(1f))
-
-                            val roundActionMode = if (canSend) "send" else "voice"
-                            AnimatedContent(
-                                targetState = roundActionMode,
-                                transitionSpec = {
-                                    (scaleIn(initialScale = 0.75f, animationSpec = androidx.compose.animation.core.spring(dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy, stiffness = androidx.compose.animation.core.Spring.StiffnessMedium)) + fadeIn(androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing))) togetherWith
-                                    (scaleOut(targetScale = 0.75f, animationSpec = androidx.compose.animation.core.tween(150, easing = androidx.compose.animation.core.FastOutSlowInEasing)) + fadeOut(androidx.compose.animation.core.tween(120)))
-                                },
-                                label = "trailing_buttons_motion"
-                            ) { mode ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    when (mode) {
-                                        "send" -> {
-                                            FilledIconButton(
-                                                onClick = handleSendMessage,
-                                                modifier = Modifier.size(48.dp),
-                                                colors = IconButtonDefaults.filledIconButtonColors(
-                                                    containerColor = MaterialTheme.colorScheme.primary,
-                                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                                )
-                                            ) {
-                                                Icon(
-                                                    imageVector = TnIcons.ArrowUp,
-                                                    contentDescription = if (isRunActive) "Queue follow-up" else "Send message",
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
-                                        }
-                                        else -> {
-                                            IconButton(
-                                                onClick = {
-                                                    val hasPermission = ContextCompat.checkSelfPermission(
-                                                        context,
-                                                        Manifest.permission.RECORD_AUDIO
-                                                    ) == PackageManager.PERMISSION_GRANTED
-                                                    if (hasPermission) {
-                                                        if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context)) {
-                                                            showSttDownloadDialog = true
-                                                        } else {
-                                                            chatViewModel.startSttRecording()
-                                                        }
-                                                    } else {
-                                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                                    }
-                                                },
-                                                modifier = Modifier.size(48.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = TnIcons.Microphone,
-                                                    contentDescription = "Voice typing",
-                                                    modifier = Modifier.size(20.dp),
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-
-                                            IconButton(
-                                                onClick = {
-                                                    val hasPermission = ContextCompat.checkSelfPermission(
-                                                        context,
-                                                        Manifest.permission.RECORD_AUDIO
-                                                    ) == PackageManager.PERMISSION_GRANTED
-                                                    if (hasPermission) {
-                                                        if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context) && !android.speech.SpeechRecognizer.isRecognitionAvailable(context)) {
-                                                            showSttDownloadDialog = true
-                                                        } else {
-                                                            onLiveVoiceClick()
-                                                        }
-                                                    } else {
-                                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                                    }
-                                                },
-                                                modifier = Modifier.size(48.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = TnIcons.LiveWaveform,
-                                                    contentDescription = "Live Voice Mode",
-                                                    modifier = Modifier.size(20.dp),
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        // Bottom meta row: workspace lives in header subtitle only; model chip on the right.
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Spacer(modifier = Modifier.weight(1f))
-
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        if (noModelsInstalled) onOpenModelStore() else chatViewModel.showModelList()
-                                    }
-                                    .padding(vertical = 4.dp),
-                                contentAlignment = Alignment.CenterEnd
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(
-                                            if (noModelsInstalled) MaterialTheme.colorScheme.surfaceContainerHighest
-                                            else MaterialTheme.colorScheme.secondaryContainer
-                                        )
-                                        .padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = if (noModelsInstalled) "Add model" else currentModelName,
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                                        color = if (noModelsInstalled) MaterialTheme.colorScheme.onSurface
-                                        else MaterialTheme.colorScheme.onSecondaryContainer,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 130.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Icon(
-                                        imageVector = if (noModelsInstalled) TnIcons.Plus else TnIcons.ChevronDown,
-                                        contentDescription = if (noModelsInstalled) "Add model" else "Choose model",
-                                        tint = if (noModelsInstalled) MaterialTheme.colorScheme.onSurfaceVariant
-                                        else MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (showSttDownloadDialog) {
-                    androidx.compose.material3.AlertDialog(
-                        onDismissRequest = { showSttDownloadDialog = false },
-                        title = { Text("Speech Model Required") },
-                        text = { Text("To use voice features, please download the speech model first. You can find it under Speech Settings.") },
-                        confirmButton = {
-                            androidx.compose.material3.TextButton(
-                                onClick = {
-                                    showSttDownloadDialog = false
-                                    onSettingsClick()
-                                }
-                            ) {
-                                Text("Go to Settings")
-                            }
-                        },
-                        dismissButton = {
-                            androidx.compose.material3.TextButton(
-                                onClick = { showSttDownloadDialog = false }
-                            ) {
-                                Text("Cancel")
-                            }
+            openInProjectSuggestion?.let { suggestion ->
+                OpenInProjectSuggestionCard(
+                    suggestion = suggestion,
+                    onConfirm = { chatViewModel.confirmOpenInProject() },
+                    onDismiss = { chatViewModel.dismissOpenInProjectSuggestion() },
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
+        },
+        expandedAttachments = {
+            if (attachedImages.isNotEmpty() || attachedFiles.isNotEmpty() || isRagProcessing) {
+                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) {
+                    AttachmentRow(
+                        context = context,
+                        attachedImages = attachedImages,
+                        attachedFiles = attachedFiles,
+                        isRagProcessing = isRagProcessing,
+                        onRemoveImage = { attachedImages = attachedImages - it },
+                        onRemoveFile = {
+                            attachedFiles = attachedFiles - it
+                            chatViewModel.clearAttachedDocument()
                         }
                     )
                 }
             }
-        }
-    }
+            if (attachedSkill != null) {
+                AttachedSkillChip(
+                    skill = attachedSkill!!,
+                    onRemove = { attachedSkill = null },
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                )
+            }
+        },
+        sttActiveContent = if (isSttRecording || isSttTranscribing) {
+            {
+                Surface(
+                    shape = RoundedCornerShape(com.bit.ui.composer.ComposerMotion.CollapsedCornerRadius),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = com.bit.ui.composer.ComposerMotion.CollapsedPillHeight)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        ActionButton(
+                            onClickListener = { chatViewModel.cancelSttRecording() },
+                            icon = TnIcons.X,
+                            contentDescription = "Cancel recording",
+                            modifier = Modifier.size(36.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
+                        ) {
+                            if (isSttTranscribing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Transcribing...",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            } else {
+                                Text(
+                                    text = "Listening",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                                EqualizerBars(
+                                    amplitude = sttAmplitude,
+                                    modifier = Modifier.weight(1f).height(24.dp),
+                                    activeColor = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
+                        ActionButton(
+                            onClickListener = {
+                                chatViewModel.stopSttRecording { transcribedText ->
+                                    updateValue((value + " " + transcribedText).trim())
+                                }
+                            },
+                            icon = TnIcons.Check,
+                            contentDescription = "Stop and transcribe",
+                            modifier = Modifier.size(36.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            enabled = !isSttTranscribing
+                        )
+                    }
+                }
+            }
+        } else null
+    )
 }
 
 @Composable
@@ -1642,11 +1492,117 @@ private fun EqualizerBars(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AfterRunFloatingActionsBar(
+    changes: List<com.bit.agent.harness.coding.SessionFileChange>,
+    viewable: com.bit.ui.run.ViewableArtifact?,
+    onViewChanges: () -> Unit,
+    onUndo: () -> Unit,
+    onOpenArtifact: (com.bit.ui.run.ViewableArtifact) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val ext = MaterialTheme.extendedColors
+    val totalAdded = remember(changes) { changes.sumOf { it.added } }
+    val totalRemoved = remember(changes) { changes.sumOf { it.removed } }
+
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (changes.isNotEmpty()) {
+            Surface(
+                onClick = onViewChanges,
+                shape = CircleShape,
+                color = scheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, scheme.outlineVariant),
+                shadowElevation = 3.dp,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "View changes",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.onSurface
+                    )
+                    if (totalAdded > 0) {
+                        Text(
+                            text = "+$totalAdded",
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                            color = ext.positive,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (totalRemoved > 0) {
+                        Text(
+                            text = "-$totalRemoved",
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                            color = scheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                onClick = onUndo,
+                shape = CircleShape,
+                color = scheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, scheme.outlineVariant),
+                shadowElevation = 3.dp,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Undo",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.onSurface
+                    )
+                }
+            }
+        }
+
+        viewable?.let { artifact ->
+            Surface(
+                onClick = { onOpenArtifact(artifact) },
+                shape = CircleShape,
+                color = scheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, scheme.outlineVariant),
+                shadowElevation = 3.dp,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (artifact.isWebPreview) "Preview" else artifact.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.primary
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun AddAttachmentBottomSheet(
     show: Boolean,
     onDismiss: () -> Unit,
+    isPlanMode: Boolean = false,
+    onSelectPlanMode: (Boolean) -> Unit = {},
+    onLiveVoiceClick: () -> Unit = {},
     onModelClick: () -> Unit,
     onGalleryClick: () -> Unit,
     onFilesClick: () -> Unit,
@@ -1664,7 +1620,10 @@ fun AddAttachmentBottomSheet(
     activePluginCount: Int,
     onPluginClick: () -> Unit,
     isThinkingEnabled: Boolean,
-    onThinkingToggle: (Boolean) -> Unit
+    onThinkingToggle: (Boolean) -> Unit,
+    isOfflineOnly: Boolean = false,
+    onOperatingModeChange: (com.bit.data.AppMode) -> Unit = {},
+    onOfflineNetworkAttempt: () -> Unit = {}
 ) {
     if (show) {
         androidx.compose.material3.ModalBottomSheet(
@@ -1680,9 +1639,63 @@ fun AddAttachmentBottomSheet(
                     Text("Add to chat", modifier = Modifier.align(Alignment.Center), style = androidx.compose.material3.MaterialTheme.typography.titleMedium, color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface)
                 }
 
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(14.dp))
 
-                // Zone 1: instant-action grid
+                // Mode segmented control: Build (default) vs Plan
+                Text(
+                    text = "Mode",
+                    style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                )
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
+                ) {
+                    SegmentedButton(
+                        selected = !isPlanMode,
+                        onClick = {
+                            onSelectPlanMode(false)
+                            onDismiss()
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        label = { Text("Build") }
+                    )
+                    SegmentedButton(
+                        selected = isPlanMode,
+                        onClick = {
+                            onSelectPlanMode(true)
+                            onDismiss()
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        label = { Text("Plan") }
+                    )
+                }
+
+                // Operating mode segmented control: BYOK and Agent vs Offline only
+                Text(
+                    text = "Operating mode",
+                    style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                )
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
+                ) {
+                    SegmentedButton(
+                        selected = !isOfflineOnly,
+                        onClick = { onOperatingModeChange(com.bit.data.AppMode.BOTH) },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        label = { Text("BYOK & Agent") }
+                    )
+                    SegmentedButton(
+                        selected = isOfflineOnly,
+                        onClick = { onOperatingModeChange(com.bit.data.AppMode.OFFLINE) },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        label = { Text("Offline only") }
+                    )
+                }
+
+                // Zone 1: instant-action grid (includes Voice mode moved from collapsed pill)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     GridActionButton(
                         icon = TnIcons.Photo,
@@ -1699,6 +1712,7 @@ fun AddAttachmentBottomSheet(
                         disabledReason = documentsDisabledReason
                     )
                     GridActionButton(icon = TnIcons.BrainCircuit, label = "Models", onClick = onModelClick)
+                    GridActionButton(icon = TnIcons.LiveWaveform, label = "Voice", onClick = onLiveVoiceClick)
                 }
 
                 Spacer(Modifier.height(16.dp))
@@ -1707,7 +1721,19 @@ fun AddAttachmentBottomSheet(
 
                 // Zone 2: persistent toggles
                 if (toolCallingEnabled) {
-                    ToggleRow(icon = TnIcons.World, title = "Web search", checked = isWebSearchEnabled, onCheckedChange = onWebSearchToggle)
+                    ToggleRow(
+                        icon = TnIcons.World,
+                        title = "Web search",
+                        checked = !isOfflineOnly && isWebSearchEnabled,
+                        onCheckedChange = { wantEnable ->
+                            if (isOfflineOnly && wantEnable) {
+                                onOfflineNetworkAttempt()
+                                onDismiss()
+                            } else {
+                                onWebSearchToggle(wantEnable)
+                            }
+                        }
+                    )
                 }
                 if (toolCallingEnabled) {
                     ToggleRow(icon = TnIcons.Wrench, title = "Tool access", subtitle = if (activePluginCount > 0) "$activePluginCount active" else "Auto", onClick = onPluginClick)
@@ -1779,7 +1805,7 @@ private fun ToggleRow(
         },
         trailingContent = {
             if (checked != null && onCheckedChange != null) {
-                androidx.compose.material3.Switch(checked = checked, onCheckedChange = onCheckedChange)
+                com.bit.ui.components.BitSwitch(checked = checked, onCheckedChange = onCheckedChange)
             } else if (subtitle != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(text = subtitle, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium, color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant)

@@ -25,11 +25,13 @@ class AgentLoopExitReasonTest {
         override val name: String = "sequence-mock"
         override val defaultBaseUrl: String = "https://mock.ai"
         var callIndex = 0
+        val configs = mutableListOf<ProviderConfig>()
 
         override fun generateResponse(
             messages: List<ChatMessage>,
             config: ProviderConfig
         ): Flow<StreamEvent> = flow {
+            configs.add(config)
             val events = if (callIndex < responseSequence.size) {
                 responseSequence[callIndex++]
             } else {
@@ -71,7 +73,9 @@ class AgentLoopExitReasonTest {
         assertEquals("Should exit with STEP_CAP", AgentLoopExitReason.STEP_CAP, result.exitReason)
         assertNotNull(result.stoppedNotice)
         assertTrue("Notice should specify hit step limit", result.stoppedNotice!!.contains("Stopped: hit the step limit (2)"))
-        assertTrue("Final text must be visible and contain stopped notice", result.finalText.contains("Stopped: hit the step limit (2)"))
+        org.junit.Assert.assertFalse("Status text must never be written into message content", result.finalText.contains("Stopped:"))
+        assertTrue("Execution status must be Failed", result.executionStatus is com.bit.models.messages.MessageExecutionStatus.Failed)
+        assertTrue("Failed reason must specify hit step limit", (result.executionStatus as com.bit.models.messages.MessageExecutionStatus.Failed).reason.contains("Stopped: hit the step limit (2)"))
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
@@ -103,7 +107,9 @@ class AgentLoopExitReasonTest {
         assertEquals("Should exit with TOOL_BUDGET", AgentLoopExitReason.TOOL_BUDGET, result.exitReason)
         assertNotNull(result.stoppedNotice)
         assertTrue("Notice should specify tool budget reached", result.stoppedNotice!!.contains("Stopped: tool budget reached (2)"))
-        assertTrue("Final text must be visible", result.finalText.contains("Stopped: tool budget reached (2)"))
+        org.junit.Assert.assertFalse("Status text must never be written into message content", result.finalText.contains("Stopped:"))
+        assertTrue("Execution status must be Failed", result.executionStatus is com.bit.models.messages.MessageExecutionStatus.Failed)
+        assertTrue("Failed reason must specify tool budget reached", (result.executionStatus as com.bit.models.messages.MessageExecutionStatus.Failed).reason.contains("Stopped: tool budget reached (2)"))
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
@@ -127,7 +133,8 @@ class AgentLoopExitReasonTest {
             provider = mockProvider,
             stepCap = 5,
             maxToolCallsPerTurn = 5,
-            toolExecutor = { _, _ -> ToolObservation.success("found", "result 1") }
+            // Failed steps produce no recap, so a blank reply must surface EMPTY_RESPONSE.
+            toolExecutor = { _, _ -> ToolObservation.error("tool failed", "retry") }
         )
 
         val result = loop.run(prompt = "Search for test")
@@ -166,38 +173,123 @@ class AgentLoopExitReasonTest {
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
-    // 4. LENGTH_LIMIT: Auto-continues once, and exits if it hits limit again
+    // 4a. TRUNCATED: length + partial visible text is kept and never auto-continued
     // ─────────────────────────────────────────────────────────────────────────────
 
     @Test
-    fun testExitReason_LengthLimit_autoContinuesOnceThenExits() = runBlocking {
+    fun testExitReason_LengthWithPartialText_marksTruncatedWithoutAutoContinue() = runBlocking {
         val mockProvider = SequenceMockLlmProvider(
             listOf(
-                // Round 1: Model emits partial text and finishes with "length"
                 listOf(
                     StreamEvent.TextChunk("Part 1: The architecture begins with"),
                     StreamEvent.Finish(finishReason = "length", httpStatusCode = 200)
-                ),
-                // Round 2 (Auto-continued): Model emits part 2 and hits "length" again
+                )
+            )
+        )
+
+        val loop = AgentLoop(provider = mockProvider, stepCap = 5)
+        val result = loop.run(prompt = "Explain the system architecture")
+
+        assertEquals("Provider must not be auto-continued", 1, mockProvider.callIndex)
+        assertEquals(AgentLoopExitReason.TRUNCATED, result.exitReason)
+        assertEquals("Part 1: The architecture begins with", result.finalText)
+        org.junit.Assert.assertNull(result.stoppedNotice)
+        org.junit.Assert.assertNull("Visible partial text is not a failure", result.executionStatus)
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // 4b. TRUNCATED: reasoning-only exhaustion retries once with thinking off
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    fun testExitReason_LengthReasoningOnly_retriesOnceWithThinkingOff() = runBlocking {
+        val mockProvider = SequenceMockLlmProvider(
+            listOf(
                 listOf(
-                    StreamEvent.TextChunk(" the storage layer and then continues to"),
+                    StreamEvent.UsageUpdate(completionTokens = 4096, totalTokens = 4096, reasoningTokens = 4096),
                     StreamEvent.Finish(finishReason = "length", httpStatusCode = 200)
+                ),
+                listOf(
+                    StreamEvent.TextChunk("The answer."),
+                    StreamEvent.Finish(finishReason = "stop", httpStatusCode = 200)
+                )
+            )
+        )
+
+        val loop = AgentLoop(provider = mockProvider, stepCap = 5)
+        val result = loop.run(prompt = "Explain the system architecture")
+
+        assertEquals("Exactly one reasoning retry", 2, mockProvider.callIndex)
+        assertEquals(AgentLoopExitReason.FINAL_ANSWER, result.exitReason)
+        assertEquals("The answer.", result.finalText)
+        assertEquals("Retry must disable thinking", false, mockProvider.configs[1].thinkingEnabled)
+        assertTrue(
+            "Retry must escalate max_tokens",
+            (mockProvider.configs[1].maxTokens ?: 0) > (mockProvider.configs[0].maxTokens ?: 8192)
+        )
+        org.junit.Assert.assertNull(mockProvider.configs[1].tools)
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // 4c. TRUNCATED: tool call cut off by length is never executed, retried once
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    fun testExitReason_LengthDuringToolCall_neverExecutesAndRetriesOnce() = runBlocking {
+        var toolExecutions = 0
+        val mockProvider = SequenceMockLlmProvider(
+            listOf(
+                listOf(
+                    StreamEvent.ToolCallRequest("id_1", "cmd_tool", """{"arg": 1}"""),
+                    StreamEvent.Finish(finishReason = "length", httpStatusCode = 200)
+                ),
+                listOf(
+                    StreamEvent.TextChunk("Recovered without the tool."),
+                    StreamEvent.Finish(finishReason = "stop", httpStatusCode = 200)
                 )
             )
         )
 
         val loop = AgentLoop(
             provider = mockProvider,
-            stepCap = 5
+            stepCap = 5,
+            maxToolCallsPerTurn = 5,
+            toolExecutor = { _, _ ->
+                toolExecutions++
+                ToolObservation.success("ran", "ok")
+            }
         )
 
-        val result = loop.run(prompt = "Explain the system architecture")
+        val result = loop.run(prompt = "Create the file")
 
-        assertEquals("Provider should have been invoked twice (initial + auto-continue)", 2, mockProvider.callIndex)
-        assertEquals(AgentLoopExitReason.LENGTH_LIMIT, result.exitReason)
+        assertEquals("Truncated tool call must not execute", 0, toolExecutions)
+        assertEquals(2, mockProvider.callIndex)
+        assertEquals(AgentLoopExitReason.FINAL_ANSWER, result.exitReason)
+        assertEquals("Recovered without the tool.", result.finalText)
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // 4d. PROVIDER_ERROR: error text arriving as content is not an assistant message
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    fun testProviderErrorTextAsContent_becomesProviderError() = runBlocking {
+        val mockProvider = SequenceMockLlmProvider(
+            listOf(
+                listOf(
+                    StreamEvent.TextChunk("[Generation failed]"),
+                    StreamEvent.Finish(finishReason = "stop", httpStatusCode = 200)
+                )
+            )
+        )
+
+        val loop = AgentLoop(provider = mockProvider, stepCap = 5)
+        val result = loop.run(prompt = "heyy")
+
+        assertEquals(AgentLoopExitReason.PROVIDER_ERROR, result.exitReason)
+        assertTrue("finalText must not carry provider error text", result.finalText.isBlank())
         assertNotNull(result.stoppedNotice)
-        assertTrue("Notice should specify output limit reached", result.stoppedNotice!!.contains("Stopped: output limit reached"))
-        assertTrue("Final text should contain generated partial text and stopped notice", result.finalText.contains("Stopped: output limit reached"))
+        assertTrue(result.executionStatus is com.bit.models.messages.MessageExecutionStatus.Failed)
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
@@ -224,7 +316,9 @@ class AgentLoopExitReasonTest {
 
         assertEquals(AgentLoopExitReason.RATE_LIMITED, result.exitReason)
         assertNotNull(result.stoppedNotice)
-        assertTrue(result.finalText.contains("Stopped: provider rate limited (429)"))
+        org.junit.Assert.assertFalse("Status text must never be in message content", result.finalText.contains("Stopped:"))
+        assertTrue("Execution status must be Failed", result.executionStatus is com.bit.models.messages.MessageExecutionStatus.Failed)
+        assertTrue((result.executionStatus as com.bit.models.messages.MessageExecutionStatus.Failed).reason.contains("Stopped: provider rate limited (429)"))
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
@@ -251,7 +345,9 @@ class AgentLoopExitReasonTest {
 
         assertEquals(AgentLoopExitReason.TIMEOUT, result.exitReason)
         assertNotNull(result.stoppedNotice)
-        assertTrue(result.finalText.contains("Stopped: request timed out"))
+        org.junit.Assert.assertFalse("Status text must never be in message content", result.finalText.contains("Stopped:"))
+        assertTrue("Execution status must be Failed", result.executionStatus is com.bit.models.messages.MessageExecutionStatus.Failed)
+        assertTrue((result.executionStatus as com.bit.models.messages.MessageExecutionStatus.Failed).reason.contains("Stopped: request timed out"))
     }
 
     // ─────────────────────────────────────────────────────────────────────────────

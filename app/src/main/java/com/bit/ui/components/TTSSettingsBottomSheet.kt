@@ -521,13 +521,9 @@ private fun ToggleSection(
                     )
                 }
 
-                Switch(
+                BitSwitch(
                     checked = autoSpeak,
-                    onCheckedChange = onAutoSpeakToggle,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.primary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primaryContainer
-                    )
+                    onCheckedChange = onAutoSpeakToggle
                 )
             }
         }
@@ -559,13 +555,9 @@ private fun ToggleSection(
                     )
                 }
 
-                Switch(
+                BitSwitch(
                     checked = useNNAPI,
-                    onCheckedChange = onUseNNAPIToggle,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.tertiary,
-                        checkedTrackColor = MaterialTheme.colorScheme.tertiaryContainer
-                    )
+                    onCheckedChange = onUseNNAPIToggle
                 )
             }
         }

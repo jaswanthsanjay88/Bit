@@ -503,11 +503,12 @@ class WorkspaceShellTool(
                 if (workspaces.isNotEmpty()) {
                     val targetId = WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()
                     val projectRel = WorkspaceToolContext.activeProjectRelativePathProvider?.invoke().orEmpty()
-                    val activeWorkspace = if (!targetId.isNullOrBlank()) {
-                        workspaces.firstOrNull { it.id == targetId } ?: workspaces.first()
-                    } else {
-                        workspaces.maxByOrNull { it.updatedAt } ?: workspaces.first()
-                    }
+                    val activeWorkspace = targetId?.takeIf { it.isNotBlank() }?.let { id ->
+                        workspaces.firstOrNull { it.id == id }
+                    } ?: return ToolObservation.error(
+                        summary = "No workspace is bound to this session; shell execution is unavailable.",
+                        recoveryHint = "Attach a project folder to this chat before running shell commands."
+                    )
                     val result = workspaceRepository.executeCommand(
                         id = activeWorkspace.id,
                         command = adaptedCmd,
@@ -614,7 +615,21 @@ class WorkspaceShellTool(
     }
 }
 
+data class WorkspaceRunScope(
+    val workspaceId: String? = null,
+    val projectId: String? = null,
+    val projectRoot: java.io.File? = null,
+    val projectRelativePath: String? = null,
+    val chatKind: String? = null,
+    val sessionId: String? = null,
+    val modelId: String? = null,
+    val appFilesDir: java.io.File? = null
+)
+
 object WorkspaceToolContext {
+    @JvmField
+    val runScopeThreadLocal: ThreadLocal<WorkspaceRunScope?> = ThreadLocal()
+
     @Volatile
     var activeWorkspaceIdProvider: (() -> String?)? = null
 
@@ -631,15 +646,48 @@ object WorkspaceToolContext {
     var activeChatKindProvider: (() -> String?)? = null
 
     @Volatile
+    var activeSessionIdProvider: (() -> String?)? = null
+
+    @Volatile
+    var activeModelIdProvider: (() -> String?)? = null
+
+    @Volatile
     var appFilesDirProvider: (() -> java.io.File?)? = null
+
+    fun currentWorkspaceId(): String? =
+        runScopeThreadLocal.get()?.workspaceId ?: activeWorkspaceIdProvider?.invoke()
+
+    fun currentProjectId(): String? =
+        runScopeThreadLocal.get()?.projectId ?: activeProjectIdProvider?.invoke()
+
+    fun currentProjectRoot(): java.io.File? =
+        runScopeThreadLocal.get()?.projectRoot ?: activeProjectRootProvider?.invoke()
+
+    fun currentProjectRelativePath(): String? =
+        runScopeThreadLocal.get()?.projectRelativePath ?: activeProjectRelativePathProvider?.invoke()
+
+    fun currentChatKind(): String? =
+        runScopeThreadLocal.get()?.chatKind ?: activeChatKindProvider?.invoke()
+
+    fun currentSessionId(): String? =
+        runScopeThreadLocal.get()?.sessionId ?: activeSessionIdProvider?.invoke()
+
+    fun currentModelId(): String? =
+        runScopeThreadLocal.get()?.modelId ?: activeModelIdProvider?.invoke()
+
+    fun currentAppFilesDir(): java.io.File? =
+        runScopeThreadLocal.get()?.appFilesDir ?: appFilesDirProvider?.invoke()
 }
 
 private fun resolveFile(context: Context?, path: String): File {
-    val projRoot = WorkspaceToolContext.activeProjectRootProvider?.invoke()
+    val projRoot = WorkspaceToolContext.currentProjectRoot()
     if (projRoot != null) {
         return com.bit.workspace.ProjectPaths.resolveProjectFile(projRoot, path)
     }
-    val rootName = WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()
+    val rootName = WorkspaceToolContext.currentWorkspaceId()
+    if (rootName.isNullOrBlank()) {
+        throw SecurityException("No workspace is bound to this session; file tools are unavailable.")
+    }
     return com.bit.workspace.WorkspacePaths.resolveFile(context, path, rootName)
 }
 

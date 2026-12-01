@@ -49,6 +49,7 @@ class NVApplication : Application() {
         Log.i(TAG, "=== BIT BUILD IDENTITY: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) | Commit: ${BuildConfig.GIT_COMMIT_HASH} ($headMarker) | Built: ${BuildConfig.BUILD_TIME_ISO} | Type: ${BuildConfig.BUILD_TYPE_NAME} | Process: ${if (isMainProcess()) "main" else "secondary"} ===")
         Log.d(TAG, "Application onCreate (process: ${if (isMainProcess()) "main" else "secondary"})")
         com.bit.agent.harness.event.AgentDebugEventLogger.init(filesDir)
+        com.bit.api.debug.StreamDebugLog.init(getExternalFilesDir(null), BuildConfig.DEBUG)
 
         // Load native libraries globally in background so main thread isn't blocked on startup
         appScope.launch {
@@ -80,7 +81,6 @@ class NVApplication : Application() {
             PluginManager.registerPlugin(SystemInfoPlugin(applicationContext))
             PluginManager.registerPlugin(com.bit.plugins.MemoryPlugin(applicationContext))
             PluginManager.registerPlugin(com.bit.plugins.McpPlugin(applicationContext, mcpManager))
-            PluginManager.registerPlugin(com.bit.plugins.SkillPlugin(applicationContext, skillManager, workspaceRepository))
             PluginManager.registerPlugin(com.bit.plugins.WorkspacePlugin(applicationContext, workspaceRepository))
             PluginManager.registerPlugin(com.bit.plugins.BrowserPlugin(applicationContext, workspaceRepository))
             Log.d(TAG, "Plugins registered lazily: ${PluginManager.registeredPlugins.value.size} plugins")

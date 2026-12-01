@@ -12,9 +12,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import com.bit.ui.components.BitLinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,13 +101,13 @@ internal fun ModelDownloadCard(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            LinearProgressIndicator(
-                                progress = { progress },
+                            BitLinearProgressIndicator(
+                                progress = progress,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(6.dp)
                                     .clip(RoundedCornerShape(3.dp)),
-                                color = Glass.AccentPrimary,
+                                activeColor = Glass.AccentPrimary,
                                 trackColor = Glass.SurfaceSubtle
                             )
                             Spacer(Modifier.width(Standards.SpacingMd))
@@ -141,12 +141,12 @@ internal fun ModelDownloadCard(
                     val total = downloadState.totalFiles
 
                     Column(verticalArrangement = Arrangement.spacedBy(Standards.SpacingXs)) {
-                        LinearProgressIndicator(
+                        BitLinearProgressIndicator(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(3.dp)),
-                            color = Glass.AccentPrimary,
+                            activeColor = Glass.AccentPrimary,
                             trackColor = Glass.SurfaceSubtle
                         )
                         Row(
@@ -170,12 +170,12 @@ internal fun ModelDownloadCard(
 
                 downloadState is ModelDownloadService.DownloadState.Processing -> {
                     Column(verticalArrangement = Arrangement.spacedBy(Standards.SpacingXs)) {
-                        LinearProgressIndicator(
+                        BitLinearProgressIndicator(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(3.dp)),
-                            color = Glass.AccentPrimary,
+                            activeColor = Glass.AccentPrimary,
                             trackColor = Glass.SurfaceSubtle
                         )
                         CaptionText(text = "Processing and finalizing model...")

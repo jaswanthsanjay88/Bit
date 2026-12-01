@@ -80,50 +80,29 @@ fun ModelConfigEditorScreen(
 
     Scaffold(
         topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    Text(
-                        if (showingEditor && selectedModel != null) {
-                            selectedModel!!.modelName
-                        } else {
-                            "Model Configuration"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
+            com.bit.ui.components.BitHeaderRow(
+                title = if (showingEditor && selectedModel != null) {
+                    selectedModel!!.modelName
+                } else {
+                    "Model Configuration"
                 },
-                navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            if (showingEditor && initialModelId.isNullOrBlank()) {
-                                // Go back to list
-                                showingEditor = false
-                            } else {
-                                // Exit screen
-                                onBackClick()
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
+                centerTitle = true,
+                onBack = {
+                    if (showingEditor && initialModelId.isNullOrBlank()) {
+                        showingEditor = false
+                    } else {
+                        onBackClick()
                     }
                 },
+                backgroundColor = MaterialTheme.colorScheme.background,
                 actions = {
                     if (showingEditor && selectedModel != null) {
-                        IconButton(
-                            onClick = { viewModel.saveConfiguration() },
-                            modifier = Modifier.padding(end = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = TnIcons.DeviceFloppy,
-                                contentDescription = "Save",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                        com.bit.ui.components.FloatingGlassCircleButton(
+                            icon = TnIcons.DeviceFloppy,
+                            contentDescription = "Save",
+                            tint = MaterialTheme.colorScheme.primary,
+                            onClick = { viewModel.saveConfiguration() }
+                        )
                     }
                 }
             )

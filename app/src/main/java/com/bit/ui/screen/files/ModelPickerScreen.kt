@@ -108,26 +108,11 @@ fun ModelPickerScreen(
 
     Scaffold(
         topBar = {
-            CenterAlignedTopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent
-                ),
-                navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(
-                            imageVector = TnIcons.ArrowLeft,
-                            contentDescription = "Back",
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                },
-                title = {
-                    Text(
-                        text = "Import Model",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+            com.bit.ui.components.BitHeaderRow(
+                title = "Import Model",
+                centerTitle = true,
+                onBack = onClose,
+                backIcon = TnIcons.ArrowLeft
             )
         },
         bottomBar = {

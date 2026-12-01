@@ -31,6 +31,38 @@ object SubagentSessionBus {
     private val _sessions = MutableStateFlow<Map<String, LiveSubagent>>(emptyMap())
     val sessions: StateFlow<Map<String, LiveSubagent>> = _sessions.asStateFlow()
 
+    private val jobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    private val stopRequested = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun attachJob(id: String, job: kotlinx.coroutines.Job) {
+        jobs[id] = job
+    }
+
+    fun requestStop(id: String): Boolean {
+        stopRequested.add(id)
+        jobs.remove(id)?.cancel()
+        val existed = _sessions.value.containsKey(id)
+        if (existed) {
+            mutate(id) {
+                if (it.isRunning) it.copy(status = "STOPPED", endedAtMs = System.currentTimeMillis(), result = it.result ?: "Stopped by subagent_stop.")
+                else it
+            }
+        }
+        return existed
+    }
+
+    fun isStopRequested(id: String): Boolean = id in stopRequested
+
+    suspend fun waitFor(id: String, timeoutMs: Long): LiveSubagent? {
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceIn(100L, 60_000L)
+        while (System.currentTimeMillis() < deadline) {
+            val current = _sessions.value[id] ?: return null
+            if (!current.isRunning) return current
+            kotlinx.coroutines.delay(150L)
+        }
+        return _sessions.value[id]
+    }
+
     fun start(id: String, role: String, missionPrompt: String, maxSteps: Int) {
         val session = LiveSubagent(
             id = id, role = role, missionPrompt = missionPrompt,

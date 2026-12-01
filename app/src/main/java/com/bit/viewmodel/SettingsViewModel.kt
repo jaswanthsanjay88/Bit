@@ -783,7 +783,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     val dynamicColorEnabled: StateFlow<Boolean> = appSettingsDataStore.dynamicColorEnabled
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
 
     fun setDynamicColorEnabled(enabled: Boolean) {
         viewModelScope.launch {
@@ -791,8 +791,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    val showSiteIcons: StateFlow<Boolean> = appSettingsDataStore.showSiteIcons
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun setShowSiteIcons(enabled: Boolean) {
+        viewModelScope.launch {
+            appSettingsDataStore.saveShowSiteIcons(enabled)
+        }
+    }
+
     val themePresetId: StateFlow<String> = appSettingsDataStore.themePresetId
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "obsidian")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "bit_default")
 
     fun setThemePresetId(id: String) {
         viewModelScope.launch {
@@ -853,5 +862,216 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 appSettingsDataStore.saveFontFamily(com.bit.ui.theme.BuiltinFont.MANROPE.name)
             }
         }
+    }
+
+    // ── Appearance + Liquid Glass Preferences ───────────────────────────────
+    val appearancePrefs: StateFlow<com.bit.ui.theme.AppearancePrefs> = appSettingsDataStore.appearancePrefs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.bit.ui.theme.AppearancePrefs())
+
+    fun setWorkspaceLayout(layout: com.bit.ui.theme.WorkspaceLayout) {
+        viewModelScope.launch { appSettingsDataStore.saveWorkspaceLayout(layout) }
+    }
+
+    fun setMotionBlurEnabled(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveMotionBlurEnabled(enabled) }
+    }
+
+    fun setProgressBarStyle(style: com.bit.ui.theme.ProgressBarStyle) {
+        viewModelScope.launch { appSettingsDataStore.saveProgressBarStyle(style) }
+    }
+
+    fun setChatLayout(lineSpacingMultiplier: Float, sideMarginDp: Int) {
+        viewModelScope.launch { appSettingsDataStore.saveChatLayout(lineSpacingMultiplier, sideMarginDp) }
+    }
+
+    fun setChatSpacingPreset(preset: com.bit.ui.theme.ChatSpacingPreset) {
+        if (preset == com.bit.ui.theme.ChatSpacingPreset.CUSTOM) return
+        viewModelScope.launch {
+            appSettingsDataStore.saveChatLayout(preset.lineSpacingMultiplier, preset.sideMarginDp)
+        }
+    }
+
+    fun resetChatLayout() {
+        val def = com.bit.ui.theme.ChatLayoutPrefs()
+        viewModelScope.launch {
+            appSettingsDataStore.saveChatLayout(def.lineSpacingMultiplier, def.sideMarginDp)
+        }
+    }
+
+    fun setGlassEffectMode(mode: com.bit.ui.theme.GlassEffectMode) {
+        viewModelScope.launch { appSettingsDataStore.saveGlassEffectMode(mode) }
+    }
+
+    fun setDesignStyle(style: com.bit.ui.theme.DesignStyle) {
+        viewModelScope.launch { appSettingsDataStore.saveDesignStyle(style) }
+    }
+
+    fun setMotionLevel(level: com.bit.ui.theme.MotionLevel) {
+        viewModelScope.launch { appSettingsDataStore.saveMotionLevel(level) }
+    }
+
+    fun upsertCustomPalette(existingId: String?, name: String, seedArgb: Long) {
+        viewModelScope.launch {
+            val current = appearancePrefs.value.customPalettes
+            val cleanName = name.trim().ifBlank { "Custom" }.take(24)
+            val targetId = existingId ?: "custom_${System.currentTimeMillis()}"
+            val updated = if (existingId != null && current.any { it.id == existingId }) {
+                current.map { if (it.id == existingId) it.copy(name = cleanName, seedArgb = seedArgb) else it }
+            } else {
+                if (current.size >= com.bit.ui.theme.CustomPalette.MAX_CUSTOM_PALETTES) return@launch
+                current + com.bit.ui.theme.CustomPalette(id = targetId, name = cleanName, seedArgb = seedArgb)
+            }
+            appSettingsDataStore.saveCustomPalettes(updated)
+            appSettingsDataStore.saveThemePresetId(targetId)
+        }
+    }
+
+    fun renameCustomPalette(id: String, newName: String) {
+        viewModelScope.launch {
+            val clean = newName.trim().ifBlank { return@launch }.take(24)
+            val updated = appearancePrefs.value.customPalettes.map {
+                if (it.id == id) it.copy(name = clean) else it
+            }
+            appSettingsDataStore.saveCustomPalettes(updated)
+        }
+    }
+
+    fun deleteCustomPalette(id: String) {
+        viewModelScope.launch {
+            val updated = appearancePrefs.value.customPalettes.filterNot { it.id == id }
+            appSettingsDataStore.saveCustomPalettes(updated)
+            if (appearancePrefs.value.paletteId == id) {
+                appSettingsDataStore.saveThemePresetId("bit_default")
+            }
+        }
+    }
+
+    fun setCanvasImageUri(uri: Uri, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val savedPath = withContext(Dispatchers.IO) {
+                try {
+                    val appCtx = getApplication<Application>()
+                    val dir = java.io.File(appCtx.filesDir, "canvas_backdrop").apply { mkdirs() }
+                    dir.listFiles()?.forEach { it.delete() }
+                    val targetFile = java.io.File(dir, "canvas_${System.currentTimeMillis()}.jpg")
+                    appCtx.contentResolver.openInputStream(uri)?.use { input ->
+                        targetFile.outputStream().use { output -> input.copyTo(output) }
+                    } ?: return@withContext null
+                    if (targetFile.exists() && targetFile.length() > 0L) targetFile.absolutePath else null
+                } catch (e: Exception) {
+                    Log.e("SettingsViewModel", "Failed to copy canvas image to private storage", e)
+                    null
+                }
+            }
+            if (savedPath != null) {
+                appSettingsDataStore.saveCanvasImagePath(savedPath)
+                onComplete(true)
+            } else {
+                onComplete(false)
+            }
+        }
+    }
+
+    fun setCanvasDim(dim: Float) {
+        viewModelScope.launch { appSettingsDataStore.saveCanvasDim(dim) }
+    }
+
+    fun setCanvasBlurDp(blurDp: Float) {
+        viewModelScope.launch { appSettingsDataStore.saveCanvasBlurDp(blurDp) }
+    }
+
+    fun removeCanvasImage() {
+        viewModelScope.launch {
+            val existing = appearancePrefs.value.canvasPath
+            appSettingsDataStore.saveCanvasImagePath(null)
+            if (!existing.isNullOrBlank()) {
+                withContext(Dispatchers.IO) {
+                    runCatching { java.io.File(existing).delete() }
+                }
+            }
+        }
+    }
+
+    fun resetAllAppearance(): com.bit.ui.theme.AppearancePrefs {
+        val snapshot = appearancePrefs.value
+        viewModelScope.launch {
+            val defaults = com.bit.ui.theme.AppearancePrefs()
+            appSettingsDataStore.restoreAppearancePrefs(defaults)
+        }
+        return snapshot
+    }
+
+    fun restoreAppearance(snapshot: com.bit.ui.theme.AppearancePrefs) {
+        viewModelScope.launch {
+            appSettingsDataStore.restoreAppearancePrefs(snapshot)
+        }
+    }
+
+    fun setAvatarShape(shapeId: String) {
+        viewModelScope.launch { appSettingsDataStore.saveAvatarShape(shapeId) }
+    }
+
+    fun setAvatarColorId(colorId: String) {
+        viewModelScope.launch { appSettingsDataStore.saveAvatarColorId(colorId) }
+    }
+
+    fun setAvatarCustomColorArgb(argb: Long) {
+        viewModelScope.launch { appSettingsDataStore.saveAvatarCustomColorArgb(argb) }
+    }
+
+    fun setAvatarShowWhileWorking(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveAvatarShowWhileWorking(enabled) }
+    }
+
+    fun setAvatarPlayfulStatus(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveAvatarPlayfulStatus(enabled) }
+    }
+
+    fun setAvatarMoodTint(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveAvatarMoodTint(enabled) }
+    }
+
+    fun setAvatarPhaseHaptics(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveAvatarPhaseHaptics(enabled) }
+    }
+
+    fun setAvatarRendererMode(mode: String) {
+        viewModelScope.launch { appSettingsDataStore.saveAvatarRendererMode(mode) }
+    }
+
+    fun restoreAvatarPrefs(prefs: com.bit.ui.theme.AvatarPrefs) {
+        viewModelScope.launch { appSettingsDataStore.restoreAvatarPrefs(prefs) }
+    }
+
+    fun resetAvatarPrefs() {
+        viewModelScope.launch { appSettingsDataStore.resetAvatarPrefs() }
+    }
+
+    val notificationPrefs: StateFlow<AppSettingsDataStore.NotificationPrefs> =
+        appSettingsDataStore.notificationPrefs
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                AppSettingsDataStore.NotificationPrefs()
+            )
+
+    fun setNotifApprovals(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveNotifApprovals(enabled) }
+    }
+
+    fun setNotifPlanReady(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveNotifPlanReady(enabled) }
+    }
+
+    fun setNotifFinishFail(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveNotifFinishFail(enabled) }
+    }
+
+    fun setNotifLongRunProgress(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveNotifLongRunProgress(enabled) }
+    }
+
+    fun setNotifLockscreenPreview(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveNotifLockscreenPreview(enabled) }
     }
 }

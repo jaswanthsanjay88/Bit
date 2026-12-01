@@ -110,17 +110,11 @@ fun ImageToolsScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Text("Image Tools", style = MaterialTheme.typography.titleLarge)
-                },
-                navigationIcon = {
-                    ActionButton(
-                        onClickListener = onNavigateBack,
-                        icon = TnIcons.ArrowLeft,
-                        modifier = Modifier.padding(start = Standards.SpacingXs)
-                    )
-                }
+            com.bit.ui.components.BitHeaderRow(
+                title = "Image Tools",
+                onBack = onNavigateBack,
+                backIcon = TnIcons.ArrowLeft,
+                backgroundColor = MaterialTheme.colorScheme.background
             )
         }
     ) { paddingValues ->

@@ -15,10 +15,13 @@ class OpenRouterProvider : BaseOpenAiProvider() {
     override val defaultBaseUrl: String = "https://openrouter.ai/api/v1"
 
     override fun customizeRequest(request: OpenAiChatRequest, config: ProviderConfig): OpenAiChatRequest {
+        val reasoningCap = com.bit.api.ModelCapabilityProfiles.forModel(config.modelId).reasoningCapTokens
         val reasoning = if (config.thinkingEnabled) {
             OpenAiReasoning(
                 effort = if (!config.thinkingBudgetEnabled) ThinkingLevels.openRouterEffort(config.thinkingLevel) else null,
-                maxTokens = config.thinkingBudgetTokens.takeIf { config.thinkingBudgetEnabled && it > 0 }?.coerceIn(1, 131072)
+                maxTokens = config.thinkingBudgetTokens
+                    .takeIf { config.thinkingBudgetEnabled && it > 0 }
+                    ?.coerceIn(1, reasoningCap.coerceAtLeast(1))
             )
         } else null
         return request.copy(

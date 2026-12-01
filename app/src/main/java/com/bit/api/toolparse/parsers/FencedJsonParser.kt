@@ -33,8 +33,22 @@ class FencedJsonParser : ToolCallParser {
         )
     }
 
+    private fun parseToolCallOrNull(jsonStr: String): Pair<String, String>? {
+        val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return null
+        val rawName = when {
+            obj.opt("name") is String -> obj.optString("name")
+            obj.opt("tool") is String -> obj.optString("tool")
+            obj.opt("action") is String && (obj.has("arguments") || obj.has("parameters")) -> obj.optString("action")
+            else -> ""
+        }.trim()
+        if (rawName.isBlank() || ' ' in rawName) return null
+        if (!obj.has("arguments") && !obj.has("parameters") && !obj.has("tool")) return null
+        val args = obj.opt("arguments")?.toString() ?: obj.opt("parameters")?.toString() ?: "{}"
+        return rawName to args
+    }
+
     override fun sniff(buffer: String): Boolean {
-        return FENCE_REGEX.containsMatchIn(buffer)
+        return FENCE_REGEX.findAll(buffer).any { parseToolCallOrNull(it.groupValues[1].trim()) != null }
     }
 
     override fun markers(): MarkerSet {
@@ -47,23 +61,21 @@ class FencedJsonParser : ToolCallParser {
     override fun feed(chunk: String): List<ParseEvent> {
         buffer.append(chunk)
         val events = mutableListOf<ParseEvent>()
-        val match = FENCE_REGEX.find(buffer)
-        if (match != null) {
+        while (true) {
+            val match = FENCE_REGEX.find(buffer) ?: break
             val start = match.range.first
             if (start > 0) {
                 events.add(ParseEvent.TextDelta(buffer.substring(0, start)))
             }
-            val jsonStr = match.groupValues[1].trim()
-            try {
-                val obj = JSONObject(jsonStr)
-                val name = obj.optString("name").ifBlank { obj.optString("tool").ifBlank { obj.optString("action") } }
-                val args = obj.opt("arguments")?.toString() ?: obj.opt("parameters")?.toString() ?: "{}"
-                if (name.isNotBlank()) {
-                    val id = "call_${UUID.randomUUID().toString().take(6)}"
-                    events.add(ParseEvent.ToolStart(id, name))
-                    events.add(ParseEvent.ToolEnd(id, name, args))
-                }
-            } catch (_: Exception) {}
+            val parsed = parseToolCallOrNull(match.groupValues[1].trim())
+            if (parsed != null) {
+                val id = "call_${UUID.randomUUID().toString().take(6)}"
+                events.add(ParseEvent.ToolStart(id, parsed.first))
+                events.add(ParseEvent.ToolEnd(id, parsed.first, parsed.second))
+            } else {
+                // Preserve non-tool JSON code blocks verbatim
+                events.add(ParseEvent.TextDelta(match.value))
+            }
             buffer.delete(0, match.range.last + 1)
         }
         return events

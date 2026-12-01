@@ -10,7 +10,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -30,7 +29,6 @@ fun UpdateScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
     val updateChecker = remember { UpdateChecker(context) }
 
     var isChecking by remember { mutableStateOf(true) }
@@ -49,25 +47,22 @@ fun UpdateScreen(
     }
 
     Scaffold(
-        modifier = modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        modifier = modifier,
         topBar = {
-            LargeTopAppBar(
-                title = { Text("System Update") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(imageVector = TnIcons.ArrowLeft, contentDescription = "Back")
-                    }
-                },
+            com.bit.ui.components.BitHeaderRow(
+                title = "System Update",
+                onBack = onBack,
+                backIcon = TnIcons.ArrowLeft,
+                backgroundColor = MaterialTheme.colorScheme.surface,
                 actions = {
-                    IconButton(onClick = { checkUpdate() }, enabled = !isChecking) {
-                        Icon(imageVector = TnIcons.Refresh, contentDescription = "Check for updates")
+                    if (!isChecking) {
+                        com.bit.ui.components.FloatingGlassCircleButton(
+                            icon = TnIcons.Refresh,
+                            contentDescription = "Check for updates",
+                            onClick = { checkUpdate() }
+                        )
                     }
-                },
-                scrollBehavior = scrollBehavior,
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
-                )
+                }
             )
         },
         contentWindowInsets = WindowInsets.safeDrawing

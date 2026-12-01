@@ -37,23 +37,37 @@ class ChatListViewModel @Inject constructor(
     private val _isDialogOpen = MutableStateFlow(false)
     val isDialogOpen: StateFlow<Boolean> = _isDialogOpen
 
+    @Volatile private var lastLoadedAtMs: Long = 0L
+
     init {
-        loadChats()
+        loadChats(silent = false)
         loadProjects()
     }
 
-    fun loadChats() {
+    fun loadChats(silent: Boolean = _chats.value.isNotEmpty()) {
         viewModelScope.launch {
-            _isLoading.value = true
+            if (!silent) {
+                _isLoading.value = true
+            }
             _error.value = null
 
             chatManager.getAllChats().onSuccess { chatList ->
                 _chats.value = chatList
+                lastLoadedAtMs = System.currentTimeMillis()
             }.onFailure { e ->
                 _error.value = "Failed to load chats: ${e.message}"
             }
             AppStateManager.unRefreshChat()
-            _isLoading.value = false
+            if (!silent) {
+                _isLoading.value = false
+            }
+        }
+    }
+
+    fun refreshIfStale(maxAgeMs: Long = 3_000L) {
+        if (System.currentTimeMillis() - lastLoadedAtMs > maxAgeMs) {
+            loadChats(silent = true)
+            loadProjects()
         }
     }
 

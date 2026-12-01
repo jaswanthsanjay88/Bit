@@ -5,9 +5,9 @@ package com.bit.data
  */
 enum class SteeringMode(val label: String, val description: String) {
     /** Queues the message until the current turn finishes, then dispatches it automatically. */
-    AFTER_TASK("Queue messages", "Wait until current generation completes, then dispatch automatically"),
-    /** Steers or interrupts at the next step of the agent. */
-    AH_AUTO("Direct send / Steer", "Send immediately to steer or interrupt the agent at the next step");
+    AFTER_TASK("Queue", "Wait until active generation completes, then dispatch automatically"),
+    /** Steers or redirects at the next step of the agent without aborting finished work. */
+    AH_AUTO("Send Immediately", "Send immediately to steer or redirect the agent at the next step");
 
     companion object {
         fun fromStored(value: String?): SteeringMode = entries.firstOrNull { it.name == value } ?: AFTER_TASK

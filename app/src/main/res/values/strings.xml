@@ -10,7 +10,7 @@
     <string name="ui_ran_tools">Ran %s tools</string>
     <string name="ui_running_tools">Running tools…</string>
     <string name="ui_spawned_subagents">Spawned %s subagents</string>
-    <string name="ui_running_of_subagents">Running %s of %s subagents</string>
+    <string name="ui_running_of_subagents">Running %1$s of %2$s subagents</string>
     <string name="ui_expand">Expand</string>
     <string name="ui_collapse">Collapse</string>
     <string name="ui_expand_activity">Expand activity</string>

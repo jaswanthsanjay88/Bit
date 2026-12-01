@@ -1265,10 +1265,17 @@ class ModelDownloadService : Service() {
             else -> "Downloading $modelName"
         }
 
-        return NotificationCompat.Builder(this, NotificationChannels.MODEL_DOWNLOAD).setContentTitle(title)
-            .setSmallIcon(if (isPaused) android.R.drawable.ic_media_pause else android.R.drawable.stat_sys_download)
-            .setProgress(100, (progress * 100).toInt(), isExtracting || isProcessing || isVerifying)
-            .setOngoing(!isPaused).build()
+        val indeterminate = isExtracting || isProcessing || isVerifying
+        return com.bit.notification.NotificationHelper.buildLiveProgressNotification(
+            context = this,
+            channelId = NotificationChannels.MODEL_DOWNLOAD,
+            title = title,
+            contentText = if (indeterminate) "Working…" else "${(progress * 100).toInt()}%",
+            progressPercent = (progress * 100).toInt(),
+            indeterminate = indeterminate,
+            smallIconRes = if (isPaused) android.R.drawable.ic_media_pause else android.R.drawable.stat_sys_download,
+            ongoing = !isPaused
+        )
     }
 
     private fun updateNotification(
@@ -1283,8 +1290,13 @@ class ModelDownloadService : Service() {
         isPaused: Boolean = false,
         isVerifying: Boolean = false
     ) {
+        val isTerminalOrPause = isSuccess || isCancelled || error != null || isPaused
+        if (!isTerminalOrPause && com.bit.notification.NotificationHelper.shouldThrottleProgress(notificationId)) {
+            return
+        }
         val notification = when {
             isSuccess -> {
+                com.bit.notification.NotificationHelper.clearProgressThrottle(notificationId)
                 NotificationCompat.Builder(this, NotificationChannels.MODEL_DOWNLOAD)
                     .setContentTitle("Download Complete").setContentText(modelName)
                     .setSmallIcon(android.R.drawable.stat_sys_download_done).setOngoing(false)
@@ -1292,6 +1304,7 @@ class ModelDownloadService : Service() {
             }
 
             isCancelled -> {
+                com.bit.notification.NotificationHelper.clearProgressThrottle(notificationId)
                 NotificationCompat.Builder(this, NotificationChannels.MODEL_DOWNLOAD)
                     .setContentTitle("Download Cancelled").setContentText(modelName)
                     .setSmallIcon(android.R.drawable.ic_menu_close_clear_cancel).setOngoing(false)
@@ -1299,6 +1312,7 @@ class ModelDownloadService : Service() {
             }
 
             error != null -> {
+                com.bit.notification.NotificationHelper.clearProgressThrottle(notificationId)
                 NotificationCompat.Builder(this, NotificationChannels.MODEL_DOWNLOAD)
                     .setContentTitle("Download Failed").setContentText(error)
                     .setSmallIcon(android.R.drawable.stat_notify_error).setOngoing(false).build()

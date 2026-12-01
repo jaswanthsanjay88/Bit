@@ -43,6 +43,7 @@ interface MemoryPluginEntryPoint {
     fun globalRagOrchestrator(): GlobalRagOrchestrator
     fun vaultFileStore(): VaultFileStore
     fun memoryNoteDao(): MemoryNoteDao
+    fun memoryService(): com.bit.memory.v2.MemoryService
 }
 
 class MemoryPlugin(private val context: Context) : SuperPlugin {
@@ -123,16 +124,18 @@ class MemoryPlugin(private val context: Context) : SuperPlugin {
         try {
             when (toolCall.name) {
                 TOOL_LIST_MEMORY -> {
-                    val notes = entryPoint.vaultFileStore().listAllNotes()
+                    val v2Files = entryPoint.memoryService().listFiles(includeSensitive = false)
                     val filesArray = JSONArray()
-                    notes.forEach { note ->
-                        val obj = JSONObject().apply {
-                            put("name", note.title)
-                            put("id", note.id)
-                            put("folder", note.folder)
-                            put("path", note.filePath)
-                        }
-                        filesArray.put(obj)
+                    v2Files.forEach { f ->
+                        filesArray.put(
+                            JSONObject().apply {
+                                put("name", f.frontmatter.title)
+                                put("id", f.frontmatter.id)
+                                put("folder", f.frontmatter.category.id)
+                                put("path", f.relativePath)
+                                put("version", f.versionToken)
+                            }
+                        )
                     }
                     Result.success(filesArray)
                 }
@@ -142,15 +145,15 @@ class MemoryPlugin(private val context: Context) : SuperPlugin {
                             toolCall.getString("filename")
                         }
                     }.trim()
+                    val v2File = entryPoint.memoryService().readFile(name)
+                    if (v2File != null) {
+                        return@withContext Result.success(v2File.body)
+                    }
                     val file = if (name.isNotBlank()) findFileInVault(vaultDir, name) else null
                     if (file == null || !file.exists()) {
-                        val existingFiles = vaultDir.walkTopDown().filter { it.isFile }.map { it.name }.toList()
-                        val availableHint = if (existingFiles.isNotEmpty()) {
-                            "Available memory files: [${existingFiles.take(20).joinToString(", ")}]."
-                        } else {
-                            "No memory files currently exist in vault."
-                        }
-                        Result.failure(IllegalArgumentException("Tool failed: Memory file '$name' not found in vault. $availableHint Do not claim you have this data."))
+                        val availableHint = entryPoint.memoryService().listFiles(includeSensitive = false)
+                            .joinToString(", ") { it.relativePath }
+                        Result.failure(IllegalArgumentException("Tool failed: Memory file '$name' not found in vault. Available: [$availableHint]. Do not claim you have this data."))
                     } else {
                         val parsed = com.bit.util.DocumentParser.parseDocument(file, context)
                         if (parsed.isSuccess) {
@@ -163,81 +166,44 @@ class MemoryPlugin(private val context: Context) : SuperPlugin {
                 TOOL_CREATE_MEMORY -> {
                     val name = toolCall.getString("name")
                     val content = toolCall.getString("content")
-
-                    val note = MemoryNote(
-                        title = name.removeSuffix(".md"),
-                        content = content,
-                        folder = "ai_memory",
-                        noteType = "fact"
-                    )
-
-                    val savedNote = entryPoint.vaultFileStore().writeNote(note)
-                    entryPoint.memoryNoteDao().insertNote(savedNote)
-                    entryPoint.globalRagOrchestrator().reloadNoteIntoGraph(savedNote)
-
-                    Result.success("Created memory file: ${savedNote.filePath}")
+                    when (val res = entryPoint.memoryService().writeFile(name, content)) {
+                        is com.bit.memory.v2.MemoryWriteOutcome.Success ->
+                            Result.success("Created memory file: ${res.file.relativePath}")
+                        is com.bit.memory.v2.MemoryWriteOutcome.Conflict ->
+                            Result.success("Conflict: ${res.message}")
+                        is com.bit.memory.v2.MemoryWriteOutcome.Rejected ->
+                            Result.success("Rejected [${res.code}]: ${res.message}")
+                    }
                 }
                 TOOL_EDIT_MEMORY -> {
                     val name = toolCall.getString("name")
                     val content = toolCall.getString("content", "")
                     val oldString = toolCall.getString("old_string", "")
                     val newString = toolCall.getString("new_string", "")
-
-                    val file = findFileInVault(vaultDir, name)
-                    if (file == null || !file.exists()) {
-                        Result.success("Error: File '$name' not found in vault.")
+                    val ms = entryPoint.memoryService()
+                    val outcome = if (oldString.isNotEmpty() && newString.isNotEmpty()) {
+                        ms.strReplace(name, oldString, newString)
+                    } else if (content.isNotEmpty()) {
+                        ms.writeFile(name, content)
                     } else {
-                        val existingNote = entryPoint.vaultFileStore().readNote(file)
-                        val updatedContent = when {
-                            oldString.isNotEmpty() && newString.isNotEmpty() -> {
-                                val currentText = existingNote?.content
-                                    ?: if (file.extension.lowercase() == "md") String(file.readBytes(), Charsets.UTF_8)
-                                    else return@withContext Result.success("Error: Cannot edit non-text file '${file.name}'.")
-                                when (val r = FuzzyEdit.replace(currentText, oldString, newString, replaceAll = false)) {
-                                    is FuzzyEdit.Result.Ok -> r.newText
-                                    is FuzzyEdit.Result.Ambiguous -> {
-                                        return@withContext Result.success("Error: old_string appears ${r.count} times in '${file.name}'. Make it more specific.")
-                                    }
-                                    is FuzzyEdit.Result.NotFound -> {
-                                        return@withContext Result.success("Error: old_string not found in file '${file.name}'.\n${r.detail}")
-                                    }
-                                }
-                            }
-                            content.isNotEmpty() -> content
-                            else -> return@withContext Result.success("Error: Provide either content or old_string/new_string pair.")
-                        }
-
-                        val noteToSave = (existingNote ?: MemoryNote(
-                            title = file.nameWithoutExtension,
-                            content = updatedContent,
-                            filePath = file.absolutePath,
-                            folder = file.parentFile?.name ?: "notes"
-                        )).copy(content = updatedContent, updatedAt = System.currentTimeMillis())
-
-                        val savedNote = entryPoint.vaultFileStore().writeNote(noteToSave)
-                        entryPoint.memoryNoteDao().insertNote(savedNote)
-                        entryPoint.globalRagOrchestrator().reloadNoteIntoGraph(savedNote)
-
-                        Result.success("Updated file: ${savedNote.filePath}")
+                        return@withContext Result.success("Error: Provide either content or old_string/new_string pair.")
+                    }
+                    when (outcome) {
+                        is com.bit.memory.v2.MemoryWriteOutcome.Success ->
+                            Result.success("Updated file: ${outcome.file.relativePath}")
+                        is com.bit.memory.v2.MemoryWriteOutcome.Conflict ->
+                            Result.success("Conflict: ${outcome.message}")
+                        is com.bit.memory.v2.MemoryWriteOutcome.Rejected ->
+                            Result.success("Rejected [${outcome.code}]: ${outcome.message}")
                     }
                 }
                 TOOL_DELETE_MEMORY -> {
                     val name = toolCall.getString("name")
-                    val file = findFileInVault(vaultDir, name)
-                    if (file != null && file.exists()) {
-                        val note = entryPoint.vaultFileStore().readNote(file) ?: MemoryNote(
-                            id = file.nameWithoutExtension,
-                            title = file.nameWithoutExtension,
-                            content = "",
-                            filePath = file.absolutePath
-                        )
-                        entryPoint.vaultFileStore().deleteNote(note)
-                        entryPoint.memoryNoteDao().deleteNoteById(note.id)
-                        entryPoint.globalRagOrchestrator().removeNoteFromGraph(note.id)
-
-                        Result.success("Deleted file: ${file.name}")
-                    } else {
-                        Result.success("Error: Could not find or delete file '$name'.")
+                    when (val res = entryPoint.memoryService().delete(name)) {
+                        is com.bit.memory.v2.MemoryWriteOutcome.Success ->
+                            Result.success("Deleted file: ${res.changeRecord.relativePath}")
+                        else ->
+                            Result.success("Error: Could not find or delete file '$name'.")
                     }
                 }
                 else -> Result.failure(IllegalArgumentException("Unknown tool: ${toolCall.name}"))

@@ -17,6 +17,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import coil3.compose.AsyncImage
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
@@ -44,6 +48,7 @@ import com.bit.ui.components.ItemPosition
 import com.bit.ui.components.PhysicsSwipeToDelete
 import com.bit.ui.icons.TnIcons
 import com.bit.ui.theme.LocalBitHaptics
+import com.bit.ui.theme.extendedColors
 import com.bit.ui.theme.bouncyClick
 import com.bit.viewmodel.WorkspaceDetailViewModel
 import kotlinx.coroutines.launch
@@ -90,9 +95,20 @@ fun WorkspaceDetailPage(
 
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var editingFile by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
+    var viewingFile by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
+    var viewingFileArea by remember { mutableStateOf(WorkspaceStorageArea.FILES) }
+    var htmlPreviewFile by remember { mutableStateOf<java.io.File?>(null) }
+    var gitSnapshot by remember { mutableStateOf<com.bit.workspace.GitStatusSnapshot?>(null) }
+    var fileSearchQuery by remember { mutableStateOf("") }
 
     LaunchedEffect(editingFile) {
         onEditingFileChanged(editingFile != null)
+    }
+
+    LaunchedEffect(workspaceId, selectedTab, files) {
+        if (selectedTab == 1 || selectedTab == 2) {
+            gitSnapshot = com.bit.workspace.JGitWorkspaceClient.status(viewModel.resolveFilesRoot())
+        }
     }
 
     BackHandler(enabled = editingFile != null) {
@@ -183,36 +199,12 @@ fun WorkspaceDetailPage(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = ws.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "PRoot Sandbox Container",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = {
-                        bitHaptics.pop()
-                        onBack()
-                    }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                },
+            com.bit.ui.components.BitHeaderRow(
+                title = ws.name,
+                subtitle = "PRoot Sandbox Container",
+                onBack = onBack,
+                backIcon = Icons.AutoMirrored.Rounded.ArrowBack,
+                backgroundColor = MaterialTheme.colorScheme.background,
                 actions = {
                     FilledTonalButton(
                         onClick = {
@@ -220,8 +212,7 @@ fun WorkspaceDetailPage(
                             showProcessesSheet = true
                         },
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.padding(end = 8.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         if (activeProcessesCount > 0) {
                             Box(
@@ -238,11 +229,7 @@ fun WorkspaceDetailPage(
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
-                )
+                }
             )
         }
     ) { innerPadding ->
@@ -277,6 +264,21 @@ fun WorkspaceDetailPage(
                 },
                 text = { Text("Files (${files.size})", style = MaterialTheme.typography.labelMedium) },
                 icon = { Icon(TnIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            )
+            Tab(
+                selected = selectedTab == 2,
+                onClick = {
+                    bitHaptics.selection()
+                    selectedTab = 2
+                },
+                text = {
+                    val gitChanged = (gitSnapshot?.staged?.size ?: 0) + (gitSnapshot?.unstaged?.size ?: 0)
+                    Text(
+                        text = if (gitChanged > 0) "Git ($gitChanged)" else "Git",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                },
+                icon = { Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(18.dp)) },
             )
         }
 
@@ -381,6 +383,10 @@ fun WorkspaceDetailPage(
                             showCreateFolderDialog = true
                         },
                         activeChanges = activeChanges,
+                        gitStatusByPath = if (currentArea == WorkspaceStorageArea.FILES) gitSnapshot?.statusByPath.orEmpty() else emptyMap(),
+                        searchQuery = fileSearchQuery,
+                        onSearchQueryChange = { fileSearchQuery = it },
+                        resolveHostFile = { entry -> viewModel.resolveHostFile(entry.path, currentArea) },
                         onOpenChanges = {
                             bitHaptics.selection()
                             showChangesSheet = true
@@ -391,15 +397,22 @@ fun WorkspaceDetailPage(
                         },
                         onOpenFile = { entry ->
                             bitHaptics.selection()
-                            when (entry.detectFileType()) {
-                                WorkspaceFileType.TEXT -> {
+                            val hostFile = viewModel.resolveHostFile(entry.path, currentArea)
+                            val cat = com.bit.workspace.OpenTargetResolver.classify(entry.name, hostFile)
+                            when (cat) {
+                                com.bit.workspace.OpenTargetCategory.WEB_HTML -> {
+                                    htmlPreviewFile = hostFile
+                                }
+                                com.bit.workspace.OpenTargetCategory.APK -> {
+                                    com.bit.browser.LocalWorkspaceAssetBridge.installApk(context, hostFile)
+                                        .onFailure { Toast.makeText(context, "APK install failed: ${it.message}", Toast.LENGTH_SHORT).show() }
+                                }
+                                com.bit.workspace.OpenTargetCategory.CODE -> {
                                     editingFile = entry
                                 }
-                                WorkspaceFileType.IMAGE -> {
-                                    Toast.makeText(context, "Image file: ${entry.name}", Toast.LENGTH_SHORT).show()
-                                }
-                                WorkspaceFileType.OTHER -> {
-                                    editingFile = entry
+                                else -> {
+                                    viewingFileArea = currentArea
+                                    viewingFile = entry
                                 }
                             }
                         },
@@ -412,6 +425,24 @@ fun WorkspaceDetailPage(
                             bitHaptics.pop()
                             pendingDeleteFile = it
                         },
+                    )
+                }
+                2 -> {
+                    val repoDir = remember(ws.id, ws.root) { viewModel.resolveFilesRoot() }
+                    WorkspaceGitTab(
+                        repoDir = repoDir,
+                        onOpenFile = { relPath ->
+                            val clean = relPath.trimStart('/')
+                            editingFile = WorkspaceFileEntry(
+                                name = clean.substringAfterLast('/'),
+                                path = clean,
+                                isDirectory = false,
+                                sizeBytes = java.io.File(repoDir, clean).length(),
+                                updatedAt = java.io.File(repoDir, clean).lastModified()
+                            )
+                        },
+                        onRefreshWorkspaceFiles = { viewModel.refresh() },
+                        onStatusUpdated = { snap -> gitSnapshot = snap }
                     )
                 }
             }
@@ -711,6 +742,52 @@ fun WorkspaceDetailPage(
             }
         )
     }
+
+    viewingFile?.let { entry ->
+        val hostFile = viewModel.resolveHostFile(entry.path, viewingFileArea)
+        val siblings = remember(files, viewingFileArea) {
+            files.filter {
+                !it.isDirectory &&
+                    com.bit.workspace.OpenTargetResolver.classify(it.name) == com.bit.workspace.OpenTargetCategory.IMAGE
+            }.map { viewModel.resolveHostFile(it.path, viewingFileArea) }
+        }
+        WorkspaceFileViewerSheet(
+            workspaceId = workspaceId,
+            area = viewingFileArea,
+            file = hostFile,
+            relativePath = entry.path,
+            siblingImages = siblings,
+            onOpenHtmlPreview = { file ->
+                viewingFile = null
+                htmlPreviewFile = file
+            },
+            onDismiss = {
+                viewingFile = null
+                viewModel.refresh()
+            }
+        )
+    }
+
+    htmlPreviewFile?.let { file ->
+        val root = viewModel.resolveFilesRoot()
+        val rel = runCatching { file.canonicalFile.relativeTo(root.canonicalFile).path.replace('\\', '/') }
+            .getOrDefault(file.name)
+        com.bit.ui.components.WebPreviewSheet(
+            initialTarget = "${com.bit.workspace.OpenTargetResolver.ASSET_BASE_URL}/${ws.root}/$rel",
+            workspaceId = ws.root,
+            onOpenSourceInEditor = { path ->
+                htmlPreviewFile = null
+                editingFile = WorkspaceFileEntry(
+                    name = path.substringAfterLast('/'),
+                    path = path.trimStart('/'),
+                    isDirectory = false,
+                    sizeBytes = file.length(),
+                    updatedAt = file.lastModified()
+                )
+            },
+            onDismiss = { htmlPreviewFile = null }
+        )
+    }
     }
 }
 
@@ -744,7 +821,9 @@ private fun EnvironmentTabContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // ── 1. ACTIVE RUNNING ENVIRONMENT HERO CARD ──
@@ -1432,7 +1511,7 @@ private fun ToolApprovalRow(
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
-        Switch(
+        com.bit.ui.components.BitSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
         )
@@ -1451,6 +1530,10 @@ private fun FilesTabContent(
     onNewFile: () -> Unit,
     onNewFolder: () -> Unit,
     activeChanges: List<com.bit.agent.harness.coding.SessionFileChange> = emptyList(),
+    gitStatusByPath: Map<String, com.bit.workspace.GitBadge> = emptyMap(),
+    searchQuery: String = "",
+    onSearchQueryChange: (String) -> Unit = {},
+    resolveHostFile: (WorkspaceFileEntry) -> java.io.File? = { null },
     onOpenChanges: () -> Unit = {},
     onImport: () -> Unit,
     onOpenFile: (WorkspaceFileEntry) -> Unit,
@@ -1458,6 +1541,10 @@ private fun FilesTabContent(
     onDeleteFile: (WorkspaceFileEntry) -> Unit,
 ) {
     val statusSuccess = WorkspaceStatusColors.success()
+    val filteredFiles = remember(files, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) files else files.filter { it.name.contains(q, ignoreCase = true) }
+    }
     Column(modifier = Modifier.fillMaxSize()) {
         // Storage Area Toggle Chips
         Row(
@@ -1590,9 +1677,28 @@ private fun FilesTabContent(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
-        if (files.isEmpty()) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchQueryChange,
+            placeholder = { Text("Search files in folder", style = MaterialTheme.typography.bodySmall) },
+            leadingIcon = { Icon(TnIcons.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchQueryChange("") }, modifier = Modifier.size(28.dp)) {
+                        Icon(TnIcons.X, contentDescription = "Clear search", modifier = Modifier.size(14.dp))
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        if (filteredFiles.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1662,13 +1768,14 @@ private fun FilesTabContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
+                contentPadding = PaddingValues(bottom = com.bit.ui.components.DesignTokens.bottomContentPadding(24.dp)),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                itemsIndexed(files, key = { _, it -> it.path }) { index, entry ->
+                itemsIndexed(filteredFiles, key = { _, it -> it.path }) { index, entry ->
                     val position = when {
-                        files.size == 1 -> ItemPosition.ONLY
+                        filteredFiles.size == 1 -> ItemPosition.ONLY
                         index == 0 -> ItemPosition.FIRST
-                        index == files.lastIndex -> ItemPosition.LAST
+                        index == filteredFiles.lastIndex -> ItemPosition.LAST
                         else -> ItemPosition.MIDDLE
                     }
 
@@ -1679,6 +1786,14 @@ private fun FilesTabContent(
                             entry.path.endsWith("/${it.relPath}")
                         }
                     }
+                    val gitBadge = remember(gitStatusByPath, entry.path, entry.isDirectory) {
+                        val rel = entry.path.trimStart('/')
+                        gitStatusByPath[rel] ?: if (entry.isDirectory) {
+                            val prefix = if (rel.isEmpty()) "" else "$rel/"
+                            gitStatusByPath.entries.firstOrNull { it.key.startsWith(prefix) }?.value
+                        } else null
+                    }
+                    val hostFile = remember(entry.path, currentArea) { resolveHostFile(entry) }
                     PhysicsSwipeToDelete(
                         onDelete = {
                             onDeleteFile(entry)
@@ -1688,7 +1803,9 @@ private fun FilesTabContent(
                     ) { cardShape ->
                         FileEntryRow(
                             entry = entry,
+                            hostFile = hostFile,
                             change = change,
+                            gitBadge = gitBadge,
                             shape = cardShape,
                             onClick = {
                                 if (entry.isDirectory) {
@@ -1710,17 +1827,37 @@ private fun FilesTabContent(
 @Composable
 private fun FileEntryRow(
     entry: WorkspaceFileEntry,
+    hostFile: java.io.File? = null,
     change: com.bit.agent.harness.coding.SessionFileChange? = null,
+    gitBadge: com.bit.workspace.GitBadge? = null,
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(14.dp),
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val ext = MaterialTheme.extendedColors
     var showMenu by remember { mutableStateOf(false) }
     val hasChange = change != null && !entry.isDirectory
     val greenColor = WorkspaceStatusColors.success()
-    val itemIcon = fileIconFor(entry.name, entry.isDirectory)
+    val category = remember(entry.name, entry.isDirectory) {
+        if (entry.isDirectory) null else com.bit.workspace.OpenTargetResolver.classify(entry.name)
+    }
+    val itemIcon = when {
+        entry.isDirectory -> TnIcons.Folder
+        category == com.bit.workspace.OpenTargetCategory.WEB_HTML -> TnIcons.Globe
+        category == com.bit.workspace.OpenTargetCategory.CODE -> TnIcons.Code
+        category == com.bit.workspace.OpenTargetCategory.ARCHIVE -> TnIcons.Package
+        category == com.bit.workspace.OpenTargetCategory.APK -> TnIcons.Package
+        category == com.bit.workspace.OpenTargetCategory.VIDEO -> TnIcons.PlayerPlay
+        else -> fileIconFor(entry.name, entry.isDirectory)
+    }
+    val isThumbPreview = !entry.isDirectory && hostFile != null && hostFile.exists() &&
+        (category == com.bit.workspace.OpenTargetCategory.IMAGE ||
+            category == com.bit.workspace.OpenTargetCategory.GIF ||
+            category == com.bit.workspace.OpenTargetCategory.SVG)
 
     Surface(
         modifier = modifier
@@ -1745,14 +1882,23 @@ private fun FileEntryRow(
                 modifier = Modifier.size(38.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = itemIcon,
-                        contentDescription = null,
-                        tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary
-                               else if (hasChange) greenColor
-                               else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    if (isThumbPreview) {
+                        AsyncImage(
+                            model = hostFile,
+                            contentDescription = entry.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))
+                        )
+                    } else {
+                        Icon(
+                            imageVector = itemIcon,
+                            contentDescription = null,
+                            tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary
+                                   else if (hasChange) greenColor
+                                   else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
 
@@ -1772,6 +1918,28 @@ private fun FileEntryRow(
                         text = formatFileSize(entry.sizeBytes),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (gitBadge != null) {
+                val badgeColor = when (gitBadge) {
+                    com.bit.workspace.GitBadge.ADDED -> ext.positive
+                    com.bit.workspace.GitBadge.MODIFIED -> ext.warning
+                    com.bit.workspace.GitBadge.DELETED -> MaterialTheme.colorScheme.error
+                    com.bit.workspace.GitBadge.UNTRACKED -> MaterialTheme.colorScheme.tertiary
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = badgeColor.copy(alpha = 0.16f),
+                    modifier = Modifier.padding(end = 6.dp)
+                ) {
+                    Text(
+                        text = gitBadge.code,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeColor,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
             }
@@ -1805,6 +1973,45 @@ private fun FileEntryRow(
                     expanded = showMenu,
                     onDismissRequest = { showMenu = false },
                 ) {
+                    if (!entry.isDirectory) {
+                        DropdownMenuItem(
+                            text = { Text("Open") },
+                            leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) },
+                            onClick = {
+                                showMenu = false
+                                onClick()
+                            }
+                        )
+                        if (hostFile != null && hostFile.exists()) {
+                            DropdownMenuItem(
+                                text = { Text("Share") },
+                                leadingIcon = { Icon(TnIcons.Share, contentDescription = null) },
+                                onClick = {
+                                    showMenu = false
+                                    val mime = com.bit.workspace.OpenTargetResolver.mimeTypeFor(entry.name, category ?: com.bit.workspace.OpenTargetCategory.BINARY)
+                                    com.bit.browser.LocalWorkspaceAssetBridge.shareFile(context, hostFile, mime)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Open externally") },
+                                leadingIcon = { Icon(Icons.Rounded.Launch, contentDescription = null) },
+                                onClick = {
+                                    showMenu = false
+                                    val mime = com.bit.workspace.OpenTargetResolver.mimeTypeFor(entry.name, category ?: com.bit.workspace.OpenTargetCategory.BINARY)
+                                    com.bit.browser.LocalWorkspaceAssetBridge.openWithExternalChooser(context, hostFile, mime)
+                                }
+                            )
+                        }
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Copy path") },
+                        leadingIcon = { Icon(TnIcons.Copy, contentDescription = null) },
+                        onClick = {
+                            showMenu = false
+                            clipboard.setText(AnnotatedString(entry.path))
+                            Toast.makeText(context, "Copied ${entry.path}", Toast.LENGTH_SHORT).show()
+                        }
+                    )
                     if (!entry.isDirectory) {
                         DropdownMenuItem(
                             text = { Text("Export via SAF") },

@@ -4,6 +4,8 @@ import androidx.compose.runtime.Immutable
 import com.bit.agent.harness.coding.SessionFileChange
 import com.bit.agent.harness.event.StepStatus
 import com.bit.ui.components.QuestionRequest
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 
 @Immutable
 enum class ActionKind {
@@ -46,6 +48,45 @@ enum class DividerKind {
 }
 
 @Immutable
+enum class WebSourceReadStatus {
+    Found,
+    Reading,
+    Read,
+    Failed
+}
+
+@Immutable
+data class WebSource(
+    val id: String,
+    val index: Int,
+    val title: String,
+    val url: String,
+    val domain: String,
+    val publisher: String,
+    val snippet: String,
+    val publishedAt: String? = null,
+    val iconUrl: String? = null,
+    val readStatus: WebSourceReadStatus = WebSourceReadStatus.Found
+)
+
+@Immutable
+sealed interface WebSearchFailure {
+    data object NoInternet : WebSearchFailure
+    data class ProviderError(val reason: String) : WebSearchFailure
+    data class NoResults(val query: String) : WebSearchFailure
+}
+
+@Immutable
+sealed interface WebSearchStatus {
+    data object PendingApproval : WebSearchStatus
+    data object Searching : WebSearchStatus
+    data object Reading : WebSearchStatus
+    data object Done : WebSearchStatus
+    data class Failed(val reason: WebSearchFailure) : WebSearchStatus
+    data object Stopped : WebSearchStatus
+}
+
+@Immutable
 data class ViewableArtifact(
     val label: String,
     val target: String,
@@ -71,13 +112,51 @@ data class RunStepUi(
     val isMonospaceDetail: Boolean = false
 )
 
+@Immutable
+enum class RunMode {
+    Build,
+    Plan
+}
+
+@Immutable
+enum class SubagentRunStatus {
+    Running,
+    Done,
+    Failed
+}
+
+@Immutable
+data class PlanVersionSnapshot(
+    val version: Int,
+    val title: String,
+    val markdownBody: String,
+    val timestampMs: Long = 0L
+)
+
+@Immutable
+data class PlanUiState(
+    val id: String,
+    val title: String,
+    val markdownBody: String,
+    val version: Int = 1,
+    val steps: ImmutableList<PlanStepUi> = persistentListOf(),
+    val isPlanReady: Boolean = false,
+    val isUpdated: Boolean = false,
+    val previousVersions: ImmutableList<PlanVersionSnapshot> = persistentListOf()
+)
+
 /**
- * Pure sealed stream item model for BIT's linear agent run stream.
- * Replaces the old Run Card model; rendered connected by a 1 px left rail.
+ * Pure immutable sealed stream item model for BIT's linear agent run stream (v3).
  */
 @Immutable
 sealed interface RunStreamItem {
     val id: String
+
+    @Immutable
+    data class Starting(
+        override val id: String,
+        val label: String = "Setting up environment"
+    ) : RunStreamItem
 
     @Immutable
     data class Thinking(
@@ -107,7 +186,26 @@ sealed interface RunStreamItem {
         val detailCommandOrPath: String? = null,
         val detailOutput: String? = null,
         val rawToolName: String = "",
-        val durationMs: Long = 0L
+        val durationMs: Long = 0L,
+        val screenshotPaths: ImmutableList<String> = persistentListOf(),
+        val commandExitCode: Int? = null,
+        val isImageGen: Boolean = false,
+        val imagePreviewPath: String? = null,
+        val fileSizeLabel: String? = null
+    ) : RunStreamItem
+
+    @Immutable
+    data class WebSearch(
+        override val id: String,
+        val queries: ImmutableList<String>,
+        val status: WebSearchStatus,
+        val sources: ImmutableList<WebSource> = persistentListOf(),
+        val startedAt: Long = 0L,
+        val endedAt: Long? = null,
+        val groupCount: Int = 1,
+        val approvalId: String? = null,
+        val canAlwaysAllow: Boolean = true,
+        val denied: Boolean = false
     ) : RunStreamItem
 
     @Immutable
@@ -115,10 +213,13 @@ sealed interface RunStreamItem {
         override val id: String,
         val title: String,
         val kind: ActionKind,
-        val actions: List<Action>,
+        val actions: ImmutableList<Action>,
         val status: ActionStatus,
         val elapsedLabel: String? = null,
-        val resultSummary: String? = null
+        val resultSummary: String? = null,
+        val screenshotPaths: ImmutableList<String> = persistentListOf(),
+        val groupVerb: String = "",
+        val groupTarget: String = ""
     ) : RunStreamItem
 
     @Immutable
@@ -137,13 +238,60 @@ sealed interface RunStreamItem {
     ) : RunStreamItem
 
     @Immutable
+    data class EditGroup(
+        override val id: String,
+        val edits: ImmutableList<Edit>,
+        val currentFileName: String,
+        val status: ActionStatus,
+        val elapsedLabel: String? = null
+    ) : RunStreamItem
+
+    @Immutable
     data class Plan(
         override val id: String,
-        val items: List<PlanStepUi>,
+        val items: ImmutableList<PlanStepUi>,
         val completedCount: Int,
         val totalCount: Int,
         val isLive: Boolean
     ) : RunStreamItem
+
+    @Immutable
+    data class SubAgent(
+        override val id: String,
+        val sessionId: String,
+        val title: String,
+        val status: SubagentRunStatus,
+        val elapsedSec: Long = 0L
+    ) : RunStreamItem
+
+    @Immutable
+    data class PlanCreated(
+        override val id: String,
+        val planId: String,
+        val title: String,
+        val version: Int = 1,
+        val isUpdated: Boolean = false
+    ) : RunStreamItem
+
+    @Immutable
+    data class ChangesCard(
+        override val id: String,
+        val totalFiles: Int,
+        val files: ImmutableList<SessionFileChange>,
+        val moreCount: Int,
+        val allFiles: ImmutableList<SessionFileChange> = files,
+        val primaryViewable: ViewableArtifact? = null,
+        val hasUndoSnapshot: Boolean = false
+    ) : RunStreamItem
+
+    @Immutable
+    data class Stalled(
+        override val id: String,
+        val stepLabel: String,
+        val stalledForSec: Long
+    ) : RunStreamItem
+
+    enum class ApprovalStatus { WAITING, ALLOWED, DENIED, EXPIRED }
 
     @Immutable
     data class Approval(
@@ -154,7 +302,14 @@ sealed interface RunStreamItem {
         val isDestructive: Boolean = false,
         val canAlwaysAllow: Boolean = true,
         val isQuestion: Boolean = false,
-        val questionRequest: QuestionRequest? = null
+        val questionRequest: QuestionRequest? = null,
+        val targetSummary: String = "",
+        val riskTier: com.bit.agent.approval.ApprovalRiskTier = com.bit.agent.approval.ApprovalRiskTier.MEDIUM,
+        val destructiveVerb: String = "Continue",
+        val canAlwaysAllowProject: Boolean = false,
+        val state: ApprovalStatus = ApprovalStatus.WAITING,
+        val resolvedReason: String? = null,
+        val batchCount: Int = 1
     ) : RunStreamItem
 
     @Immutable
@@ -173,9 +328,12 @@ sealed interface RunStreamItem {
         val filesChangedCount: Int,
         val primaryViewable: ViewableArtifact? = null,
         val hasSnapshot: Boolean = false,
-        val steps: List<RunStepUi> = emptyList(),
-        val fileChanges: List<SessionFileChange> = emptyList(),
-        val wasStopped: Boolean = false
+        val steps: ImmutableList<RunStepUi> = persistentListOf(),
+        val fileChanges: ImmutableList<SessionFileChange> = persistentListOf(),
+        val wasStopped: Boolean = false,
+        val totalTokens: Int = 0,
+        val tokensPerSec: Float = 0f,
+        val cachedTokens: Int = 0
     ) : RunStreamItem
 }
 
@@ -215,7 +373,8 @@ sealed interface LiveActivity {
 
 @Immutable
 data class MappedRunStream(
-    val bodyItems: List<RunStreamItem>,
+    val bodyItems: ImmutableList<RunStreamItem>,
     val finalReplyText: String?,
-    val summary: RunStreamItem.Summary?
+    val summary: RunStreamItem.Summary?,
+    val changesCard: RunStreamItem.ChangesCard? = null
 )

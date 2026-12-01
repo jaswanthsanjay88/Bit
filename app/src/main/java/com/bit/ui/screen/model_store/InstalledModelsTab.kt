@@ -1,6 +1,15 @@
 package com.bit.ui.screen.model_store
 
-import androidx.compose.foundation.border
+import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,54 +25,81 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.bit.global.Standards
+import com.bit.activity.ModelPickerActivity
 import com.bit.global.formatBytes
+import com.bit.models.engine_schema.GgufEngineSchema
 import com.bit.models.enums.ProviderType
 import com.bit.models.table_schema.Model
-import com.bit.models.ui.ActionIcon
-import com.bit.models.ui.ActionItem
-import com.bit.ui.components.CaptionText
-import com.bit.ui.components.MultiActionButton
-import com.bit.ui.components.StatusBadge
-import com.bit.ui.theme.maple
-import com.bit.viewmodel.ModelStoreViewModel
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.DragIndicator
+import com.bit.models.table_schema.ModelConfig
+import com.bit.ui.components.ContextualSheet
+import com.bit.ui.components.DesignTokens
+import com.bit.ui.components.LargePageTitle
+import com.bit.ui.components.ListRow
+import com.bit.ui.components.ModelAvatarTile
+import com.bit.ui.components.ModelIconRegistry
+import com.bit.ui.components.StoreSectionHeader
+import com.bit.ui.components.formatCompactBytes
 import com.bit.ui.icons.TnIcons
+import com.bit.ui.motion.LocalBitMotionPolicy
+import com.bit.ui.theme.LocalBitHaptics
+import com.bit.ui.theme.extendedColors
+import com.bit.ui.theme.maple
+import com.bit.viewmodel.LLMModelViewModel
+import com.bit.viewmodel.ModelStoreViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
@@ -72,178 +108,388 @@ internal fun InstalledModelsTab(
     deleteInProgress: String?,
     onDelete: (Model) -> Unit,
     viewModel: ModelStoreViewModel,
-    llmModelViewModel: com.bit.viewmodel.LLMModelViewModel
+    llmModelViewModel: LLMModelViewModel,
+    listState: LazyListState = rememberLazyListState(),
+    topContentPadding: Dp = DesignTokens.Space16,
+    collapseProgress: Float = 0f,
+    isEditMode: Boolean = false,
+    importTriggerTick: Int = 0,
+    onBrowseStore: () -> Unit = { viewModel.selectTab(StoreTab.MODELS) }
 ) {
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val ext = MaterialTheme.extendedColors
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+    val bitHaptics = LocalBitHaptics.current
+    val platformHaptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
     var selectedModel by remember { mutableStateOf<Model?>(null) }
-    var showDeleteDialog by remember { mutableStateOf<Model?>(null) }
+    var confirmDeleteModel by remember { mutableStateOf<Model?>(null) }
+    var showImportSheet by remember { mutableStateOf(false) }
+    var pendingDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingDeleteJob by remember { mutableStateOf<Job?>(null) }
 
-    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(importTriggerTick) {
+        if (importTriggerTick > 0) {
+            showImportSheet = true
+        }
+    }
 
-    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     var localModels by remember(models) { mutableStateOf(models) }
-    val lazyListState = androidx.compose.foundation.lazy.rememberLazyListState()
-    val reorderableState = sh.calvin.reorderable.rememberReorderableLazyListState(lazyListState) { from, to ->
+    val visibleModels = remember(localModels, pendingDeleteIds) {
+        localModels.filterNot { it.id in pendingDeleteIds }
+    }
+
+    val reorderableState = rememberReorderableLazyListState(listState) { from, to ->
         val fromIdx = localModels.indexOfFirst { it.id == from.key }
         val toIdx = localModels.indexOfFirst { it.id == to.key }
         if (fromIdx != -1 && toIdx != -1) {
             localModels = localModels.toMutableList().apply {
                 add(toIdx, removeAt(fromIdx))
             }
-            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+            platformHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
         }
     }
 
-    LazyColumn(
-        state = lazyListState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = Standards.SpacingMd, vertical = Standards.SpacingSm),
-        verticalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
-    ) {
-        item(key = "import_banner") {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        context.startActivity(android.content.Intent(context, com.bit.activity.ModelPickerActivity::class.java))
-                    },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(Standards.CardPadding),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
-                ) {
-                    Icon(
-                        imageVector = TnIcons.Upload,
-                        contentDescription = null,
-                        modifier = Modifier.size(Standards.IconMd),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Column {
-                        Text(
-                            "Import Local Model",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            "Load local GGUF, Diffusion, or TTS model files",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+    // Total on-disk footprint across local installed models
+    val totalInstalledBytes by produceState<Long?>(initialValue = null, visibleModels) {
+        value = withContext(Dispatchers.IO) {
+            var sum = 0L
+            for (m in visibleModels) {
+                if (m.providerType == ProviderType.API) continue
+                val f = File(m.modelPath)
+                if (f.exists()) {
+                    sum += if (f.isDirectory) f.walkTopDown().sumOf { it.length() } else f.length()
                 }
             }
+            sum
         }
+    }
 
-        if (localModels.isEmpty()) {
-            item(key = "empty_state") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 48.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(Standards.SpacingLg)
+    fun requestDeleteWithUndo(model: Model) {
+        if (model.isActive) {
+            confirmDeleteModel = model
+            return
+        }
+        pendingDeleteIds = pendingDeleteIds + model.id
+        pendingDeleteJob?.cancel()
+        pendingDeleteJob = scope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = "Removed ${model.modelName}",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                pendingDeleteIds = pendingDeleteIds - model.id
+            } else {
+                onDelete(model)
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = DesignTokens.Space16,
+                end = DesignTokens.Space16,
+                top = topContentPadding,
+                bottom = DesignTokens.BottomDockReservedPadding
+            ),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Space12)
+        ) {
+            item(key = "installed_large_title", contentType = "page_title") {
+                LargePageTitle(
+                    title = "Installed",
+                    collapseProgress = collapseProgress
+                )
+            }
+
+            // Optional on-device storage summary pill when local files are installed
+            if ((totalInstalledBytes ?: 0L) > 0L) {
+                item(key = "installed_storage_summary", contentType = "storage_summary") {
+                    Surface(
+                        shape = DesignTokens.ShapeCard,
+                        color = scheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(
-                            imageVector = TnIcons.Database,
-                            contentDescription = null,
-                            modifier = Modifier.size(64.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                        )
-                        Text(
-                            text = "No installed models",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Download a local model from Browse or import a GGUF file above.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            onClick = { viewModel.selectTab(com.bit.ui.screen.model_store.StoreTab.MODELS) },
-                            modifier = Modifier.heightIn(min = 48.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = DesignTokens.Space16, vertical = DesignTokens.Space12),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Browse models")
+                            Text(
+                                text = "On-device storage used",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = formatCompactBytes(totalInstalledBytes ?: 0L),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = scheme.onSurface
+                            )
                         }
                     }
                 }
             }
-        } else {
-            items(localModels, key = { it.id }) { model ->
-                ReorderableItem(state = reorderableState, key = model.id) { isDragging ->
-                    val elevation by androidx.compose.animation.core.animateDpAsState(if (isDragging) 8.dp else 0.dp, label = "elevation")
-                    val scale by androidx.compose.animation.core.animateFloatAsState(if (isDragging) 1.02f else 1f, label = "scale")
 
-                    InstalledModelCard(
-                        model = model,
-                        isDeleting = deleteInProgress == model.id,
+            if (visibleModels.isEmpty()) {
+                item(key = "installed_empty_state", contentType = "empty") {
+                    Surface(
+                        shape = DesignTokens.ShapeHero,
+                        color = scheme.surfaceContainerLow,
                         modifier = Modifier
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                                shadowElevation = elevation.toPx()
-                            },
-                        dragHandle = {
+                            .fillMaxWidth()
+                            .padding(top = DesignTokens.Space16)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(DesignTokens.Space32),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Space12)
+                        ) {
                             Icon(
-                                Icons.Rounded.DragIndicator,
-                                contentDescription = "Reorder ${model.modelName}",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .padding(8.dp)
-                                    .longPressDraggableHandle(
-                                        onDragStarted = {
-                                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                        },
-                                        onDragStopped = {
-                                            // Order updated in memory
-                                        }
-                                    )
+                                imageVector = TnIcons.Database,
+                                contentDescription = null,
+                                modifier = Modifier.size(48.dp),
+                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f)
                             )
-                        },
-                        onShowDetails = { selectedModel = model },
-                        onDelete = { showDeleteDialog = model },
-                        onClick = { llmModelViewModel.loadModel(model) }
+                            Text(
+                                text = "No installed models",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = scheme.onSurface
+                            )
+                            Text(
+                                text = "Download a model from the Store or import a local file.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(DesignTokens.Space4))
+                            Button(
+                                onClick = {
+                                    bitHaptics.action()
+                                    onBrowseStore()
+                                },
+                                modifier = Modifier.heightIn(min = DesignTokens.MinTouchTarget)
+                            ) {
+                                Text("Browse the Store")
+                            }
+                            TextButton(
+                                onClick = {
+                                    bitHaptics.selection()
+                                    showImportSheet = true
+                                }
+                            ) {
+                                Text("Import local model")
+                            }
+                        }
+                    }
+                }
+            } else if (isEditMode) {
+                item(key = "edit_mode_hint", contentType = "hint") {
+                    Text(
+                        text = "Drag handles to reorder models",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = DesignTokens.Space4)
                     )
                 }
+
+                items(visibleModels, key = { it.id }, contentType = { "installed_reorder" }) { model ->
+                    ReorderableItem(state = reorderableState, key = model.id) { isDragging ->
+                        val elevation by animateDpAsState(
+                            targetValue = if (isDragging) 10.dp else 0.dp,
+                            label = "reorder_elevation"
+                        )
+                        val scale by animateFloatAsState(
+                            targetValue = if (isDragging && !reduceMotion) 1.03f else 1f,
+                            animationSpec = if (reduceMotion) snap() else DesignTokens.DockIconSpring,
+                            label = "reorder_scale"
+                        )
+
+                        Surface(
+                            shape = DesignTokens.ShapeCard,
+                            color = scheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                    shadowElevation = elevation.toPx()
+                                }
+                        ) {
+                            InstalledModelRow(
+                                model = model,
+                                isDeleting = deleteInProgress == model.id,
+                                showDivider = false,
+                                dragHandle = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DragIndicator,
+                                        contentDescription = "Reorder ${model.modelName}",
+                                        tint = scheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .size(DesignTokens.MinTouchTarget)
+                                            .padding(12.dp)
+                                            .longPressDraggableHandle(
+                                                onDragStarted = {
+                                                    platformHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                }
+                                            )
+                                    )
+                                },
+                                onActivate = { llmModelViewModel.loadModel(model) },
+                                onOpenDetails = { selectedModel = model }
+                            )
+                        }
+                    }
+                }
+            } else {
+                val grouped = buildList {
+                    val llms = visibleModels.filter { it.providerType == ProviderType.GGUF || it.providerType == ProviderType.VLM }
+                    if (llms.isNotEmpty()) add("LLMs" to llms)
+                    val images = visibleModels.filter { it.providerType == ProviderType.DIFFUSION }
+                    if (images.isNotEmpty()) add("Image generation" to images)
+                    val speech = visibleModels.filter { it.providerType == ProviderType.TTS || it.providerType == ProviderType.STT }
+                    if (speech.isNotEmpty()) add("Speech" to speech)
+                    val cloud = visibleModels.filter { it.providerType == ProviderType.API }
+                    if (cloud.isNotEmpty()) add("Cloud providers" to cloud)
+                }
+
+                grouped.forEach { (sectionTitle, sectionModels) ->
+                    item(key = "installed_header_$sectionTitle", contentType = "section_header") {
+                        StoreSectionHeader(
+                            title = sectionTitle,
+                            trailing = {
+                                Text(
+                                    text = "${sectionModels.size}",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                        )
+                    }
+
+                    item(key = "installed_group_$sectionTitle", contentType = "installed_group") {
+                        Surface(
+                            shape = DesignTokens.ShapeGroup,
+                            color = scheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                sectionModels.forEachIndexed { idx, model ->
+                                    SwipeableInstalledModelRow(
+                                        model = model,
+                                        isDeleting = deleteInProgress == model.id,
+                                        showDivider = idx != sectionModels.lastIndex,
+                                        onActivate = { llmModelViewModel.loadModel(model) },
+                                        onRequestDelete = { requestDeleteWithUndo(model) },
+                                        onOpenDetails = { selectedModel = model }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = DesignTokens.BottomDockReservedPadding)
+        )
+    }
+
+    if (showImportSheet) {
+        ContextualSheet(
+            title = "Import local model",
+            onDismiss = { showImportSheet = false }
+        ) {
+            Text(
+                text = "Load GGUF language models, Diffusion image bundles, or Sherpa speech models directly from device storage.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(DesignTokens.Space4))
+            Button(
+                onClick = {
+                    bitHaptics.action()
+                    showImportSheet = false
+                    context.startActivity(Intent(context, ModelPickerActivity::class.java))
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(DesignTokens.MinTouchTarget)
+            ) {
+                Icon(
+                    imageVector = TnIcons.Upload,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(DesignTokens.Space8))
+                Text("Choose file or folder")
             }
         }
     }
 
     selectedModel?.let { model ->
-        ModelDetailsDialog(
+        InstalledModelDetailsSheet(
             model = model,
             viewModel = viewModel,
+            onActivate = {
+                llmModelViewModel.loadModel(model)
+                selectedModel = null
+            },
+            onDelete = {
+                selectedModel = null
+                confirmDeleteModel = model
+            },
             onDismiss = { selectedModel = null }
         )
     }
 
-    showDeleteDialog?.let { model ->
+    confirmDeleteModel?.let { model ->
         AlertDialog(
-            onDismissRequest = { showDeleteDialog = null },
-            title = { Text("Delete Model") },
+            onDismissRequest = { confirmDeleteModel = null },
+            title = { Text("Delete ${model.modelName}?") },
             text = {
-                Text("Are you sure you want to delete ${model.modelName}? This action cannot be undone.")
+                Text(
+                    if (model.isActive) {
+                        "This model is currently active. Deleting it removes the files from your device and unloads it."
+                    } else {
+                        "This removes the model files from your device."
+                    }
+                )
             },
             confirmButton = {
                 Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = scheme.error,
+                        contentColor = scheme.onError
+                    ),
                     onClick = {
+                        bitHaptics.action()
                         onDelete(model)
-                        showDeleteDialog = null
+                        confirmDeleteModel = null
                     }
                 ) {
                     Text("Delete")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteDialog = null }) {
+                TextButton(onClick = { confirmDeleteModel = null }) {
                     Text("Cancel")
                 }
             }
@@ -251,135 +497,215 @@ internal fun InstalledModelsTab(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun InstalledModelCard(
+private fun SwipeableInstalledModelRow(
     model: Model,
     isDeleting: Boolean,
-    modifier: Modifier = Modifier,
-    dragHandle: @Composable () -> Unit = {},
-    onShowDetails: () -> Unit,
-    onDelete: () -> Unit,
-    onClick: () -> Unit
+    showDivider: Boolean,
+    onActivate: () -> Unit,
+    onRequestDelete: () -> Unit,
+    onOpenDetails: () -> Unit
 ) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = if (model.isActive) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-            }
-        ),
-        border = if (model.isActive) {
-            androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-        } else {
-            androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        },
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
-        ) {
-            // Drag handle — isolated touch target
-            dragHandle()
+    val scheme = MaterialTheme.colorScheme
+    val ext = MaterialTheme.extendedColors
+    val haptics = LocalBitHaptics.current
 
-            Icon(
-                imageVector = when (model.providerType) {
-                    ProviderType.GGUF -> TnIcons.Sparkles
-                    ProviderType.API -> TnIcons.Upload
-                    else -> TnIcons.Photo
-                },
-                contentDescription = null,
-                modifier = Modifier.size(Standards.IconMd),
-                tint = if (model.isActive) MaterialTheme.colorScheme.primary
-                       else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            // Clickable text info region
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onClick)
-                    .padding(vertical = 4.dp)
-            ) {
-                Text(
-                    text = model.modelName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val sizeText by produceState("Calculating...", model.modelPath) {
-                    value = withContext(Dispatchers.IO) {
-                        val modelFile = File(model.modelPath)
-                        if (modelFile.exists()) {
-                            val sizeBytes = if (modelFile.isDirectory) {
-                                modelFile.walkTopDown().sumOf { it.length() }
-                            } else {
-                                modelFile.length()
-                            }
-                            val sizeFormatted = formatBytes(sizeBytes)
-                            val typeLabel = when (model.providerType) {
-                                ProviderType.DIFFUSION -> "SD"
-                                else -> model.providerType.name
-                            }
-                            val storageLabel = if (modelFile.isDirectory) "Folder" else "File"
-                            "$typeLabel  ·  $storageLabel  ·  $sizeFormatted"
-                        } else {
-                            model.providerType.name
-                        }
-                    }
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.EndToStart -> {
+                    haptics.action()
+                    onRequestDelete()
+                    false
                 }
-                CaptionText(text = sizeText)
-            }
-
-            StatusBadge(
-                text = if (model.isActive) "Active" else "",
-                isActive = model.isActive
-            )
-
-            if (isDeleting) {
-                Box(
-                    modifier = Modifier.size(Standards.ActionIconSize),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.error
-                    )
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    haptics.selection()
+                    onActivate()
+                    false
                 }
-            } else {
-                MultiActionButton(
-                    actions = listOf(
-                        ActionItem(
-                            icon = ActionIcon.Vector(TnIcons.InfoCircle),
-                            onClick = onShowDetails,
-                            contentDescription = "Details"
-                        ),
-                        ActionItem(
-                            icon = ActionIcon.Vector(TnIcons.Trash),
-                            onClick = onDelete,
-                            contentDescription = "Delete"
-                        )
-                    )
-                )
+                SwipeToDismissBoxValue.Settled -> false
             }
         }
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        backgroundContent = {
+            val direction = dismissState.dismissDirection
+            val bgColor = when (direction) {
+                SwipeToDismissBoxValue.StartToEnd -> ext.positiveContainer
+                SwipeToDismissBoxValue.EndToStart -> scheme.errorContainer
+                else -> Color.Transparent
+            }
+            val align = if (direction == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd
+            Box(
+                contentAlignment = align,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(bgColor)
+                    .padding(horizontal = DesignTokens.Space20)
+            ) {
+                if (direction == SwipeToDismissBoxValue.StartToEnd) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space6)
+                    ) {
+                        Icon(
+                            imageVector = TnIcons.Check,
+                            contentDescription = null,
+                            tint = ext.onPositiveContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Use",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ext.onPositiveContainer
+                        )
+                    }
+                } else if (direction == SwipeToDismissBoxValue.EndToStart) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space6)
+                    ) {
+                        Text(
+                            text = "Delete",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = scheme.onErrorContainer
+                        )
+                        Icon(
+                            imageVector = TnIcons.Trash,
+                            contentDescription = null,
+                            tint = scheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    ) {
+        InstalledModelRow(
+            model = model,
+            isDeleting = isDeleting,
+            showDivider = showDivider,
+            onActivate = onActivate,
+            onOpenDetails = onOpenDetails
+        )
     }
 }
 
 @Composable
-internal fun ModelDetailsDialog(
+internal fun InstalledModelRow(
+    model: Model,
+    isDeleting: Boolean,
+    showDivider: Boolean,
+    dragHandle: (@Composable () -> Unit)? = null,
+    onActivate: () -> Unit,
+    onOpenDetails: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val ext = MaterialTheme.extendedColors
+
+    val sizeText by produceState("", model.modelPath, model.providerType) {
+        value = withContext(Dispatchers.IO) {
+            if (model.providerType == ProviderType.API) {
+                "Cloud"
+            } else {
+                val modelFile = File(model.modelPath)
+                if (modelFile.exists()) {
+                    val sizeBytes = if (modelFile.isDirectory) {
+                        modelFile.walkTopDown().sumOf { it.length() }
+                    } else {
+                        modelFile.length()
+                    }
+                    formatBytes(sizeBytes)
+                } else ""
+            }
+        }
+    }
+
+    val typeLabel = remember(model.providerType) {
+        ModelIconRegistry.providerTypeBadgeLabel(model.providerType)
+    }
+    val subtitleText = buildString {
+        if (model.isActive) append("Active · ")
+        append(typeLabel)
+        if (sizeText.isNotBlank()) {
+            append(" · ")
+            append(sizeText)
+        }
+    }
+
+    ListRow(
+        title = model.modelName,
+        subtitle = subtitleText,
+        containerColor = if (model.isActive) {
+            scheme.secondaryContainer.copy(alpha = 0.28f)
+        } else {
+            scheme.surfaceContainerLow
+        },
+        leading = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (dragHandle != null) {
+                    dragHandle()
+                }
+                ModelAvatarTile(
+                    name = model.modelName,
+                    id = model.id,
+                    providerType = model.providerType,
+                    isActive = model.isActive
+                )
+            }
+        },
+        trailing = {
+            if (isDeleting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = scheme.error
+                )
+            } else {
+                if (!model.isActive) {
+                    Text(
+                        text = "Use",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = scheme.primary,
+                        modifier = Modifier
+                            .clip(DesignTokens.CapsuleShape)
+                            .clickable(onClick = onActivate)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                } else {
+                    Text(
+                        text = "Active",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = ext.positive
+                    )
+                }
+                Icon(
+                    imageVector = TnIcons.ChevronRight,
+                    contentDescription = "Details",
+                    tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        },
+        showDivider = showDivider,
+        onClick = onOpenDetails
+    )
+}
+
+@Composable
+internal fun InstalledModelDetailsSheet(
     model: Model,
     viewModel: ModelStoreViewModel,
+    onActivate: () -> Unit,
+    onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var config by remember { mutableStateOf<com.bit.models.table_schema.ModelConfig?>(null) }
+    val scheme = MaterialTheme.colorScheme
+    val ext = MaterialTheme.extendedColors
+    var config by remember { mutableStateOf<ModelConfig?>(null) }
     var configLoaded by remember { mutableStateOf(false) }
 
     LaunchedEffect(model.id) {
@@ -387,231 +713,157 @@ internal fun ModelDetailsDialog(
         configLoaded = true
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp)),
-        containerColor = MaterialTheme.colorScheme.surface,
-        title = {
-            Text(
-                text = model.modelName,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
+    val detailSizeText by produceState("Calculating...", model.modelPath) {
+        value = withContext(Dispatchers.IO) {
+            val modelFile = File(model.modelPath)
+            if (modelFile.exists()) {
+                val sizeBytes = if (modelFile.isDirectory) {
+                    modelFile.walkTopDown().sumOf { it.length() }
+                } else {
+                    modelFile.length()
+                }
+                formatBytes(sizeBytes)
+            } else "Remote / Not on disk"
+        }
+    }
+
+    ContextualSheet(
+        title = model.modelName,
+        onDismiss = onDismiss
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space12)
+        ) {
+            ModelAvatarTile(
+                name = model.modelName,
+                id = model.id,
+                providerType = model.providerType,
+                isActive = model.isActive,
+                size = 52.dp
             )
-        },
-        text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(Standards.SpacingMd),
-                modifier = Modifier.verticalScroll(rememberScrollState())
-            ) {
-                val typeLabel = when (model.providerType) {
-                    ProviderType.DIFFUSION -> "Stable Diffusion"
-                    ProviderType.GGUF -> "GGUF (LLM)"
-                    ProviderType.TTS -> "Text-to-Speech"
-                    ProviderType.STT -> "Speech-to-Text"
-                    ProviderType.VLM -> "Vision-Language"
-                    ProviderType.API -> "Remote API"
-                }
-                DetailRow("Type", typeLabel)
-                DetailRow("Status", if (model.isActive) "Active" else "Inactive")
-
-                val detailSizeText by produceState("Calculating...", model.modelPath) {
-                    value = withContext(Dispatchers.IO) {
-                        val modelFile = File(model.modelPath)
-                        if (modelFile.exists()) {
-                            val sizeBytes = if (modelFile.isDirectory) {
-                                modelFile.walkTopDown().sumOf { it.length() }
-                            } else {
-                                modelFile.length()
-                            }
-                            formatBytes(sizeBytes)
-                        } else "Not found"
-                    }
-                }
-                val detailStorageType by produceState("--", model.modelPath) {
-                    value = withContext(Dispatchers.IO) {
-                        val modelFile = File(model.modelPath)
-                        if (modelFile.exists()) {
-                            if (modelFile.isDirectory) "Folder" else "File"
-                        } else "--"
-                    }
-                }
-                val detailFileCount by produceState("", model.modelPath) {
-                    value = withContext(Dispatchers.IO) {
-                        val modelFile = File(model.modelPath)
-                        if (modelFile.exists() && modelFile.isDirectory) {
-                            "${modelFile.walkTopDown().count { it.isFile }}"
-                        } else ""
-                    }
-                }
-                if (detailStorageType != "--") {
-                    DetailRow("Storage", detailStorageType)
-                    DetailRow("Size", detailSizeText)
-                    if (detailFileCount.isNotEmpty()) {
-                        DetailRow("Files", detailFileCount)
-                    }
-                }
-
-                DetailRow("Path", model.modelPath)
-
-                if (configLoaded && config != null) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = Standards.SpacingXs),
-                        color = MaterialTheme.colorScheme.outlineVariant
-                    )
-
-                    when (model.providerType) {
-                        ProviderType.GGUF -> {
-                            val schema = com.bit.models.engine_schema.GgufEngineSchema.fromJson(
-                                config!!.modelLoadingParams,
-                                config!!.modelInferenceParams
-                            )
-                            Text(
-                                text = "Loading Config",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            DetailRow("Context Size", "${schema.loadingParams.ctxSize}")
-                            DetailRow("Batch Size", "${schema.loadingParams.batchSize}")
-                            DetailRow("Threads", if (schema.loadingParams.threads == 0) "Auto" else "${schema.loadingParams.threads}")
-                            DetailRow("Memory Map", if (schema.loadingParams.useMmap) "Enabled" else "Disabled")
-
-                            Spacer(modifier = Modifier.height(Standards.SpacingXs))
-                            Text(
-                                text = "Inference Config",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            DetailRow("Temperature", "${schema.inferenceParams.temperature}")
-                            DetailRow("Top K", "${schema.inferenceParams.topK}")
-                            DetailRow("Top P", "${schema.inferenceParams.topP}")
-                            DetailRow("Max Tokens", "${schema.inferenceParams.maxTokens}")
-                        }
-
-                        ProviderType.DIFFUSION -> {
-                            val loadingObj = config!!.modelLoadingParams?.let { json ->
-                                try { org.json.JSONObject(json) } catch (_: Exception) { null }
-                            }
-                            val inferenceObj = config!!.modelInferenceParams?.let { json ->
-                                try { org.json.JSONObject(json) } catch (_: Exception) { null }
-                            }
-
-                            Text(
-                                text = "Model Config",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            if (loadingObj != null) {
-                                DetailRow("Resolution", "${loadingObj.optInt("width", 512)} x ${loadingObj.optInt("height", 512)}")
-                                DetailRow("Execution", if (loadingObj.optBoolean("run_on_cpu", false)) "CPU" else "NPU")
-                                DetailRow("Text Embedding", "${loadingObj.optInt("text_embedding_size", 768)}")
-                                DetailRow("Safety Mode", if (loadingObj.optBoolean("safety_mode", false)) "On" else "Off")
-                            }
-
-                            if (inferenceObj != null) {
-                                Spacer(modifier = Modifier.height(Standards.SpacingXs))
-                                Text(
-                                    text = "Inference Config",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                DetailRow("Steps", "${inferenceObj.optInt("steps", 28)}")
-                                DetailRow("CFG Scale", "${inferenceObj.optDouble("cfg_scale", 7.0)}")
-                                DetailRow("Scheduler", inferenceObj.optString("scheduler", "dpm"))
-                            }
-                        }
-
-                        ProviderType.TTS -> {
-                            val ttsObj = config!!.modelInferenceParams?.let { json ->
-                                try { org.json.JSONObject(json) } catch (_: Exception) { null }
-                            }
-                            Text(
-                                text = "TTS Config",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            if (ttsObj != null) {
-                                DetailRow("Voice", ttsObj.optString("voice", "F1"))
-                                DetailRow("Speed", "${ttsObj.optDouble("speed", 1.05)}")
-                                DetailRow("Language", ttsObj.optString("language", "en"))
-                            }
-                        }
-
-                        ProviderType.API -> {
-                            val apiObj = config!!.modelLoadingParams?.let { json ->
-                                try { org.json.JSONObject(json) } catch (_: Exception) { null }
-                            }
-                            Text(
-                                text = "API Config",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            if (apiObj != null) {
-                                DetailRow("Endpoint", apiObj.optString("endpoint", "--"))
-                                DetailRow("Model", apiObj.optString("model", model.id))
-                                DetailRow("Streaming", if (apiObj.optBoolean("stream", false)) "Enabled" else "Disabled")
-                            }
-                        }
-
-                        ProviderType.STT -> {
-                            val sttObj = config!!.modelLoadingParams?.let { json ->
-                                try { org.json.JSONObject(json) } catch (_: Exception) { null }
-                            }
-                            Text(
-                                text = "STT Config",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            if (sttObj != null) {
-                                DetailRow("Engine", sttObj.optString("engine", "sherpa-onnx"))
-                                DetailRow("Type", sttObj.optString("type", "whisper"))
-                            }
-                        }
-
-                        ProviderType.VLM -> {
-                            val vlmLoadObj = config!!.modelLoadingParams?.let { json ->
-                                try { org.json.JSONObject(json) } catch (_: Exception) { null }
-                            }
-                            val vlmInferObj = config!!.modelInferenceParams?.let { json ->
-                                try { org.json.JSONObject(json) } catch (_: Exception) { null }
-                            }
-                            Text(
-                                text = "VLM Config",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            if (vlmLoadObj != null) {
-                                DetailRow("Type", vlmLoadObj.optString("type", "vlm"))
-                                DetailRow("Projector", vlmLoadObj.optString("projector", "--"))
-                            }
-                            if (vlmInferObj != null) {
-                                DetailRow("Max Tokens", "${vlmInferObj.optInt("max_tokens", 512)}")
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close")
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = ModelIconRegistry.providerTypeBadgeLabel(model.providerType) + " · " + detailSizeText,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = scheme.onSurfaceVariant
+                )
+                Text(
+                    text = if (model.isActive) "Active model" else "Inactive",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (model.isActive) ext.positive else scheme.onSurfaceVariant
+                )
             }
         }
-    )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 320.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Space8)
+        ) {
+            DetailRow("Path", model.modelPath)
+
+            if (configLoaded && config != null) {
+                HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
+                when (model.providerType) {
+                    ProviderType.GGUF -> {
+                        val schema = GgufEngineSchema.fromJson(
+                            config!!.modelLoadingParams,
+                            config!!.modelInferenceParams
+                        )
+                        DetailRow("Context Size", "${schema.loadingParams.ctxSize}")
+                        DetailRow("Batch Size", "${schema.loadingParams.batchSize}")
+                        DetailRow("Threads", if (schema.loadingParams.threads == 0) "Auto" else "${schema.loadingParams.threads}")
+                        DetailRow("Temperature", "${schema.inferenceParams.temperature}")
+                        DetailRow("Top P", "${schema.inferenceParams.topP}")
+                        DetailRow("Max Tokens", "${schema.inferenceParams.maxTokens}")
+                    }
+                    ProviderType.DIFFUSION -> {
+                        val loadingObj = config!!.modelLoadingParams?.let {
+                            try { JSONObject(it) } catch (_: Exception) { null }
+                        }
+                        if (loadingObj != null) {
+                            DetailRow("Resolution", "${loadingObj.optInt("width", 512)} × ${loadingObj.optInt("height", 512)}")
+                            DetailRow("Execution", if (loadingObj.optBoolean("run_on_cpu", false)) "CPU" else "NPU")
+                        }
+                    }
+                    ProviderType.TTS -> {
+                        val ttsObj = config!!.modelInferenceParams?.let {
+                            try { JSONObject(it) } catch (_: Exception) { null }
+                        }
+                        if (ttsObj != null) {
+                            DetailRow("Voice", ttsObj.optString("voice", "F1"))
+                            DetailRow("Speed", "${ttsObj.optDouble("speed", 1.05)}")
+                        }
+                    }
+                    ProviderType.API -> {
+                        val apiObj = config!!.modelLoadingParams?.let {
+                            try { JSONObject(it) } catch (_: Exception) { null }
+                        }
+                        if (apiObj != null) {
+                            DetailRow("Endpoint", apiObj.optString("endpoint", "--"))
+                            DetailRow("Model ID", apiObj.optString("model", model.id))
+                        }
+                    }
+                    ProviderType.STT, ProviderType.VLM -> {
+                        DetailRow("Provider", model.providerType.name)
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space12)
+        ) {
+            OutlinedButton(
+                onClick = onDelete,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(DesignTokens.MinTouchTarget)
+            ) {
+                Icon(imageVector = TnIcons.Trash, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(DesignTokens.Space6))
+                Text("Delete")
+            }
+            if (!model.isActive) {
+                Button(
+                    onClick = onActivate,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(DesignTokens.MinTouchTarget)
+                ) {
+                    Text("Use model")
+                }
+            }
+        }
+    }
 }
 
 @Composable
 internal fun DetailRow(label: String, value: String) {
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(end = DesignTokens.Space12)
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface,
-            fontFamily = if (label == "Path") maple else null
+            fontFamily = if (label == "Path") maple else null,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

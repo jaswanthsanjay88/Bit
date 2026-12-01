@@ -44,6 +44,15 @@ data class RagState(
     val results: List<RagQueryDisplayResult> = emptyList()
 )
 
+sealed class AgentRunStatus {
+    object Idle : AgentRunStatus()
+    data class Thinking(val elapsedSec: Long = 0L) : AgentRunStatus()
+    data class Tool(val toolName: String, val detail: String = "", val elapsedSec: Long = 0L) : AgentRunStatus()
+    data class Replying(val tokensPerSec: Float = 0f, val elapsedSec: Long = 0L) : AgentRunStatus()
+    data class Delayed(val waitSec: Long = 45L) : AgentRunStatus()
+    data class Error(val message: String) : AgentRunStatus()
+}
+
 data class AgentActivityState(
     val isRunning: Boolean = false,
     val statusText: String = "",
@@ -52,7 +61,9 @@ data class AgentActivityState(
     val showSwitchModel: Boolean = false,
     val modelName: String = "",
     val provider: String = "",
-    val tokensPerSecond: Float = 0f
+    val tokensPerSecond: Float = 0f,
+    val isStreamingText: Boolean = false,
+    val runStatus: AgentRunStatus = AgentRunStatus.Idle
 )
 
 // ── COLD — updates rarely / per session ──

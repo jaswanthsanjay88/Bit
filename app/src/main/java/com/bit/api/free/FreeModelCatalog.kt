@@ -432,9 +432,10 @@ object FreeModelCatalog {
 
         if (requiresTools) {
             val toolModel = ALL_FREE_MODELS.firstOrNull {
-                it.id != "kilo-auto/free" && it.id != "openrouter/free" && it.supportsTools
+                it.id != "kilo-auto/free" && it.id != "openrouter/free" && it.supportsTools &&
+                    !it.id.contains("ling-3.2", ignoreCase = true)
             }
-            return toolModel?.id ?: "meta-llama/llama-3.3-70b-instruct:free"
+            return toolModel?.id ?: "nvidia/nemotron-3-ultra-550b-a55b:free"
         }
         return if (clean.isNotBlank()) clean else "kilo-auto/free"
     }
@@ -467,7 +468,7 @@ object FreeModelCatalog {
 
         val infJson = JSONObject().apply {
             put("thinkingEnabled", def.supportsThinking)
-            put("maxTokens", 4096)
+            put("maxTokens", com.bit.api.ModelCapabilityProfiles.forModel(def.id).maxOutputTokens)
         }.toString()
 
         return ModelConfig(

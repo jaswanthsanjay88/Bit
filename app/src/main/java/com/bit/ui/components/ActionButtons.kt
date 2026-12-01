@@ -420,23 +420,11 @@ fun ActionSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    val haptics = com.bit.ui.theme.LocalBitHaptics.current
-
-    androidx.compose.material3.Switch(
+    BitSwitch(
         checked = checked,
-        onCheckedChange = {
-            haptics.selection()
-            onCheckedChange(it)
-        },
-        enabled = enabled,
+        onCheckedChange = onCheckedChange,
         modifier = modifier,
-        colors = androidx.compose.material3.SwitchDefaults.colors(
-            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-            checkedTrackColor = MaterialTheme.colorScheme.primary,
-            uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant
-        )
+        enabled = enabled
     )
 }
 

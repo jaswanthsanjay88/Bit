@@ -62,7 +62,8 @@ object HarnessModule {
         workspaceRepository: com.bit.repo.WorkspaceRepository,
         skillManager: com.bit.skills.SkillManager,
         treeStore: com.bit.agent.rsi.storage.DiscoveryTreeStore,
-        dreamingOptimizer: com.bit.agent.rsi.engine.DreamingPolicyOptimizer
+        dreamingOptimizer: com.bit.agent.rsi.engine.DreamingPolicyOptimizer,
+        memoryService: com.bit.memory.v2.MemoryService
     ): AgentToolRegistry {
         val registry = AgentToolRegistry(
             context = context,
@@ -75,7 +76,8 @@ object HarnessModule {
             workspaceRepository = workspaceRepository,
             skillManager = skillManager,
             discoveryTreeStore = treeStore,
-            dreamingOptimizer = dreamingOptimizer
+            dreamingOptimizer = dreamingOptimizer,
+            memoryService = memoryService
         )
         // Real multi-agent execution: subagents run isolated LLM+tool loops.
         registry.subagentExecutor = com.bit.agent.harness.engine.SubagentRunner(logger)

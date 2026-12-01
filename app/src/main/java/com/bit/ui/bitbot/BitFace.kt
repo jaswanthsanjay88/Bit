@@ -1,15 +1,53 @@
 package com.bit.ui.bitbot
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
 /*
- * BitFace.kt: the data. One Face = one set of eye numbers on a 256 x 256 grid.
- * Changing expression springs between two Faces.
+ * BitFace.kt: Expression looks & the canonical 12-state AvatarState contract.
  */
 
-val BitInk = Color(0xFF0F0F12)
+val BitInk = Color(0xFF101113)
 
-/** One look = one set of eye parameters (256-unit grid). Defaults are the neutral logo. */
+/**
+ * Canonical 12-state avatar machine matching the Rive `Run` state input (0..11).
+ */
+@Immutable
+enum class AvatarState(val index: Int, val label: String) {
+    Idle(0, "Idle"),
+    Waking(1, "Waking"),
+    Thinking(2, "Thinking"),
+    Reading(3, "Reading"),
+    Searching(4, "Searching"),
+    Writing(5, "Writing"),
+    Running(6, "Running"),
+    Waiting(7, "Needs you"),
+    Success(8, "Success"),
+    Error(9, "Error"),
+    Stalled(10, "Stalled"),
+    Downloading(11, "Downloading");
+
+    fun toExpression(): BitExpression = when (this) {
+        Idle -> BitExpression.Neutral
+        Waking -> BitExpression.Waking
+        Thinking -> BitExpression.Thinking
+        Reading -> BitExpression.Reading
+        Searching -> BitExpression.Searching
+        Writing -> BitExpression.Typing
+        Running -> BitExpression.RunningCommand
+        Waiting -> BitExpression.WaitingForYou
+        Success -> BitExpression.Success
+        Error -> BitExpression.Error
+        Stalled -> BitExpression.Stalled
+        Downloading -> BitExpression.Downloading
+    }
+
+    companion object {
+        fun fromIndex(index: Int): AvatarState = entries.firstOrNull { it.index == index } ?: Idle
+    }
+}
+
+/** One look = one set of eye parameters (256-unit grid). Defaults match the exact neutral logo. */
 data class Face(
     // pill eye
     val pillX: Float = 82.08f,
@@ -45,18 +83,14 @@ object BitFaces {
     val Happy = Face(pillW = 30f, pillH = 54f, pillY = 130f, starR = 48f, starY = 126f)
     val Sad = Face(lidBase = 100f, lidTilt = -0.55f, pillY = 136f, starY = 136f)
     val Squint = Face(pillW = 26f, pillH = 46f, pillY = 132f, starR = 34f, starSqY = 0.55f, starY = 132f)
-    /** Born: pill as a dot (w = h = 26.88) + star as a circle (starMorph = 1, starR = 17) */
     val Born = Face(pillW = 26.88f, pillH = 26.88f, starMorph = 1f, starR = 17f)
 }
 
 enum class BitExpression(
     val face: Face,
-    /** Body colour for this expression (null = default bodyColor). */
+    /** Optional legacy body tint for standalone non-customizable BitBot call sites. */
     val tint: Color? = null,
-    /** Show the waving hand. */
-    val hand: Boolean = false,
 ) {
-    // --- the base expressions ---
     Neutral(Face()),
     Born(BitFaces.Born),
     Happy(BitFaces.Happy),
@@ -70,48 +104,51 @@ enum class BitExpression(
     Curious(Face(pillRot = -14f, pillY = 124f, pillH = 78f, starR = 40f, starRot = 10f, starY = 122f, starX = 150f)),
     Angry(Face(lidBase = 122f, lidTilt = 0.5f, pillY = 132f, starY = 132f)),
     Sad(BitFaces.Sad),
-    Thinking(Face(starR = 26f, pillY = 106f, starY = 118f, starX = 140f, pillX = 76f)),
+    Thinking(Face(starR = 32f, pillY = 114f, starY = 120f, starX = 144f, pillX = 76f)),
     Excited(Face(starR = 44f, pillH = 62f, pillW = 28f, sparkle = 1f, pillY = 126f)),
     Loading(Face(starMorph = 1f, starR = 17f, starX = 152f)),
     Off(Face(pillW = 11f, pillH = 11f, pillX = 102f, starMorph = 1f, starR = 5.5f, starX = 148f)),
 
-    // --- agent behaviours & accessories ---
-    /** One eye closed playfully. */
+    // --- agent behaviours ---
     Wink(Face(starR = 40f, starSqX = 0.55f, starSqY = 0.08f)),
-    /** Focused eyes. */
     Squint(BitFaces.Squint),
-    /** Voice bars driven by audioLevel. */
     Listening(Face(eyes = 0f, bars = 1f)),
-    /** Voice bars, animated even without audioLevel. */
     Speaking(Face(eyes = 0f, bars = 1f)),
-    /** Eyes sweep left and right. */
-    Searching(Face(pillX = 90f, starX = 158f, pillY = 138f, starY = 138f, pillH = 66f, starR = 36f)),
-    /** Eyes sweep along a line of text, then jump back. */
+    Searching(Face(pillX = 90f, starX = 158f, pillY = 130f, starY = 130f, pillH = 74f, pillW = 29f, starR = 42f)),
     Reading(BitFaces.Squint),
-    /** Three bouncing dots: "BIT is replying". */
     Typing(Face(eyes = 0f, dots = 1f)),
-    /** Four dots orbiting: deep thinking. */
     Pondering(Face(eyes = 0f, dots = 1f)),
-    /** Focused eyes plus a pointer that moves and clicks. */
-    Browsing(Face(pillH = 60f, pillY = 131f, starR = 36f, starSqY = 0.8f, starY = 131f)),
-    /** Happy with twinkles. */
-    Success(Face(pillW = 30f, pillH = 54f, pillY = 130f, starR = 48f, starY = 126f, sparkle = 0.9f)),
-    /** Sad on a pink/red body. */
-    Error(BitFaces.Sad, tint = Color(0xFFF7C8CE)),
-    /** Focused on a blue body. */
-    Working(BitFaces.Squint, tint = Color(0xFFC4DEF7)),
-    /** Microphone muted look. */
-    Muted(Face(pillW = 40f, pillH = 8f, pillX = 88f, pillY = 130f, starSqX = 0.9f, starSqY = 0.1f, starY = 130f, starR = 34f), tint = Color(0xFFF7C8CE)),
-    /** Happy and waving hello. */
-    Greeting(BitFaces.Happy, hand = true),
-    /** Birth look: tiny dot-eyes of Off, starRot = -90 so circle twists open into star. */
-    Waking(Face(pillW = 11f, pillH = 11f, pillX = 102f, starMorph = 1f, starR = 5.5f, starX = 148f, starRot = -90f));
+    Browsing(Face(pillH = 66f, pillY = 130f, starR = 38f, starSqY = 0.85f, starY = 130f)),
+    Success(Face(pillW = 48f, pillH = 18f, pillY = 124f, starR = 46f, starY = 122f, sparkle = 0.9f)),
+    Error(Face(pillW = 54f, pillH = 10f, pillY = 138f, starR = 36f, starSqX = 0.9f, starSqY = 0.14f, starY = 138f)),
+    Working(BitFaces.Squint),
+    Muted(Face(pillW = 40f, pillH = 8f, pillX = 88f, pillY = 130f, starSqX = 0.9f, starSqY = 0.1f, starY = 130f, starR = 34f)),
+    Waking(Face(pillW = 30f, pillH = 8f, pillX = 82.08f, starMorph = 1f, starR = 12f, starX = 149.28f, starRot = -90f)),
+    RunningCommand(Face(pillW = 26.88f, pillH = 54f, pillX = 82.08f, pillY = 128f, starSqX = 1f, starSqY = 1f, starX = 149.28f, starY = 128f, starR = 38.08f)),
+    WaitingForYou(Face(pillW = 26.88f, pillH = 66f, pillX = 88f, pillY = 140f, starX = 154f, starY = 140f, starR = 38f)),
+    Stalled(Face(pillW = 36f, pillH = 44f, pillX = 82.08f, pillY = 132f, starMorph = 0.85f, starSqX = 1.05f, starSqY = 1.05f, starY = 132f, starR = 24f)),
+    Downloading(Face(pillW = 26.88f, pillH = 60f, pillX = 82.08f, pillY = 142f, starX = 149.28f, starY = 142f, starR = 36f));
 
     /** Follows live audio / microphone level. */
     val reactsToAudio: Boolean get() = this == Listening || this == Speaking
 
     internal fun blinks(): Boolean = when (this) {
-        Blinking, Sleepy, Off, Loading, Listening, Speaking, Typing, Pondering, Wink, Muted, Waking -> false
+        Blinking, Sleepy, Off, Loading, Listening, Speaking, Typing, Pondering, Wink, Muted, Waking, Stalled, Error -> false
         else -> true
+    }
+
+    fun toAvatarState(): AvatarState = when (this) {
+        Waking -> AvatarState.Waking
+        Thinking, Pondering -> AvatarState.Thinking
+        Reading -> AvatarState.Reading
+        Searching, Browsing -> AvatarState.Searching
+        Typing, Speaking -> AvatarState.Writing
+        RunningCommand, Working -> AvatarState.Running
+        WaitingForYou -> AvatarState.Waiting
+        Success, Happy, Excited -> AvatarState.Success
+        Error, Muted, Sad, Angry -> AvatarState.Error
+        Stalled, Sleepy -> AvatarState.Stalled
+        Downloading -> AvatarState.Downloading
+        else -> AvatarState.Idle
     }
 }

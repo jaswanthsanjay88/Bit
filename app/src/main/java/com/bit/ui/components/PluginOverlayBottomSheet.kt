@@ -169,13 +169,9 @@ private fun ToolCallingConfigSection(
                         )
                     }
 
-                    Switch(
+                    BitSwitch(
                         checked = multiTurnEnabled,
-                        onCheckedChange = onMultiTurnToggle,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                        )
+                        onCheckedChange = onMultiTurnToggle
                     )
                 }
 
@@ -325,13 +321,9 @@ private fun PluginListItem(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Switch(
+                    BitSwitch(
                         checked = isEnabled,
-                        onCheckedChange = onToggle,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                        )
+                        onCheckedChange = onToggle
                     )
 
                     IconButton(onClick = onExpand) {

@@ -153,4 +153,182 @@ class CapabilityIntentRouterTest {
         )
         assertFalse(responseWithProject.contains("Chat-Only mode"))
     }
+
+    @Test
+    fun testFilterToolsDeduplicatesLegacyAliasesWhenCanonicalPresent() {
+        fun stubTool(toolName: String) = object : com.bit.agent.harness.tools.AgentTool {
+            override val definition = com.bit.api.ToolDefinition(
+                type = "function",
+                function = com.bit.api.ToolFunction(
+                    name = toolName,
+                    description = "Stub $toolName",
+                    parameters = com.bit.api.ToolParameters(type = "object", properties = emptyMap(), required = emptyList())
+                )
+            )
+            override suspend fun execute(argumentsJson: String) = com.bit.agent.harness.model.ToolObservation.success("ok", "ok")
+        }
+
+        val tools = listOf(
+            "read_file", "write_file", "edit_file", "list_dir",
+            "workspace_read_file", "workspace_write_file", "workspace_edit_file",
+            "workspace_list_files", "create_file", "str_replace_editor"
+        ).map { stubTool(it) }
+
+        val filtered = CapabilityIntentRouter.filterTools(
+            tools = tools,
+            category = CapabilityIntentRouter.ToolCategory.CODING,
+            isOpenProject = true
+        ).map { it.function.name }
+
+        assertTrue(filtered.containsAll(listOf("read_file", "write_file", "edit_file", "list_dir")))
+        assertFalse(filtered.contains("workspace_read_file"))
+        assertFalse(filtered.contains("workspace_write_file"))
+        assertFalse(filtered.contains("workspace_edit_file"))
+        assertFalse(filtered.contains("workspace_list_files"))
+        assertFalse(filtered.contains("create_file"))
+        assertFalse(filtered.contains("str_replace_editor"))
+    }
+
+    @Test
+    fun testBuildWebsitePromptRoutesToCodingAndPrunesNoise() {
+        fun stubTool(toolName: String) = object : com.bit.agent.harness.tools.AgentTool {
+            override val definition = com.bit.api.ToolDefinition(
+                type = "function",
+                function = com.bit.api.ToolFunction(
+                    name = toolName,
+                    description = "Stub $toolName",
+                    parameters = com.bit.api.ToolParameters(type = "object", properties = emptyMap(), required = emptyList())
+                )
+            )
+            override suspend fun execute(argumentsJson: String) = com.bit.agent.harness.model.ToolObservation.success("ok", "ok")
+        }
+
+        val query = "build a clean tic tac toe website"
+        val category = CapabilityIntentRouter.routeCategory(query, isOpenProject = true)
+        org.junit.Assert.assertEquals(CapabilityIntentRouter.ToolCategory.CODING, category)
+
+        val tools = listOf(
+            "read_file", "write_file", "edit_file", "list_dir", "shell", "env_status",
+            "get_time", "get_time_info", "get_system_info",
+            "skill_view", "skills_list", "use_skill", "load_skill", "activate_skill", "manage_skills", "skill_manage",
+            "vault_query", "create_memory", "query_memory", "create_memory_file",
+            "search_web", "fetch_page", "scrape_web", "query_discovery_traces", "optimize_exploration_policy", "clipboard_tool"
+        ).map { stubTool(it) }
+
+        val codingFiltered = CapabilityIntentRouter.filterTools(
+            tools = tools,
+            category = category,
+            isOpenProject = true,
+            query = query
+        ).map { it.function.name }
+
+        assertTrue(codingFiltered.containsAll(listOf("read_file", "write_file", "edit_file", "shell", "get_time", "skill_view", "skills_list")))
+        assertFalse(codingFiltered.contains("use_skill"))
+        assertFalse(codingFiltered.contains("load_skill"))
+        assertFalse(codingFiltered.contains("activate_skill"))
+        assertFalse(codingFiltered.contains("manage_skills"))
+        assertFalse(codingFiltered.contains("skill_manage"))
+        assertFalse(codingFiltered.contains("get_time_info"))
+        assertFalse(codingFiltered.contains("get_system_info"))
+        assertFalse(codingFiltered.contains("vault_query"))
+        assertFalse(codingFiltered.contains("create_memory"))
+        assertFalse(codingFiltered.contains("search_web"))
+        assertFalse(codingFiltered.contains("scrape_web"))
+        assertFalse(codingFiltered.contains("query_discovery_traces"))
+
+        // Explicit memory + web query preserves memory & web tools while still deduplicating aliases
+        val mixedQuery = "search web docs and remember my coding preferences"
+        val mixedFiltered = CapabilityIntentRouter.filterTools(
+            tools = tools,
+            category = CapabilityIntentRouter.ToolCategory.CODING,
+            isOpenProject = true,
+            query = mixedQuery
+        ).map { it.function.name }
+        assertTrue(mixedFiltered.contains("search_web"))
+        assertTrue(mixedFiltered.contains("fetch_page"))
+        assertTrue(mixedFiltered.contains("create_memory"))
+        assertFalse(mixedFiltered.contains("scrape_web"))
+    }
+
+    @Test
+    fun testBrowserToolsExposedOnlyWhenRequestedAndProseEqualityUntouched() {
+        fun stubTool(toolName: String) = object : com.bit.agent.harness.tools.AgentTool {
+            override val definition = com.bit.api.ToolDefinition(
+                type = "function",
+                function = com.bit.api.ToolFunction(
+                    name = toolName,
+                    description = "Stub $toolName",
+                    parameters = com.bit.api.ToolParameters(type = "object", properties = emptyMap(), required = emptyList())
+                )
+            )
+            override suspend fun execute(argumentsJson: String) = com.bit.agent.harness.model.ToolObservation.success("ok", "ok")
+        }
+
+        val tools = listOf("read_file", "write_file", "shell", "browser_navigate", "browser_screenshot").map { stubTool(it) }
+
+        val codingDefaultBrowser = CapabilityIntentRouter.filterTools(
+            tools = tools,
+            category = CapabilityIntentRouter.ToolCategory.CODING,
+            isOpenProject = true,
+            query = "fix index.html move logic"
+        ).map { it.function.name }
+        assertTrue(codingDefaultBrowser.contains("browser_navigate"))
+        assertTrue(codingDefaultBrowser.contains("browser_screenshot"))
+
+        val codingWithBrowser = CapabilityIntentRouter.filterTools(
+            tools = tools,
+            category = CapabilityIntentRouter.ToolCategory.CODING,
+            isOpenProject = true,
+            query = "check the web app and get the screenshots"
+        ).map { it.function.name }
+        assertTrue(codingWithBrowser.contains("browser_navigate"))
+        assertTrue(codingWithBrowser.contains("browser_screenshot"))
+
+        val prose = "The scoreD element is undefined — my multi_edit didn't actually change the ids (old==new). Let me check and fix:"
+        val extracted = com.bit.api.toolparse.parsers.CompositeToolParser().extract(prose)
+        org.junit.Assert.assertEquals(prose, extracted.text)
+        org.junit.Assert.assertTrue(extracted.calls.isEmpty())
+
+        // use_skill must be replaced by canonical read-only skill_view, and android_sdk_install gated to Android/APK intent
+        val fullTools = listOf("read_file", "write_file", "shell", "skill_view", "skills_list", "use_skill", "android_sdk_install", "get_time", "get_time_info").map { stubTool(it) }
+        val webFiltered = CapabilityIntentRouter.filterTools(fullTools, CapabilityIntentRouter.ToolCategory.CODING, isOpenProject = true, query = "build a website").map { it.function.name }
+        assertTrue(webFiltered.contains("skill_view"))
+        assertFalse(webFiltered.contains("use_skill"))
+        assertFalse(webFiltered.contains("android_sdk_install"))
+        assertFalse(webFiltered.contains("get_time_info"))
+
+        val apkFiltered = CapabilityIntentRouter.filterTools(fullTools, CapabilityIntentRouter.ToolCategory.CODING, isOpenProject = true, query = "build me a todo list android apk").map { it.function.name }
+        assertTrue(apkFiltered.contains("android_sdk_install"))
+        assertFalse(apkFiltered.contains("use_skill"))
+    }
+
+    @Test
+    fun testSchedulingQueriesExposeAutomationToolsAcrossCategories() {
+        fun stubTool(toolName: String) = object : com.bit.agent.harness.tools.AgentTool {
+            override val definition = com.bit.api.ToolDefinition(
+                type = "function",
+                function = com.bit.api.ToolFunction(
+                    name = toolName,
+                    description = "Stub $toolName",
+                    parameters = com.bit.api.ToolParameters(type = "object", properties = emptyMap(), required = emptyList())
+                )
+            )
+            override suspend fun execute(argumentsJson: String) = com.bit.agent.harness.model.ToolObservation.success("ok", "ok")
+        }
+
+        val tools = listOf("read_file", "shell", "web_search", "automation_create", "automation_list", "automation_manage").map { stubTool(it) }
+        val prompts = listOf(
+            "run tests every morning at 9am",
+            "check repo status weekly on Monday",
+            "remind me tomorrow at 8:30 to review PRs",
+            "list my scheduled automations"
+        )
+        for (q in prompts) {
+            val cat = CapabilityIntentRouter.routeCategory(q, isOpenProject = true)
+            val exposed = CapabilityIntentRouter.filterTools(tools, cat, isOpenProject = true, query = q).map { it.function.name }
+            assertTrue("Expected automation_create for '$q'", exposed.contains("automation_create"))
+            assertTrue("Expected automation_list for '$q'", exposed.contains("automation_list"))
+            assertTrue("Expected automation_manage for '$q'", exposed.contains("automation_manage"))
+        }
+    }
 }
