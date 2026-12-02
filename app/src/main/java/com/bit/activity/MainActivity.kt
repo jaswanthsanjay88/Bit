@@ -9,6 +9,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
@@ -75,6 +77,12 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var isAppReady = false
 
+    @Volatile
+    private var isFirstRunOnboarding = false
+
+    @Volatile
+    private var firstRunWelcomeReady = false
+
     private val pendingChatId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     private val pendingBenchmarkScenario = kotlinx.coroutines.flow.MutableStateFlow(false)
 
@@ -114,7 +122,11 @@ class MainActivity : ComponentActivity() {
         val splashScreen = installSplashScreen()
         val splashStartTime = System.currentTimeMillis()
         splashScreen.setKeepOnScreenCondition {
-            !isAppReady && (System.currentTimeMillis() - splashStartTime < 1500L)
+            if (isFirstRunOnboarding) {
+                !firstRunWelcomeReady
+            } else {
+                !isAppReady && (System.currentTimeMillis() - splashStartTime < 1500L)
+            }
         }
 
         super.onCreate(savedInstanceState)
@@ -127,10 +139,21 @@ class MainActivity : ComponentActivity() {
         LlmModelWorker.bindService(applicationContext)
 
         setContent {
+            val appSettings = remember { AppSettingsDataStore(this@MainActivity) }
+            val rumbleStyle by appSettings.rumbleStyle.collectAsState(initial = com.bit.data.RumbleStyle())
+            val showSiteIcons by appSettings.showSiteIcons.collectAsState(initial = true)
+            LaunchedEffect(Unit) {
+                appSettings.ensureRumbleCombo()
+            }
             NeuroVerseTheme {
                 com.bit.ui.motion.ProvideBitMotionPolicy {
                     androidx.compose.runtime.CompositionLocalProvider(
-                        com.bit.ui.theme.LocalBitHaptics provides com.bit.ui.theme.rememberBitHaptics(enabled = true)
+                        com.bit.ui.theme.LocalRumbleStyle provides rumbleStyle,
+                        com.bit.ui.theme.LocalBitHaptics provides com.bit.ui.theme.rememberBitHaptics(
+                            enabled = rumbleStyle.enabled,
+                            style = rumbleStyle
+                        ),
+                        com.bit.ui.run.LocalShowSiteIcons provides showSiteIcons
                     ) {
                 val context = this@MainActivity
 
@@ -208,10 +231,13 @@ class MainActivity : ComponentActivity() {
                     } catch (t: Throwable) {
                         android.util.Log.w("MainActivity", "Onboarding gate failed; defaulting to chat", t)
                         Screen.Chat.route
-                    } finally {
-                        isAppReady = true
                     }
                     targetDestination = destination
+                    if (destination == Screen.OnboardingSetup.route) {
+                        isFirstRunOnboarding = true
+                    } else {
+                        isAppReady = true
+                    }
                 }
 
                 // Non-blocking GitHub update check on every app start (only active on GitHub releases)
@@ -260,7 +286,11 @@ class MainActivity : ComponentActivity() {
                         hasModelsInstalled = hasModelsInstalled,
                         needsMigration = needsMigration,
                         pendingChatIdFlow = pendingChatId,
-                        pendingBenchmarkFlow = pendingBenchmarkScenario
+                        pendingBenchmarkFlow = pendingBenchmarkScenario,
+                        onOnboardingFirstFrameReady = {
+                            firstRunWelcomeReady = true
+                            isAppReady = true
+                        }
                     )
                 }
 
@@ -323,7 +353,10 @@ sealed class Screen(val route: String) {
         fun createRoute(id: String? = null, tab: Int = 0, terminal: Boolean = false) =
             "workspace?id=${id ?: ""}&tab=$tab&terminal=$terminal"
     }
-    object Automations : Screen("automations")
+    object Automations : Screen("automations?taskId={taskId}") {
+        fun createRoute(taskId: String? = null) =
+            if (!taskId.isNullOrBlank()) "automations?taskId=$taskId" else "automations"
+    }
     object Usage : Screen("usage")
     object ConnectGitHub : Screen("connect_github")
     object SubagentSession : Screen("subagent_session?id={id}") {
@@ -339,7 +372,8 @@ fun AppNavigation(
     hasModelsInstalled: Boolean,
     needsMigration: Boolean,
     pendingChatIdFlow: kotlinx.coroutines.flow.StateFlow<String?>? = null,
-    pendingBenchmarkFlow: kotlinx.coroutines.flow.MutableStateFlow<Boolean>? = null
+    pendingBenchmarkFlow: kotlinx.coroutines.flow.MutableStateFlow<Boolean>? = null,
+    onOnboardingFirstFrameReady: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -454,17 +488,18 @@ fun AppNavigation(
 
             composable(
                 route = Screen.OnboardingSetup.route,
-                enterTransition = { com.bit.ui.theme.Motion.modalEnterTransition(this, allowSpatial) },
-                exitTransition = { com.bit.ui.theme.Motion.modalExitTransition(this, allowSpatial) },
-                popEnterTransition = { com.bit.ui.theme.Motion.modalPopEnterTransition(this, allowSpatial) },
-                popExitTransition = { com.bit.ui.theme.Motion.modalPopExitTransition(this, allowSpatial) }
+                enterTransition = { EnterTransition.None },
+                exitTransition = { ExitTransition.None },
+                popEnterTransition = { EnterTransition.None },
+                popExitTransition = { ExitTransition.None }
             ) {
                 com.bit.ui.onboarding.OnboardingScreen(
                     onFinished = {
                         navController.navigate(Screen.Chat.route) {
                             popUpTo(0) { inclusive = true }
                         }
-                    }
+                    },
+                    onFirstFrameReady = onOnboardingFirstFrameReady
                 )
             }
 
@@ -486,11 +521,23 @@ fun AppNavigation(
                     onWorkspaceClick = { wsId ->
                         navController.navigate(Screen.Workspace.createRoute(wsId))
                     },
-                    onAutomationsClick = {
-                        navController.navigate(Screen.Automations.route)
+                    onOpenWorkspaceFiles = { wsId ->
+                        navController.navigate(Screen.Workspace.createRoute(id = wsId, tab = 1, terminal = false))
+                    },
+                    onOpenWorkspaceTerminal = { wsId ->
+                        navController.navigate(Screen.Workspace.createRoute(id = wsId, tab = 0, terminal = true))
+                    },
+                    onOpenAvatarSettings = {
+                        navController.navigate(Screen.Settings.createRoute("theme"))
+                    },
+                    onAutomationsClick = { taskId ->
+                        navController.navigate(Screen.Automations.createRoute(taskId))
                     },
                     onImageGenSetupNeeded = {
                         navController.navigate(Screen.ImageGenSetup.route)
+                    },
+                    onOpenSkillsClick = {
+                        navController.navigate(Screen.Settings.createRoute("skills"))
                     },
                     onModelSelectedNavigate = { model ->
                         val targetRoute = Screen.Chat.route
@@ -556,7 +603,8 @@ fun AppNavigation(
                 onNavigateBack = { navController.popBackStack() },
                 onModelEditor = { navController.navigate(Screen.Editor.createRoute()) },
                 onModelSelected = { model -> navController.navigate(Screen.Editor.createRoute(model.id)) },
-                onAiMemoryClick = { navController.navigate(Screen.AiMemory.route) },
+                onAiMemoryClick = { navController.navigate(Screen.MemoryVault.route) },
+                onNotesListClick = { navController.navigate(Screen.NotesList.route) },
                 onEmbeddingSetupClick = { navController.navigate(Screen.EmbeddingSetup.route) },
                 onNavigateToModelStore = { navController.navigate(Screen.Store.route) },
                 onDiagnosticsClick = { context.startActivity(Intent(context, DiagnosticsActivity::class.java)) },
@@ -587,9 +635,19 @@ fun AppNavigation(
                             launchSingleTop = true
                         }
                         "models" -> navController.navigate("store?tab=models")
+                        "automations" -> navController.navigate(Screen.Automations.createRoute())
                         "settings_theme" -> navController.navigate(Screen.Settings.createRoute("theme"))
+                        "settings_operating_mode" -> navController.navigate(Screen.Settings.createRoute("operating_mode"))
+                        "settings_memory" -> navController.navigate(Screen.Settings.createRoute("memory"))
+                        "settings_services" -> navController.navigate(Screen.Settings.createRoute("services"))
                         "settings_agent_behavior" -> navController.navigate(Screen.Settings.createRoute("agent_behavior"))
                         "settings_notifications" -> navController.navigate(Screen.Settings.createRoute("notifications"))
+                        "settings_workspaces" -> navController.navigate(Screen.Settings.createRoute("workspaces"))
+                        "settings_github" -> navController.navigate(Screen.Settings.createRoute("github"))
+                        "settings_skills" -> navController.navigate(Screen.Settings.createRoute("skills"))
+                        "settings_storage" -> navController.navigate(Screen.Settings.createRoute("storage"))
+                        "settings_haptics" -> navController.navigate(Screen.Settings.createRoute("haptics"))
+                        "memory" -> navController.navigate(Screen.MemoryVault.route)
                         else -> navController.navigate(Screen.Chat.route) { launchSingleTop = true }
                     }
                 }
@@ -756,7 +814,17 @@ fun AppNavigation(
         }
 
         // ============ AUTOMATIONS ============
-        composable(Screen.Automations.route) {
+        composable(
+            route = Screen.Automations.route,
+            arguments = listOf(
+                androidx.navigation.navArgument("taskId") {
+                    type = androidx.navigation.NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                }
+            )
+        ) { backStackEntry ->
+            val initialTaskId = backStackEntry.arguments?.getString("taskId")
             com.bit.ui.screen.automation.AutomationsScreen(
                 onBackClick = { navController.popBackStack() },
                 onOpenChat = { chatId ->
@@ -764,7 +832,8 @@ fun AppNavigation(
                     navController.navigate(Screen.Chat.route) {
                         launchSingleTop = true
                     }
-                }
+                },
+                initialTaskId = initialTaskId
             )
         }
 

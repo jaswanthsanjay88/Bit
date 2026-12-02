@@ -72,12 +72,11 @@ class OnboardingViewModel @Inject constructor(
         val memInfo = ActivityManager.MemoryInfo()
         actManager?.getMemoryInfo(memInfo)
         val ramGb = memInfo.totalMem / (1024f * 1024f * 1024f)
-        val recommendedMode = if (ramGb >= 6.0f) ThinkingMode.BYOK else ThinkingMode.OfflineOnly
 
         _uiState.update {
             it.copy(
                 totalRamGb = ramGb,
-                thinkingMode = recommendedMode
+                thinkingMode = ThinkingMode.BYOK
             )
         }
     }
@@ -237,7 +236,10 @@ class OnboardingViewModel @Inject constructor(
                         }
                         is ModelDownloadService.DownloadState.Error -> {
                             _uiState.update {
-                                it.copy(modelState = ModelSetupState.Failed(modelState.message))
+                                it.copy(
+                                    modelState = ModelSetupState.Failed(modelState.message),
+                                    errorShakeKey = it.errorShakeKey + 1
+                                )
                             }
                         }
                         else -> {}
@@ -255,10 +257,16 @@ class OnboardingViewModel @Inject constructor(
                 val ttsProg = (ttsState as? ModelDownloadService.DownloadState.Downloading)?.progress
                     ?: if (ttsState is ModelDownloadService.DownloadState.Success) 1f else currentTts
 
+                val sttErr = (sttState as? ModelDownloadService.DownloadState.Error)?.message
+                val ttsErr = (ttsState as? ModelDownloadService.DownloadState.Error)?.message
+                val voiceErr = sttErr ?: ttsErr
+
                 _uiState.update {
                     it.copy(
                         sttProgress = sttProg,
-                        ttsProgress = ttsProg
+                        ttsProgress = ttsProg,
+                        essentialsError = voiceErr ?: it.essentialsError,
+                        errorShakeKey = if (voiceErr != null && it.essentialsError == null) it.errorShakeKey + 1 else it.errorShakeKey
                     )
                 }
                 checkEssentialsCompletion()
@@ -281,11 +289,50 @@ class OnboardingViewModel @Inject constructor(
             is OnboardingEvent.SecondaryAction -> handleSecondaryAction()
             is OnboardingEvent.BackPressed -> handleBackPressed()
             is OnboardingEvent.RefreshPermissions -> checkInitialPermissions()
+            is OnboardingEvent.ToggleStatusExpanded -> {
+                _uiState.update { it.copy(statusCapsuleExpanded = !it.statusCapsuleExpanded) }
+            }
+            is OnboardingEvent.ToggleTechnicalDetails -> {
+                _uiState.update { it.copy(showTechnicalDetails = !it.showTechnicalDetails) }
+            }
+            is OnboardingEvent.RetryBackgroundSetup -> {
+                _uiState.update { it.copy(essentialsError = null, waitingForWifi = false) }
+                beginBackgroundSetupForSelectedMode()
+            }
+            is OnboardingEvent.WaitForWifi -> {
+                _uiState.update {
+                    it.copy(
+                        waitingForWifi = true,
+                        meteredOfferVisible = false,
+                        meteredDecisionMade = true
+                    )
+                }
+            }
+            is OnboardingEvent.DownloadNowOnMetered -> {
+                _uiState.update {
+                    it.copy(
+                        waitingForWifi = false,
+                        meteredOfferVisible = false,
+                        meteredDecisionMade = true
+                    )
+                }
+                beginBackgroundSetupForSelectedMode()
+            }
+            is OnboardingEvent.SetVoiceToggle -> {
+                _uiState.update { it.copy(voiceToggleOn = event.enabled) }
+            }
+            is OnboardingEvent.SetNotificationsToggle -> {
+                _uiState.update { it.copy(notificationsToggleOn = event.enabled) }
+            }
+            is OnboardingEvent.SetBackgroundToggle -> {
+                _uiState.update { it.copy(backgroundToggleOn = event.enabled) }
+            }
             is OnboardingEvent.UpdateMicPermission -> {
                 _uiState.update {
                     it.copy(
                         micGranted = event.granted,
-                        micPermanentlyDenied = event.permanentlyDenied
+                        micPermanentlyDenied = event.permanentlyDenied,
+                        grantedBurstKey = if (event.granted) it.grantedBurstKey + 1 else it.grantedBurstKey
                     )
                 }
             }
@@ -293,13 +340,17 @@ class OnboardingViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         notificationsGranted = event.granted,
-                        notificationsPermanentlyDenied = event.permanentlyDenied
+                        notificationsPermanentlyDenied = event.permanentlyDenied,
+                        grantedBurstKey = if (event.granted) it.grantedBurstKey + 1 else it.grantedBurstKey
                     )
                 }
             }
             is OnboardingEvent.UpdateBatteryOptimization -> {
                 _uiState.update {
-                    it.copy(batteryOptimizationIgnored = event.ignored)
+                    it.copy(
+                        batteryOptimizationIgnored = event.ignored,
+                        grantedBurstKey = if (event.ignored) it.grantedBurstKey + 1 else it.grantedBurstKey
+                    )
                 }
             }
         }
@@ -307,64 +358,95 @@ class OnboardingViewModel @Inject constructor(
 
     private fun handlePrimaryAction() {
         when (_uiState.value.step) {
-            OnboardingStep.ThinkingMode -> {
-                startEssentialsDownload()
-                _uiState.update { it.copy(step = OnboardingStep.Essentials) }
+            OnboardingStep.Welcome -> {
+                _uiState.update { it.copy(step = OnboardingStep.Mode, lastDirection = 1) }
             }
-            OnboardingStep.Essentials -> {
-                if (_uiState.value.essentialsDone) {
-                    _uiState.update { it.copy(step = OnboardingStep.ModelSetup) }
+            OnboardingStep.Mode -> {
+                _uiState.update {
+                    it.copy(
+                        modeLocked = true,
+                        step = OnboardingStep.Permissions,
+                        lastDirection = 1
+                    )
                 }
-            }
-            OnboardingStep.ModelSetup -> {
-                _uiState.update { it.copy(step = OnboardingStep.Permissions) }
+                beginBackgroundSetupForSelectedMode()
             }
             OnboardingStep.Permissions -> {
-                _uiState.update { it.copy(step = OnboardingStep.Done) }
+                _uiState.update {
+                    it.copy(
+                        step = OnboardingStep.Done,
+                        lastDirection = 1,
+                        successMomentKey = it.successMomentKey + 1
+                    )
+                }
             }
             OnboardingStep.Done -> {
-                finishOnboarding()
+                if (_uiState.value.isChatReadyToOpen) {
+                    finishOnboarding()
+                }
             }
         }
     }
 
     private fun handleSecondaryAction() {
         when (_uiState.value.step) {
-            OnboardingStep.ThinkingMode -> {}
-            OnboardingStep.Essentials -> {
-                // Essentials must complete before proceeding
-            }
-            OnboardingStep.ModelSetup -> {
-                _uiState.update { it.copy(step = OnboardingStep.Permissions) }
-            }
             OnboardingStep.Permissions -> {
-                _uiState.update { it.copy(step = OnboardingStep.Done) }
+                _uiState.update {
+                    it.copy(
+                        step = OnboardingStep.Done,
+                        lastDirection = 1,
+                        successMomentKey = it.successMomentKey + 1
+                    )
+                }
             }
-            OnboardingStep.Done -> {
-                finishOnboarding()
-            }
+            else -> Unit
         }
     }
 
     private fun handleBackPressed() {
         when (_uiState.value.step) {
             OnboardingStep.Done -> {
-                _uiState.update { it.copy(step = OnboardingStep.Permissions) }
+                _uiState.update {
+                    it.copy(
+                        step = OnboardingStep.Permissions,
+                        lastDirection = -1,
+                        statusCapsuleExpanded = false
+                    )
+                }
             }
             OnboardingStep.Permissions -> {
-                _uiState.update { it.copy(step = OnboardingStep.ModelSetup) }
+                _uiState.update {
+                    it.copy(
+                        step = OnboardingStep.Mode,
+                        lastDirection = -1,
+                        statusCapsuleExpanded = false
+                    )
+                }
             }
-            OnboardingStep.ModelSetup -> {
-                _uiState.update { it.copy(step = OnboardingStep.Essentials) }
+            OnboardingStep.Mode -> {
+                _uiState.update {
+                    it.copy(
+                        step = OnboardingStep.Welcome,
+                        lastDirection = -1,
+                        statusCapsuleExpanded = false
+                    )
+                }
             }
-            OnboardingStep.Essentials -> {
-                _uiState.update { it.copy(step = OnboardingStep.ThinkingMode) }
-            }
-            OnboardingStep.ThinkingMode -> {
+            OnboardingStep.Welcome -> {
                 viewModelScope.launch {
                     _navEffect.emit(OnboardingNavigationEffect.ExitApp)
                 }
             }
+        }
+    }
+
+    private fun beginBackgroundSetupForSelectedMode() {
+        startEssentialsDownload()
+        if (_uiState.value.thinkingMode == ThinkingMode.OfflineOnly &&
+            _uiState.value.modelState !is ModelSetupState.Ready &&
+            _uiState.value.modelState !is ModelSetupState.Downloading
+        ) {
+            startModelDownload(_uiState.value.selectedOfflineModelId)
         }
     }
 

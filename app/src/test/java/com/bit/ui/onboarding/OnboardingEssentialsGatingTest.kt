@@ -2,107 +2,78 @@ package com.bit.ui.onboarding
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Unit tests verifying:
- * 1. Node, npm, Python, Git, and Android SDK (API 35) + Gradle essentials requirement.
- * 2. Onboarding Essentials gate: advancing to next screen is blocked until all essentials finish.
- * 3. Composite progress calculation across STT, TTS, Linux workspace, and Android SDK.
- * 4. OfflineOnly vs BYOK essentials difference.
+ * Unit tests verifying the 4-screen redesign gating & background progress contract:
+ * 1. Full power (`BYOK`) never gates Done (0 blocking waits; free cloud auto-selects).
+ * 2. Private (`OfflineOnly`) gates Done ONLY on the local offline model readiness.
+ * 3. Combined progress across Voice / Workspace / Dev tools / Offline model stays bounded 0..1.
  */
 class OnboardingEssentialsGatingTest {
 
     @Test
-    fun testByokEssentialsNotDone_whenAnyComponentIncomplete() {
-        // Only STT done
-        val state1 = OnboardingUiState(
+    fun fullPowerMode_neverGatesDone_evenWhileInstallsAreIncomplete() {
+        val state = OnboardingUiState(
+            step = OnboardingStep.Done,
             thinkingMode = ThinkingMode.BYOK,
-            sttProgress = 1.0f,
-            ttsProgress = 0.5f,
-            workspaceProgress = 0.0f,
-            sdkProgress = 0.0f,
+            modeLocked = true,
+            sttProgress = 0.25f,
+            ttsProgress = 0.0f,
+            workspaceProgress = 0.4f,
+            sdkProgress = 0.1f,
+            gradleProgress = 0.1f,
             essentialsDone = false
         )
-        assertFalse("Essentials must not be done when TTS is incomplete", state1.essentialsDone)
 
-        // STT and TTS done, but workspace missing
-        val state2 = OnboardingUiState(
-            thinkingMode = ThinkingMode.BYOK,
-            sttProgress = 1.0f,
-            ttsProgress = 1.0f,
-            workspaceProgress = 0.8f,
-            sdkProgress = 0.0f,
-            essentialsDone = false
-        )
-        assertFalse("Essentials must not be done when workspace is incomplete", state2.essentialsDone)
-
-        // STT, TTS, workspace done, but Android SDK missing
-        val state3 = OnboardingUiState(
-            thinkingMode = ThinkingMode.BYOK,
-            sttProgress = 1.0f,
-            ttsProgress = 1.0f,
-            workspaceProgress = 1.0f,
-            sdkProgress = 0.3f,
-            essentialsDone = false
-        )
-        assertFalse("Essentials must not be done when SDK is incomplete", state3.essentialsDone)
+        assertTrue("Full power must allow Start chatting immediately", state.isChatReadyToOpen)
+        assertNull("Full power must not show a Done gate progress fill", state.privateModelGateProgress)
     }
 
     @Test
-    fun testByokEssentialsDone_whenAllComponentsComplete() {
-        val state = OnboardingUiState(
-            thinkingMode = ThinkingMode.BYOK,
-            sttProgress = 1.0f,
-            ttsProgress = 1.0f,
-            workspaceProgress = 1.0f,
-            sdkProgress = 1.0f,
-            essentialsDone = true
-        )
-        assertTrue("Essentials must be done when all 4 components are 100%", state.essentialsDone)
-    }
-
-    @Test
-    fun testOfflineOnlyEssentials_onlyRequiresVoice() {
-        val state = OnboardingUiState(
+    fun privateMode_gatesDoneOnlyOnOfflineModel_notVoice() {
+        val downloading = OnboardingUiState(
+            step = OnboardingStep.Done,
             thinkingMode = ThinkingMode.OfflineOnly,
-            sttProgress = 1.0f,
-            ttsProgress = 1.0f,
-            workspaceProgress = 0.0f,
-            sdkProgress = 0.0f,
-            essentialsDone = true
+            modeLocked = true,
+            sttProgress = 0.0f,
+            ttsProgress = 0.0f,
+            modelState = ModelSetupState.Downloading(progress = 0.62f)
         )
-        assertTrue("OfflineOnly essentials only require STT and TTS", state.essentialsDone)
+        assertFalse("Private mode must wait while offline model downloads", downloading.isChatReadyToOpen)
+        assertEquals(0.62f, downloading.privateModelGateProgress ?: -1f, 0.001f)
+
+        val modelReadyVoicePending = downloading.copy(
+            sttProgress = 0.2f,
+            ttsProgress = 0.1f,
+            modelState = ModelSetupState.Ready
+        )
+        assertTrue("Private mode unlocks once local model is ready even if Voice is still finishing", modelReadyVoicePending.isChatReadyToOpen)
+        assertNull(modelReadyVoicePending.privateModelGateProgress)
     }
 
     @Test
-    fun testCompositeProgressCalculation_byok() {
-        val state = OnboardingUiState(
+    fun combinedSetupProgress_computesSinglePercentageAcrossModeTasks() {
+        val fullPower = OnboardingUiState(
             thinkingMode = ThinkingMode.BYOK,
             sttProgress = 1.0f,
             ttsProgress = 1.0f,
             workspaceProgress = 0.5f,
-            sdkProgress = 0.5f
+            sdkProgress = 0.5f,
+            gradleProgress = 0.5f
         )
-        val composite = (state.sttProgress + state.ttsProgress + state.workspaceProgress + state.sdkProgress) / 4f
-        assertEquals("Composite progress for 1.0, 1.0, 0.5, 0.5 should be 75%", 0.75f, composite, 0.001f)
-    }
+        // Voice = 1.0, Workspace = 0.5, Dev = 0.5 => average = 2.0 / 3.0 = 0.6667
+        assertEquals(0.6667f, fullPower.combinedSetupProgress, 0.01f)
 
-    @Test
-    fun testStepAdvanceGatedByEssentialsDone() {
-        val initialState = OnboardingUiState(
-            step = OnboardingStep.Essentials,
-            essentialsDone = false
+        val privateMode = OnboardingUiState(
+            thinkingMode = ThinkingMode.OfflineOnly,
+            sttProgress = 1.0f,
+            ttsProgress = 0.0f,
+            modelState = ModelSetupState.Downloading(progress = 0.5f)
         )
-
-        // Simulate primary action when essentialsDone is false
-        val nextStepIfNotDone = if (initialState.essentialsDone) OnboardingStep.ModelSetup else initialState.step
-        assertEquals("Must remain on Essentials step while essentials are incomplete", OnboardingStep.Essentials, nextStepIfNotDone)
-
-        // When essentialsDone is true
-        val completedState = initialState.copy(essentialsDone = true)
-        val nextStepIfDone = if (completedState.essentialsDone) OnboardingStep.ModelSetup else completedState.step
-        assertEquals("Must advance to ModelSetup step once essentials are completed", OnboardingStep.ModelSetup, nextStepIfDone)
+        // Voice = 0.5, Offline model = 0.5 => average = 0.5
+        assertEquals(0.5f, privateMode.combinedSetupProgress, 0.01f)
     }
 }

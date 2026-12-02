@@ -11,17 +11,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -34,10 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -52,7 +45,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bit.ui.bitbot.BitMark
 import com.bit.ui.motion.LocalBitMotionPolicy
 import com.bit.ui.theme.LocalBitHaptics
-import com.bit.ui.theme.LocalDarkMode
 import com.bit.ui.theme.OnboardingMotionTokens
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -162,7 +154,6 @@ fun OnboardingStage(
         breatheWave = 0f
     }
 
-    // Parallax step shift (~8% per step) + success swell (1 -> 1.25 -> 1)
     val parallaxFraction by animateFloatAsState(
         targetValue = stepIndex.coerceIn(0, 3) * 0.08f,
         animationSpec = if (reduceMotion) tween(OnboardingMotionTokens.ReducedMotionFadeMs) else OnboardingMotionTokens.stageSpring(),
@@ -320,21 +311,11 @@ fun OnboardingStage(
     }
     val density = LocalDensity.current
     val haptics = LocalBitHaptics.current
-    var hapticsEventKey by remember { mutableIntStateOf(0) }
     LaunchedEffect(markState) {
         when (markState) {
-            is OnboardingMarkState.Success -> {
-                hapticsEventKey++
-                haptics.onboardingConfirm()
-            }
-            is OnboardingMarkState.Error -> {
-                hapticsEventKey++
-                haptics.onboardingReject()
-            }
-            is OnboardingMarkState.Granted -> {
-                hapticsEventKey++
-                haptics.onboardingSelection()
-            }
+            is OnboardingMarkState.Success -> haptics.onboardingConfirm()
+            is OnboardingMarkState.Error -> haptics.onboardingReject()
+            is OnboardingMarkState.Granted -> haptics.onboardingSelection()
             else -> Unit
         }
     }
@@ -344,8 +325,8 @@ fun OnboardingStage(
             .fillMaxSize()
             .background(palette.canvasBackground)
     ) {
+        val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val compactHeight = maxHeight <= 640.dp || density.fontScale >= 1.5f
-        val topInsetApprox = 56.dp
 
         // Single Layer 0 capture containing only near-black base + radial aurora gradient blobs
         Canvas(
@@ -364,7 +345,7 @@ fun OnboardingStage(
             val t1 = loopPhase1 * 2f * PI.toFloat()
             val t2 = loopPhase2 * 2f * PI.toFloat()
 
-            // Primary periwinkle blob (~35% alpha)
+            // Primary theme aurora blob (~35% alpha)
             val c1 = Offset(
                 x = w * (0.46f + parallaxFraction * 0.45f + 0.10f * cos(t1)),
                 y = h * (0.24f - parallaxFraction * 0.55f + 0.06f * sin(t1))
@@ -422,18 +403,19 @@ fun OnboardingStage(
             )
         }
 
-        // Fixed layout metrics for persistent mark relocation via GPU transform (never recreated)
+        // Fixed layout metrics for persistent mark relocation via GPU transform (never recreated).
+        // Welcome starts at full-screen center matching Android SplashScreen icon alignment.
         val baseMarkDp = 160.dp
         val targetDp = when (placement) {
-            OnboardingMarkPlacement.Welcome -> if (compactHeight) 108.dp else 128.dp
+            OnboardingMarkPlacement.Welcome -> if (compactHeight) 112.dp else 128.dp
             OnboardingMarkPlacement.Steps -> if (compactHeight) 52.dp else 64.dp
             OnboardingMarkPlacement.Done -> if (compactHeight) 118.dp else 160.dp
         }
         val targetScale = (targetDp / baseMarkDp).coerceIn(0.28f, 1.15f)
         val targetCenterYDp = when (placement) {
-            OnboardingMarkPlacement.Welcome -> (maxHeight * 0.50f) - (if (compactHeight) 56.dp else 44.dp)
-            OnboardingMarkPlacement.Steps -> topInsetApprox + 62.dp + (targetDp * 0.5f)
-            OnboardingMarkPlacement.Done -> (maxHeight * 0.36f)
+            OnboardingMarkPlacement.Welcome -> maxHeight * 0.46f
+            OnboardingMarkPlacement.Steps -> statusBarTop + 56.dp + (targetDp * 0.5f)
+            OnboardingMarkPlacement.Done -> (maxHeight * 0.36f).coerceAtLeast(statusBarTop + 120.dp)
         }
 
         val animatedScale by animateFloatAsState(
@@ -448,9 +430,9 @@ fun OnboardingStage(
         )
         val baseCenterOffsetPx = with(density) { (baseMarkDp * 0.5f).toPx() }
         val stepContentTopDp = when (placement) {
-            OnboardingMarkPlacement.Steps -> topInsetApprox + 72.dp + targetDp
-            OnboardingMarkPlacement.Done -> targetCenterYDp + (targetDp * 0.55f)
-            OnboardingMarkPlacement.Welcome -> targetCenterYDp + (targetDp * 0.65f)
+            OnboardingMarkPlacement.Steps -> statusBarTop + 66.dp + targetDp
+            OnboardingMarkPlacement.Done -> targetCenterYDp + (targetDp * 0.52f)
+            OnboardingMarkPlacement.Welcome -> targetCenterYDp + (targetDp * 0.56f)
         }
 
         // Slotted foreground screens over the stage reading single stageBackdrop
@@ -469,7 +451,6 @@ fun OnboardingStage(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .size(baseMarkDp)
-                .statusBarsPadding()
                 .graphicsLayer {
                     val parentOffsetY = animatedCenterY - baseCenterOffsetPx
                     translationY = parentOffsetY + with(density) { welcomePillOffsetYDp().dp.toPx() }
@@ -512,136 +493,6 @@ fun OnboardingStage(
                 particleProgress = { activeParticleAnim },
                 particleCount = { activeParticleCount },
                 particleSeed = activeParticleSeed
-            )
-        }
-    }
-}
-
-// ================================================================================================
-// Temporary Step A Compatibility Shims for existing OnboardingScreen until Step C replaces screens
-// ================================================================================================
-
-@Composable
-fun OnboardingAmbientCanvas(
-    step: OnboardingStep,
-    thinkingMode: ThinkingMode,
-    essentialsDone: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val palette = rememberOnboardingPalette()
-    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
-    val parallax = step.ordinal * 0.08f
-    val phase = if (reduceMotion) 0f else {
-        val infinite = rememberInfiniteTransition(label = "compat_aurora")
-        infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(OnboardingMotionTokens.BlobDriftPrimaryMs, easing = OnboardingMotionTokens.LoopEasing)),
-            label = "compat_phase"
-        ).value
-    }
-    val swellScale = if (step == OnboardingStep.Done || essentialsDone) 1.08f else 1f
-    Canvas(
-        modifier = modifier
-            .fillMaxSize()
-            .background(palette.canvasBackground)
-    ) {
-        val w = size.width
-        val h = size.height
-        val t = phase * 2f * PI.toFloat()
-        val c1 = Offset(w * (0.48f + parallax + 0.1f * cos(t)), h * (0.24f - parallax * 0.5f + 0.05f * sin(t)))
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(palette.blobPrimary, Color.Transparent),
-                center = c1,
-                radius = w * 0.8f * swellScale
-            ),
-            radius = w * 0.8f * swellScale,
-            center = c1
-        )
-        val c2 = Offset(w * (0.80f - parallax * 0.4f + 0.08f * sin(t)), h * (0.64f + 0.07f * cos(t)))
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(palette.blobSecondary, Color.Transparent),
-                center = c2,
-                radius = w * 0.68f * swellScale
-            ),
-            radius = w * 0.68f * swellScale,
-            center = c2
-        )
-    }
-}
-
-@Composable
-fun OnboardingCompanionStage(
-    uiState: OnboardingUiState,
-    compositeEssentialsProgress: Float,
-    backdrop: Backdrop?,
-    modifier: Modifier = Modifier
-) {
-    val palette = rememberOnboardingPalette()
-    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
-    val breathe = if (reduceMotion) 0f else {
-        rememberInfiniteTransition(label = "compat_breathe").animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                tween(OnboardingMotionTokens.BreatheDurationMs, easing = OnboardingMotionTokens.StandardEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "compat_breathe_val"
-        ).value
-    }
-    val markSize = if (uiState.step == OnboardingStep.Done) 152.dp else 108.dp
-    Column(
-        modifier = modifier.padding(top = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        BitMark(
-            modifier = Modifier.size(markSize),
-            color = Color.White,
-            ringColor = palette.accentPrimary,
-            sparkleRotationDeg = { 12f * breathe },
-            sparkleAlpha = { 0.85f + 0.15f * breathe },
-            privateRingProgress = { if (uiState.thinkingMode == ThinkingMode.OfflineOnly) 1f else 0f },
-            workingProgress = { compositeEssentialsProgress },
-            workingRingAlpha = { if (uiState.step == OnboardingStep.Essentials && !uiState.essentialsDone) 1f else 0f }
-        )
-        Spacer(Modifier.height(4.dp))
-    }
-}
-
-@Composable
-fun OnboardingFluidProgressBar(
-    progress: Float,
-    isDone: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val palette = rememberOnboardingPalette()
-    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
-    val animatedProgress by animateFloatAsState(
-        targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = if (reduceMotion) tween(OnboardingMotionTokens.ReducedMotionFadeMs) else OnboardingMotionTokens.stageSpring(),
-        label = "compat_fluid_bar"
-    )
-    Canvas(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(7.dp)
-            .clip(CircleShape)
-    ) {
-        val corner = CornerRadius(size.height / 2f, size.height / 2f)
-        drawRoundRect(
-            color = Color.White.copy(alpha = 0.12f),
-            size = size,
-            cornerRadius = corner
-        )
-        val fillW = size.width * animatedProgress
-        if (fillW > 0f) {
-            drawRoundRect(
-                brush = Brush.horizontalGradient(listOf(palette.accentPrimary, palette.accentSecondary)),
-                size = Size(fillW, size.height),
-                cornerRadius = corner
             )
         }
     }
