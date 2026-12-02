@@ -28,6 +28,9 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalView
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 
@@ -314,4 +317,58 @@ fun Modifier.bouncyClick(
                 onClick()
             }
         )
+}
+
+object OnboardingMotionTokens {
+    val EnterEasing = MotionEasing.decelerate
+    val ExitEasing = MotionEasing.accelerate
+    val StandardEasing = MotionEasing.emphasized
+    val LoopEasing = MotionEasing.linear
+
+    const val PressDurationMs = 120
+    const val PressScale = 0.97f
+
+    const val SelectDampingRatio = 0.8f
+    const val SelectStiffness = 500f
+    const val SelectScale = 1.02f
+
+    fun <T> selectSpring(): androidx.compose.animation.core.SpringSpec<T> = spring(
+        dampingRatio = SelectDampingRatio,
+        stiffness = SelectStiffness
+    )
+
+    const val SwapOutDurationMs = 160
+    val SwapOutTranslateY: Dp = (-12).dp
+
+    const val SwapInDurationMs = 320
+    const val SwapInDelayMs = 80
+    val SwapInTranslateY: Dp = 20.dp
+
+    const val StaggerStepMs = 50
+    const val StaggerMaxItems = 4
+
+    const val StageDampingRatio = 0.8f
+    const val StageStiffness = 200f
+
+    fun <T> stageSpring(): androidx.compose.animation.core.SpringSpec<T> = spring(
+        dampingRatio = StageDampingRatio,
+        stiffness = StageStiffness
+    )
+
+    const val HeroDurationMs = 800
+    const val WelcomeBgFadeMs = 400
+    const val WelcomeSparkleDelayMs = 200
+    const val WelcomeContentStartMs = 880
+    const val ReducedMotionFadeMs = 150
+
+    const val BreatheDurationMs = 4000
+    const val BlobDriftPrimaryMs = 32000
+    const val BlobDriftSecondaryMs = 38000
+
+    const val CheckStrokeMs = 200
+    const val PrivateRingDurationMs = 400
+    const val ErrorShakeDurationMs = 240
+    val ErrorShakeAmplitude: Dp = 6.dp
+    const val SuccessSwellDurationMs = 480
+    const val ParticleBurstDurationMs = 480
 }

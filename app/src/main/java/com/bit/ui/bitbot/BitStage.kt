@@ -91,10 +91,10 @@ fun BitStage(
             expression = mood.expression,
             modifier = Modifier.align(Alignment.Center).fillMaxSize(BODY_FRACTION),
             bodyColor = bodyColor,
-            tint = mood.tint,
+            tint = null,
             audioLevel = audioLevel,
         )
-        AccessoryLayer(mood.accessory, Modifier.matchParentSize(), bodyColor, mood.tint, cursorTarget)
+        AccessoryLayer(mood.accessory, Modifier.matchParentSize(), bodyColor, null, cursorTarget)
 
         if (showBadge) {
             var shown by remember { mutableStateOf(mood.badge) }
@@ -206,4 +206,171 @@ private fun DrawScope.drawStatusDot(a: Float, pulse: Float, color: Color) {
     val r = 12f * a * (1f + 0.12f * max(pulse, 0f))
     drawCircle(INK, r + 3.5f, c)
     drawCircle(color, r, c)
+}
+
+/**
+ * Disc-free animatable BIT mark (pill + 4-point sparkle) matching exact `ic_splash_logo.xml`
+ * `256x256` vector geometry. Transforms run inside the draw scope using lambda state providers so
+ * continuous breathe/tilt/ring animations never trigger recompositions.
+ */
+@Composable
+fun BitMark(
+    modifier: Modifier = Modifier,
+    color: Color = Color.White,
+    ringColor: Color = color,
+    pillTranslateYPx: () -> Float = { 0f },
+    pillRotationDeg: () -> Float = { 0f },
+    sparkleScale: () -> Float = { 1f },
+    sparkleRotationDeg: () -> Float = { 0f },
+    sparkleAlpha: () -> Float = { 1f },
+    sparkleGlowAlpha: () -> Float = { 0f },
+    wholeScale: () -> Float = { 1f },
+    shakeOffsetXPx: () -> Float = { 0f },
+    privateRingProgress: () -> Float = { 0f },
+    workingProgress: () -> Float = { 0f },
+    workingRingAlpha: () -> Float = { 0f },
+    particleProgress: () -> Float = { 0f },
+    particleCount: () -> Int = { 0 },
+    particleSeed: Int = 0
+) {
+    val starPath = remember { buildUnitStar(0f) }
+    val ringTrackColor = color.copy(alpha = 0.14f)
+
+    Canvas(modifier = modifier.aspectRatio(1f)) {
+        val unitScale = size.minDimension / 256f
+        val overallScale = wholeScale().coerceAtLeast(0.01f)
+        val shakeX = shakeOffsetXPx()
+        val s = unitScale * overallScale
+
+        withTransform({
+            translate(
+                left = (size.width - 256f * s) * 0.5f + shakeX,
+                top = (size.height - 256f * s) * 0.5f
+            )
+            scale(s, s, Offset.Zero)
+        }) {
+            // Optional private sealed ring (draws on smoothly around 128,128)
+            val sealedProg = privateRingProgress().coerceIn(0f, 1f)
+            if (sealedProg > 0.005f) {
+                val r = 82f
+                val tl = Offset(128f - r, 128f - r)
+                val sz = Size(r * 2f, r * 2f)
+                drawArc(
+                    color = ringColor.copy(alpha = 0.18f * sealedProg),
+                    startAngle = -90f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = tl,
+                    size = sz,
+                    style = Stroke(width = 3.2f, cap = StrokeCap.Round)
+                )
+                drawArc(
+                    color = ringColor.copy(alpha = 0.72f),
+                    startAngle = -90f,
+                    sweepAngle = 360f * sealedProg,
+                    useCenter = false,
+                    topLeft = tl,
+                    size = sz,
+                    style = Stroke(width = 3.2f, cap = StrokeCap.Round)
+                )
+            }
+
+            // Optional determinate setup progress ring
+            val workAlpha = workingRingAlpha().coerceIn(0f, 1f)
+            if (workAlpha > 0.01f) {
+                val r = 92f
+                val tl = Offset(128f - r, 128f - r)
+                val sz = Size(r * 2f, r * 2f)
+                val prog = workingProgress().coerceIn(0f, 1f)
+                drawArc(
+                    color = ringTrackColor.copy(alpha = ringTrackColor.alpha * workAlpha),
+                    startAngle = -90f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = tl,
+                    size = sz,
+                    style = Stroke(width = 3.5f, cap = StrokeCap.Round)
+                )
+                if (prog > 0.005f) {
+                    drawArc(
+                        color = ringColor.copy(alpha = 0.90f * workAlpha),
+                        startAngle = -90f,
+                        sweepAngle = 360f * prog,
+                        useCenter = false,
+                        topLeft = tl,
+                        size = sz,
+                        style = Stroke(width = 3.5f, cap = StrokeCap.Round)
+                    )
+                }
+            }
+
+            // Soft glow behind sparkle when Full Power brightens
+            val glowA = sparkleGlowAlpha().coerceIn(0f, 1f)
+            if (glowA > 0.01f) {
+                drawCircle(
+                    color = ringColor.copy(alpha = glowA * 0.24f),
+                    radius = 58f,
+                    center = Offset(149.28f, 128f)
+                )
+            }
+
+            // Pill part (left bar: x 68.64..95.52, y 92.16..163.84, r 13.44, pivot 82.08,128)
+            val pillShiftY = pillTranslateYPx() / s.coerceAtLeast(0.01f)
+            val pillRot = pillRotationDeg()
+            withTransform({
+                translate(left = 0f, top = pillShiftY)
+                rotate(degrees = pillRot, pivot = Offset(82.08f, 128f))
+            }) {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(68.64f, 92.16f),
+                    size = Size(26.88f, 71.68f),
+                    cornerRadius = CornerRadius(13.44f, 13.44f)
+                )
+            }
+
+            // 4-point sparkle part (right star: center 149.28,128, outer radius 38.08)
+            val starA = sparkleAlpha().coerceIn(0f, 1f)
+            val starS = sparkleScale().coerceAtLeast(0.01f)
+            val starRot = sparkleRotationDeg()
+            if (starA > 0.005f) {
+                withTransform({
+                    translate(left = 149.28f, top = 128f)
+                    rotate(degrees = starRot, pivot = Offset.Zero)
+                    scale(38.08f * starS, 38.08f * starS, Offset.Zero)
+                }) {
+                    drawPath(
+                        path = starPath,
+                        color = color.copy(alpha = starA)
+                    )
+                }
+            }
+
+            // Particle emit burst (<= 3 on granted, <= 6 on success)
+            val pProg = particleProgress().coerceIn(0f, 1f)
+            val pCount = particleCount().coerceIn(0, 6)
+            if (pCount > 0 && pProg > 0.005f && pProg < 0.995f) {
+                val fade = (1f - pProg).coerceIn(0f, 1f)
+                val distBase = 76f + 46f * pProg
+                val phaseOffset = particleSeed * 0.43f
+                for (i in 0 until pCount) {
+                    val angle = phaseOffset + (i.toFloat() / pCount.toFloat()) * (2f * PI.toFloat()) - 0.6f
+                    val dist = distBase + (i % 2) * 14f * pProg
+                    val px = 128f + kotlin.math.cos(angle) * dist
+                    val py = 128f + kotlin.math.sin(angle) * dist
+                    val r = (5.5f - 2.5f * pProg).coerceAtLeast(1.8f)
+                    withTransform({
+                        translate(left = px, top = py)
+                        rotate(degrees = pProg * 45f + i * 24f, pivot = Offset.Zero)
+                        scale(r, r, Offset.Zero)
+                    }) {
+                        drawPath(
+                            path = starPath,
+                            color = ringColor.copy(alpha = fade * 0.9f)
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

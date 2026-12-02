@@ -37,6 +37,11 @@ interface BitHaptics {
     fun scrollEdge()
     fun cancel()
 
+    // ── Onboarding Semantic Single-Shot Haptics ──
+    fun onboardingSelection() = selection()
+    fun onboardingConfirm() = success()
+    fun onboardingReject() = reject()
+
     // ── Generation Live Rhythm (Strictly Preserved) ──
     fun generationStart()
     fun generationTick()
@@ -72,11 +77,15 @@ object NoOpBitHaptics : BitHaptics {
 val LocalBitHaptics = compositionLocalOf<BitHaptics> { NoOpBitHaptics }
 
 @Composable
-fun rememberBitHaptics(enabled: Boolean = true): BitHaptics {
+fun rememberBitHaptics(
+    enabled: Boolean = true,
+    style: com.bit.data.RumbleStyle = LocalRumbleStyle.current
+): BitHaptics {
     val view = LocalView.current
-    val enabledState = rememberUpdatedState(enabled)
+    val enabledState = rememberUpdatedState(enabled && style.enabled)
+    val styleState = rememberUpdatedState(style)
     val haptics = remember(view) {
-        PlatformBitHaptics(view) { enabledState.value }
+        PlatformBitHaptics(view, enabled = { enabledState.value }, styleProvider = { styleState.value })
     }
     DisposableEffect(haptics) {
         onDispose {
@@ -88,35 +97,73 @@ fun rememberBitHaptics(enabled: Boolean = true): BitHaptics {
 
 private class PlatformBitHaptics(
     private val view: View,
-    private val enabled: () -> Boolean
+    private val enabled: () -> Boolean,
+    private val styleProvider: () -> com.bit.data.RumbleStyle = { com.bit.data.RumbleStyle() }
 ) : BitHaptics {
     private val vibrator: Vibrator? = view.context.applicationContext.findVibrator()
+    private val powerManager: android.os.PowerManager? =
+        view.context.applicationContext.getSystemService(android.os.PowerManager::class.java)
+    private val hasPrimitiveClick: Boolean = run {
+        val v = vibrator
+        if (Build.VERSION.SDK_INT >= 30 && v?.hasVibrator() == true) {
+            runCatching {
+                v.areAllPrimitivesSupported(PRIMITIVE_CLICK, PRIMITIVE_TICK, PRIMITIVE_LOW_TICK)
+            }.getOrDefault(false)
+        } else false
+    }
     private var answeringTextureActive = false
 
-    override fun action() {
-        if (!performPredefined(VibrationEffect.EFFECT_CLICK)) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrateEffect(VibrationEffect.createOneShot(18L, 200))
-            } else {
-                perform(HapticFeedbackConstants.VIRTUAL_KEY)
-            }
+    private fun scaledAmplitude(baseAmp: Int): Int {
+        val strengthFactor = (styleProvider().strength.coerceIn(5, 100) / 100f)
+        return (baseAmp * strengthFactor).toInt().coerceIn(14, 255)
+    }
+
+    private fun playCrispPrimitive(primitive: Int, fallbackMs: Long, fallbackAmp: Int, viewFallback: Int) {
+        if (!isAllowed()) return
+        val style = styleProvider()
+        val v = vibrator?.takeIf { it.hasVibrator() }
+        if (v != null && Build.VERSION.SDK_INT >= 30 && style.engine != com.bit.data.RumbleEngine.CUSTOM && hasPrimitiveClick) {
+            val scale = (style.strength / 100f).coerceIn(0.08f, 1f)
+            val ok = runCatching {
+                vibrateEffect(
+                    VibrationEffect.startComposition()
+                        .addPrimitive(primitive, scale)
+                        .compose()
+                )
+            }.isSuccess
+            if (ok) return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && v != null) {
+            vibrateEffect(VibrationEffect.createOneShot(fallbackMs, scaledAmplitude(fallbackAmp)))
+        } else {
+            perform(viewFallback)
         }
     }
 
+    override fun action() {
+        val soft = styleProvider().smoothness >= 50
+        playCrispPrimitive(
+            primitive = if (soft) PRIMITIVE_LOW_TICK else PRIMITIVE_CLICK,
+            fallbackMs = 16L,
+            fallbackAmp = 190,
+            viewFallback = HapticFeedbackConstants.VIRTUAL_KEY
+        )
+    }
+
     override fun selection() {
-        if (!performPredefined(VibrationEffect.EFFECT_TICK)) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrateEffect(VibrationEffect.createOneShot(10L, 150))
-            } else {
-                perform(HapticFeedbackConstants.CLOCK_TICK)
-            }
-        }
+        val soft = styleProvider().smoothness >= 50
+        playCrispPrimitive(
+            primitive = if (soft) PRIMITIVE_LOW_TICK else PRIMITIVE_TICK,
+            fallbackMs = 9L,
+            fallbackAmp = 140,
+            viewFallback = HapticFeedbackConstants.CLOCK_TICK
+        )
     }
 
     override fun longPress() {
         if (!performPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrateEffect(VibrationEffect.createOneShot(35L, 255))
+                vibrateEffect(VibrationEffect.createOneShot(32L, scaledAmplitude(240)))
             } else {
                 perform(HapticFeedbackConstants.LONG_PRESS)
             }
@@ -203,6 +250,23 @@ private class PlatformBitHaptics(
         } else {
             action()
         }
+    }
+
+    override fun onboardingSelection() {
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            HapticFeedbackConstants.SEGMENT_TICK
+        } else {
+            HapticFeedbackConstants.CLOCK_TICK
+        }
+        perform(code)
+    }
+
+    override fun onboardingConfirm() {
+        perform(confirmFeedback())
+    }
+
+    override fun onboardingReject() {
+        perform(rejectFeedback())
     }
 
     override fun generationStart() {
@@ -321,7 +385,13 @@ private class PlatformBitHaptics(
         }
     }
 
-    private fun isAllowed(): Boolean = enabled()
+    private fun isAllowed(): Boolean {
+        if (!enabled()) return false
+        val style = styleProvider()
+        if (!style.enabled || style.strength <= 0) return false
+        if (style.skipOnBatterySaver && powerManager?.isPowerSaveMode == true) return false
+        return true
+    }
 
     private fun confirmFeedback(): Int =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
