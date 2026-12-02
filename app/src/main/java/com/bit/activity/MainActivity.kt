@@ -409,10 +409,18 @@ fun AppNavigation(
     }
 
     SharedTransitionLayout {
+        var playOnboardingPayoff by remember { mutableStateOf(false) }
+        LaunchedEffect(playOnboardingPayoff) {
+            if (playOnboardingPayoff) {
+                kotlinx.coroutines.delay(600L)
+                playOnboardingPayoff = false
+            }
+        }
         androidx.compose.runtime.CompositionLocalProvider(
             com.bit.ui.screen.subagent.LocalSubagentNav provides { id ->
                 navController.navigate(Screen.SubagentSession.createRoute(id))
-            }
+            },
+            com.bit.ui.theme.LocalOnboardingPayoffPending provides playOnboardingPayoff
         ) {
         NavHost(
             navController = navController,
@@ -489,12 +497,20 @@ fun AppNavigation(
             composable(
                 route = Screen.OnboardingSetup.route,
                 enterTransition = { EnterTransition.None },
-                exitTransition = { ExitTransition.None },
+                exitTransition = {
+                    fadeOut(
+                        tween(
+                            durationMillis = com.bit.ui.theme.OnboardingMotionTokens.SwapOutDurationMs,
+                            easing = com.bit.ui.theme.OnboardingMotionTokens.ExitEasing
+                        )
+                    )
+                },
                 popEnterTransition = { EnterTransition.None },
                 popExitTransition = { ExitTransition.None }
             ) {
                 com.bit.ui.onboarding.OnboardingScreen(
                     onFinished = {
+                        playOnboardingPayoff = true
                         navController.navigate(Screen.Chat.route) {
                             popUpTo(0) { inclusive = true }
                         }
@@ -504,7 +520,21 @@ fun AppNavigation(
             }
 
             // ============ MAIN APP ROUTES ============
-            composable(Screen.Chat.route) { _ ->
+            composable(
+                route = Screen.Chat.route,
+                enterTransition = {
+                    if (playOnboardingPayoff) {
+                        fadeIn(
+                            tween(
+                                durationMillis = com.bit.ui.theme.OnboardingMotionTokens.SwapInDurationMs,
+                                easing = com.bit.ui.theme.OnboardingMotionTokens.EnterEasing
+                            )
+                        )
+                    } else {
+                        com.bit.ui.theme.Motion.pageEnterTransition(this, allowSpatial)
+                    }
+                }
+            ) { _ ->
                 HomeScreen(
                     sharedTransitionScope = this@SharedTransitionLayout,
                     animatedVisibilityScope = this@composable,

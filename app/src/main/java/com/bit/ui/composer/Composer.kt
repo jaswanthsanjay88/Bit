@@ -209,7 +209,8 @@ fun BitComposerOverlay(
     modifier: Modifier = Modifier,
     topBanners: @Composable ColumnScope.() -> Unit = {},
     expandedAttachments: @Composable ColumnScope.() -> Unit = {},
-    sttActiveContent: (@Composable () -> Unit)? = null
+    sttActiveContent: (@Composable () -> Unit)? = null,
+    playPayoffEntrance: Boolean = false
 ) {
     val isExpanded = composerState == ComposerState.Expanded
     val hasContent = value.isNotBlank() || hasAttachments || attachedSkillName != null
@@ -306,15 +307,11 @@ fun BitComposerOverlay(
         MaterialTheme.colorScheme.surfaceContainerLowest
     }
 
-    val shadowElevation: Dp by animateDpAsState(
-        targetValue = when {
-            isDark -> 0.dp
-            isExpanded -> 14.dp
-            else -> 10.dp
-        },
-        animationSpec = ComposerMotion.containerDpSpec(isExpanded = isExpanded, reduceMotion = reduceMotion),
-        label = "composer_shadow"
-    )
+    val shadowElevation: Dp = when {
+        isDark -> 0.dp
+        isExpanded -> 14.dp
+        else -> 10.dp
+    }
 
     val borderStroke = if (isDark) {
         BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -501,52 +498,21 @@ fun BitComposerOverlay(
         android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Real hardware progressive blur backdrop behind the floating collapsed pill (no opaque white box)
+        // Lightweight surface fade behind the floating collapsed pill (avoids dual offscreen blur overdraw during IME close)
         if (!isExpanded) {
-            val blurBackdropModifier = if (canBlurGlass) {
-                Modifier
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .drawWithContent {
-                        drawContent()
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                0.42f to Color.Black,
-                                1f to Color.Black
-                            ),
-                            blendMode = BlendMode.DstIn
-                        )
-                    }
-                    .drawPlainBackdrop(
-                        backdrop = glassBackdrop!!,
-                        shape = { RectangleShape },
-                        effects = {
-                            vibrancy()
-                            blur(16.dp.toPx())
-                        },
-                        onDrawSurface = {
-                            drawRect(
-                                color = surfaceColor.copy(alpha = if (isDark) 0.20f else 0.12f),
-                                size = size
-                            )
-                        }
-                    )
-            } else {
-                Modifier.background(
-                    Brush.verticalGradient(
-                        0f to surfaceColor.copy(alpha = 0f),
-                        0.45f to surfaceColor.copy(alpha = 0.72f),
-                        1f to surfaceColor.copy(alpha = 0.90f)
-                    )
-                )
-            }
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .height(ComposerMotion.ReservedCollapsedBottomPadding + 36.dp)
-                    .then(blurBackdropModifier)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to surfaceColor.copy(alpha = 0f),
+                            0.45f to surfaceColor.copy(alpha = 0.72f),
+                            1f to surfaceColor.copy(alpha = 0.90f)
+                        )
+                    )
             )
         }
 
@@ -594,6 +560,27 @@ fun BitComposerOverlay(
             )
         }
 
+        val payoffActive = (playPayoffEntrance || com.bit.ui.theme.LocalOnboardingPayoffPending.current) && !reduceMotion
+        val payoffOffsetInitialPx = with(LocalDensity.current) { 28.dp.toPx() }
+        val payoffOffsetPx = remember { Animatable(if (payoffActive) payoffOffsetInitialPx else 0f) }
+        val payoffAlpha = remember { Animatable(if (payoffActive) 0f else 1f) }
+        LaunchedEffect(Unit) {
+            if (payoffActive) {
+                launch {
+                    payoffOffsetPx.animateTo(0f, com.bit.ui.theme.OnboardingMotionTokens.stageSpring())
+                }
+                launch {
+                    payoffAlpha.animateTo(
+                        1f,
+                        tween(
+                            durationMillis = com.bit.ui.theme.OnboardingMotionTokens.SwapInDurationMs,
+                            easing = com.bit.ui.theme.OnboardingMotionTokens.EnterEasing
+                        )
+                    )
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -602,15 +589,20 @@ fun BitComposerOverlay(
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = ComposerMotion.HorizontalInset)
-                .padding(bottom = ComposerMotion.BottomInset),
+                .padding(bottom = ComposerMotion.BottomInset)
+                .graphicsLayer {
+                    translationY = payoffOffsetPx.value
+                    alpha = payoffAlpha.value
+                },
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             topBanners()
 
             if (sttActiveContent != null) {
                 sttActiveContent()
-            } else {
-                val inputScrollState = rememberScrollState()
+                Spacer(Modifier.height(6.dp))
+            }
+            val inputScrollState = rememberScrollState()
 
                 val shape = RoundedCornerShape(cornerRadius)
                 val useLiquidGlassPill = !isExpanded && canBlurGlass
@@ -876,16 +868,18 @@ fun BitComposerOverlay(
                                         maxTextWidth = 144.dp
                                     )
 
-                                    ComposerToolbarIconButton(
-                                        icon = TnIcons.Shield,
-                                        contentDescription = "Permissions: $approvalModeLabel",
-                                        tint = if (isTurboApproval) {
-                                            MaterialTheme.colorScheme.error
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        onClick = onPermissionClick
-                                    )
+                                    if (!isOfflineOnly) {
+                                        ComposerToolbarIconButton(
+                                            icon = TnIcons.Shield,
+                                            contentDescription = "Permissions: $approvalModeLabel",
+                                            tint = if (isTurboApproval) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            onClick = onPermissionClick
+                                        )
+                                    }
 
                                     if (onToggleOperatingMode != null) {
                                         ComposerInlineSelector(
@@ -939,7 +933,6 @@ fun BitComposerOverlay(
                                 }
                             }
                         }
-                    }
                     }
                 }
             }

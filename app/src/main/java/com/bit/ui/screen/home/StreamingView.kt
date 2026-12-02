@@ -1,35 +1,46 @@
 package com.bit.ui.screen.home
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bit.data.AppMode
+import com.bit.global.Standards
 import com.bit.models.messages.ContentType
 import com.bit.models.messages.MessageContent
 import com.bit.models.messages.Messages
 import com.bit.models.messages.Role
 import com.bit.ui.components.ActivityBlock
+import com.bit.ui.components.DonateBottomSheet
+import com.bit.ui.components.SupportCommunityCompactRow
 import com.bit.ui.components.buildLiveTraceSteps
 import com.bit.ui.icons.TnIcons
 import com.bit.viewmodel.AgentPhase
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.debounce
-import androidx.compose.foundation.clickable
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
-import com.bit.global.Standards
-import androidx.compose.ui.text.style.TextAlign
 
 // ── StreamingView ──
 
@@ -107,11 +118,6 @@ internal fun StreamingView(
             )
         )
 
-        // Show RAG context if available
-        if (ragResults.isNotEmpty()) {
-            RagResultsDisplay(results = ragResults)
-        }
-
         // Show live activity block (merges research trace, search queries, sources, and tool calls into ONE block)
         val liveResearchTrace by com.bit.agent.harness.engine.ResearchSessionBus.currentTrace.collectAsState()
         val liveSteps = remember(liveResearchTrace, toolChainSteps) {
@@ -147,139 +153,194 @@ internal fun StreamingView(
 
 // ── EmptyMessagesState ──
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun EmptyMessagesState(
     topPadding: androidx.compose.ui.unit.Dp = 0.dp,
-    onSuggestion: (String) -> Unit = {},
-    chatViewModel: com.bit.viewmodel.ChatViewModel? = null
+    @Suppress("UNUSED_PARAMETER") onSuggestion: (String) -> Unit = {},
+    chatViewModel: com.bit.viewmodel.ChatViewModel? = null,
+    playPayoffEntrance: Boolean = false
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-
-    data class SuggestionItem(
-        val text: String,
-        val icon: androidx.compose.ui.graphics.vector.ImageVector
-    )
-
-    val currentProjId = chatViewModel?.currentProjectId?.collectAsState()?.value
-    val currentWsId = chatViewModel?.currentWorkspaceId?.collectAsState()?.value
     val context = androidx.compose.ui.platform.LocalContext.current
+
+    val currentProjId = chatViewModel?.currentProjectId?.collectAsStateWithLifecycle()?.value
+    val currentWsId = chatViewModel?.currentWorkspaceId?.collectAsStateWithLifecycle()?.value
+    val appMode by (chatViewModel?.appMode ?: remember { MutableStateFlow(AppMode.BOTH) })
+        .collectAsStateWithLifecycle(initialValue = AppMode.BOTH)
+    val isOfflineOnly = appMode == AppMode.OFFLINE
+
     var boundProjectName by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(currentProjId, currentWsId) {
         boundProjectName = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             currentProjId?.let { pid ->
                 com.bit.data.VaultManager.chatRepo?.getProject(pid)?.name
-            } ?: currentWsId?.takeIf { it.isNotBlank() }?.let { wsId ->
-                val resolved = (context.applicationContext as? com.bit.NVApplication)
-                    ?.workspaceRepository?.getById(wsId)?.name
-                resolved?.takeIf { it.isNotBlank() } ?: if (wsId == "default") "Main Workspace" else wsId
+            } ?: currentWsId?.takeIf { it.isNotBlank() && it != "default" }?.let { wsId ->
+                (context.applicationContext as? com.bit.NVApplication)
+                    ?.workspaceRepository?.getById(wsId)?.name?.takeIf { it.isNotBlank() }
+                    ?: wsId
             }
         }
     }
-    val hasProject = !currentProjId.isNullOrBlank() || !boundProjectName.isNullOrBlank()
+    val hasProject = !isOfflineOnly && (!currentProjId.isNullOrBlank() || !boundProjectName.isNullOrBlank())
+    var showDonateSheet by remember { mutableStateOf(false) }
 
-    val suggestions = remember(hasProject) {
-        if (!hasProject) {
-            listOf(
-                SuggestionItem("Write documentation", TnIcons.FileText),
-                SuggestionItem("Explain some code", TnIcons.Code),
-                SuggestionItem("Plan an app idea", TnIcons.Folder),
-                SuggestionItem("Ask anything", TnIcons.Bolt)
-            )
-        } else {
-            listOf(
-                SuggestionItem("Explore the codebase", TnIcons.Folder),
-                SuggestionItem("Start feature planning", TnIcons.FileText),
-                SuggestionItem("Debug an issue", TnIcons.AlertCircle),
-                SuggestionItem("Review my changes", TnIcons.Undo)
-            )
-        }
-    }
+    val effectiveTopPadding = if (topPadding > 0.dp) topPadding + 16.dp else 80.dp
 
-    val effectiveTopPadding = if (topPadding > 0.dp) {
-        topPadding + 36.dp
-    } else {
-        96.dp
-    }
-
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = effectiveTopPadding, bottom = 96.dp, start = 28.dp, end = 28.dp),
-        horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.Center
+            .imePadding(),
+        contentAlignment = Alignment.Center
     ) {
-        // Bit Bot Mascot Hero (96 dp customizable avatar, soft idle blink)
-        com.bit.ui.bitbot.CustomizableBitAvatar(
-            expression = com.bit.ui.bitbot.BitExpression.Neutral,
-            size = 96.dp,
-            contentDescription = "BIT agent mascot"
-        )
-
-        Spacer(modifier = Modifier.height(22.dp))
-
-        Text(
-            text = "What are we working on?",
-            style = typography.headlineLarge.copy(
-                fontWeight = FontWeight.Normal,
-                fontSize = 34.sp,
-                lineHeight = 40.sp,
-                letterSpacing = (-0.6).sp
-            ),
-            color = colorScheme.onSurface
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = if (hasProject) "Explore your workspace, plan features, or debug an issue"
-            else "Start a task, inspect code, or explore ideas",
-            style = typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
-            color = colorScheme.onSurfaceVariant
-        )
-
-        Spacer(modifier = Modifier.height(22.dp))
-
-        // Prompt chips: quiet outlined pills, >=48dp touch height
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        Column(
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    top = effectiveTopPadding,
+                    bottom = 112.dp,
+                    start = 24.dp,
+                    end = 24.dp
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-            suggestions.forEach { item ->
+            val payoffActive = (playPayoffEntrance || com.bit.ui.theme.LocalOnboardingPayoffPending.current) &&
+                !com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
+            val payoffScale = remember { Animatable(if (payoffActive) 0.78f else 1f) }
+            val payoffAlpha = remember { Animatable(if (payoffActive) 0f else 1f) }
+            LaunchedEffect(Unit) {
+                if (payoffActive) {
+                    kotlinx.coroutines.coroutineScope {
+                        launch {
+                            payoffScale.animateTo(1f, com.bit.ui.theme.OnboardingMotionTokens.stageSpring())
+                        }
+                        launch {
+                            payoffAlpha.animateTo(
+                                1f,
+                                tween(
+                                    durationMillis = com.bit.ui.theme.OnboardingMotionTokens.SwapInDurationMs,
+                                    easing = com.bit.ui.theme.OnboardingMotionTokens.EnterEasing
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            // Bit Bot Mascot Hero (92 dp customizable avatar, pure color, zero tint)
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    scaleX = payoffScale.value
+                    scaleY = payoffScale.value
+                    alpha = payoffAlpha.value
+                }
+            ) {
+                com.bit.ui.bitbot.CustomizableBitAvatar(
+                    expression = com.bit.ui.bitbot.BitExpression.Neutral,
+                    avatarState = com.bit.ui.bitbot.AvatarState.Idle,
+                    size = 92.dp,
+                    contentDescription = "BIT agent mascot"
+                )
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            if (isOfflineOnly) {
                 Surface(
-                    onClick = { onSuggestion(item.text) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(50),
-                    color = Color.Transparent,
-                    contentColor = colorScheme.onSurface,
-                    border = BorderStroke(1.dp, colorScheme.outlineVariant)
+                    shape = CircleShape,
+                    color = colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(0.5.dp, colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.padding(bottom = 14.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = item.icon,
+                            imageVector = Icons.Outlined.CloudOff,
                             contentDescription = null,
                             tint = colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = item.text,
-                            style = typography.bodyMedium.copy(
-                                fontWeight = FontWeight.Normal,
-                                fontSize = 14.sp
-                            ),
+                            text = "Offline chatbot",
+                            style = typography.labelMedium,
+                            color = colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else if (hasProject && !boundProjectName.isNullOrBlank()) {
+                Surface(
+                    shape = CircleShape,
+                    color = colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(0.5.dp, colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.padding(bottom = 14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = TnIcons.Folder,
+                            contentDescription = null,
+                            tint = colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = boundProjectName!!,
+                            style = typography.labelMedium,
                             color = colorScheme.onSurface,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
+
+            Text(
+                text = "What are we working on?",
+                style = typography.headlineLarge.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 31.sp,
+                    lineHeight = 37.sp,
+                    letterSpacing = (-0.6).sp
+                ),
+                color = colorScheme.onSurface,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = when {
+                    isOfflineOnly -> "On-device local chat · Tools and network stay off"
+                    hasProject && !boundProjectName.isNullOrBlank() -> "Explore files, plan changes, or run checks in ${boundProjectName}"
+                    else -> "Plan ideas, inspect code, or ask anything below"
+                },
+                style = typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                color = colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 360.dp)
+            )
+
+            Spacer(modifier = Modifier.height(26.dp))
+
+            SupportCommunityCompactRow(
+                onDonateClick = { showDonateSheet = true }
+            )
         }
+    }
+
+    if (showDonateSheet) {
+        DonateBottomSheet(
+            onDismiss = { showDonateSheet = false }
+        )
     }
 }
 

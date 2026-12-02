@@ -380,3 +380,5 @@ object OnboardingMotionTokens {
     const val SuccessSwellDurationMs = 480
     const val ParticleBurstDurationMs = 480
 }
+
+val LocalOnboardingPayoffPending = androidx.compose.runtime.compositionLocalOf { false }
