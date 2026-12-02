@@ -356,6 +356,14 @@ object OnboardingMotionTokens {
     )
 
     const val HeroDurationMs = 800
+    const val HeroSparkleBloomDampingRatio = 0.62f
+    const val HeroSparkleBloomStiffness = 240f
+
+    fun <T> heroSparkleBloomSpring(): androidx.compose.animation.core.SpringSpec<T> = spring(
+        dampingRatio = HeroSparkleBloomDampingRatio,
+        stiffness = HeroSparkleBloomStiffness
+    )
+
     const val WelcomeBgFadeMs = 400
     const val WelcomeSparkleDelayMs = 200
     const val WelcomeContentStartMs = 880

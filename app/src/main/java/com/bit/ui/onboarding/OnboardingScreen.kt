@@ -12,7 +12,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -268,7 +267,7 @@ fun OnboardingContent(
             }
             launch {
                 delay(OnboardingMotionTokens.WelcomeSparkleDelayMs.toLong())
-                val bloomSpec = spring<Float>(dampingRatio = 0.62f, stiffness = 240f) // overshoot <= 1.08
+                val bloomSpec = OnboardingMotionTokens.heroSparkleBloomSpring<Float>()
                 launch { welcomeSparkleScale.animateTo(1f, bloomSpec) }
                 launch { welcomeSparkleRot.animateTo(0f, bloomSpec) }
             }
@@ -467,7 +466,7 @@ fun OnboardingContent(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(scrollState)
-                                .padding(bottom = 128.dp),
+                                .padding(bottom = 148.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             when (step) {

@@ -795,12 +795,13 @@ fun OnboardingStatusCapsule(
         if (showMeteredOffer && !isWaitingForWifi) {
             Row(
                 modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
                     .clip(CircleShape)
                     .clickable {
                         haptics.onboardingSelection()
                         onWaitForWifi()
                     }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -896,35 +897,45 @@ fun OnboardingStatusCapsule(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = if (showTechnicalDetails) "Hide details" else "Details",
-                            fontFamily = ManropeFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            color = palette.accentPrimary,
+                        Box(
                             modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(CircleShape)
                                 .clickable {
                                     haptics.onboardingSelection()
                                     onToggleTechnicalDetails()
                                 }
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
-                        )
-                        if (isFailed || isWaitingForWifi) {
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Text(
-                                text = if (isWaitingForWifi) "Download now" else "Retry setup",
+                                text = if (showTechnicalDetails) "Hide details" else "Details",
                                 fontFamily = ManropeFontFamily,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp,
-                                color = palette.accentPrimary,
+                                color = palette.accentPrimary
+                            )
+                        }
+                        if (isFailed || isWaitingForWifi) {
+                            Box(
                                 modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     .clip(CircleShape)
                                     .clickable {
                                         haptics.onboardingSelection()
                                         if (isWaitingForWifi) onDownloadNow() else onRetry()
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                            )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (isWaitingForWifi) "Download now" else "Retry setup",
+                                    fontFamily = ManropeFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                    color = palette.accentPrimary
+                                )
+                            }
                         }
                     }
                 }

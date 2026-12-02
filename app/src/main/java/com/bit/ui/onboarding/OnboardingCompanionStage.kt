@@ -407,32 +407,55 @@ fun OnboardingStage(
         // Welcome starts at full-screen center matching Android SplashScreen icon alignment.
         val baseMarkDp = 160.dp
         val targetDp = when (placement) {
-            OnboardingMarkPlacement.Welcome -> if (compactHeight) 112.dp else 128.dp
+            OnboardingMarkPlacement.Welcome -> if (compactHeight) 104.dp else 128.dp
             OnboardingMarkPlacement.Steps -> if (compactHeight) 52.dp else 64.dp
-            OnboardingMarkPlacement.Done -> if (compactHeight) 118.dp else 160.dp
+            OnboardingMarkPlacement.Done -> if (compactHeight) 114.dp else 160.dp
         }
         val targetScale = (targetDp / baseMarkDp).coerceIn(0.28f, 1.15f)
         val targetCenterYDp = when (placement) {
-            OnboardingMarkPlacement.Welcome -> maxHeight * 0.46f
+            OnboardingMarkPlacement.Welcome -> if (compactHeight) maxHeight * 0.44f else maxHeight * 0.50f
             OnboardingMarkPlacement.Steps -> statusBarTop + 56.dp + (targetDp * 0.5f)
             OnboardingMarkPlacement.Done -> (maxHeight * 0.36f).coerceAtLeast(statusBarTop + 120.dp)
         }
+        val targetCenterYPx = with(density) { targetCenterYDp.toPx() }
 
-        val animatedScale by animateFloatAsState(
-            targetValue = targetScale,
-            animationSpec = if (reduceMotion) tween(OnboardingMotionTokens.ReducedMotionFadeMs) else OnboardingMotionTokens.stageSpring(),
-            label = "mark_placement_scale"
-        )
-        val animatedCenterY by animateFloatAsState(
-            targetValue = with(density) { targetCenterYDp.toPx() },
-            animationSpec = if (reduceMotion) tween(OnboardingMotionTokens.ReducedMotionFadeMs) else OnboardingMotionTokens.stageSpring(),
-            label = "mark_placement_y"
-        )
+        // Reduced motion enforces zero mark travel (snap placement + 150ms crossfade).
+        val reducedFadeAlpha = remember { Animatable(1f) }
+        LaunchedEffect(placement, reduceMotion) {
+            if (reduceMotion) {
+                reducedFadeAlpha.snapTo(0.35f)
+                reducedFadeAlpha.animateTo(
+                    1f,
+                    tween(OnboardingMotionTokens.ReducedMotionFadeMs, easing = OnboardingMotionTokens.StandardEasing)
+                )
+            } else {
+                reducedFadeAlpha.snapTo(1f)
+            }
+        }
+
+        val animatedScale = if (reduceMotion) {
+            targetScale
+        } else {
+            animateFloatAsState(
+                targetValue = targetScale,
+                animationSpec = OnboardingMotionTokens.stageSpring(),
+                label = "mark_placement_scale"
+            ).value
+        }
+        val animatedCenterY = if (reduceMotion) {
+            targetCenterYPx
+        } else {
+            animateFloatAsState(
+                targetValue = targetCenterYPx,
+                animationSpec = OnboardingMotionTokens.stageSpring(),
+                label = "mark_placement_y"
+            ).value
+        }
         val baseCenterOffsetPx = with(density) { (baseMarkDp * 0.5f).toPx() }
         val stepContentTopDp = when (placement) {
             OnboardingMarkPlacement.Steps -> statusBarTop + 66.dp + targetDp
-            OnboardingMarkPlacement.Done -> targetCenterYDp + (targetDp * 0.52f)
-            OnboardingMarkPlacement.Welcome -> targetCenterYDp + (targetDp * 0.56f)
+            OnboardingMarkPlacement.Done -> targetCenterYDp + (targetDp * 0.50f)
+            OnboardingMarkPlacement.Welcome -> targetCenterYDp + (targetDp * 0.48f)
         }
 
         // Slotted foreground screens over the stage reading single stageBackdrop
@@ -461,6 +484,7 @@ fun OnboardingStage(
                         markOverrideScale()
                     scaleX = combinedScale
                     scaleY = combinedScale
+                    alpha = reducedFadeAlpha.value
                 }
                 .semantics { contentDescription = markContentDescription }
         ) {
