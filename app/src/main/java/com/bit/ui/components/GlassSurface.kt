@@ -168,6 +168,12 @@ fun GlassSurface(
     isSheet: Boolean = false,
     blurRadius: Dp = if (isSheet) LiquidGlassTokens.SheetBlurRadius else LiquidGlassTokens.SmallControlBlurRadius,
     refractionHeight: Dp = if (isSheet) LiquidGlassTokens.SheetRefractionHeight else LiquidGlassTokens.SmallRefractionHeight,
+    surfaceAlphaOverride: Float? = null,
+    rimStrokeColor: Color? = null,
+    rimStrokeWidth: Dp = 0.5.dp,
+    opaqueFallbackColor: Color? = null,
+    pressScaleOverride: Float? = null,
+    pressDurationMs: Int = 100,
     content: @Composable BoxScope.() -> Unit
 ) {
     val isDark = LocalDarkMode.current
@@ -179,18 +185,23 @@ fun GlassSurface(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
+    val targetPressScale = pressScaleOverride ?: LiquidGlassTokens.PressScale
     val pressScale by animateFloatAsState(
-        targetValue = if (interactive && isPressed && !reduceMotion) LiquidGlassTokens.PressScale else 1f,
-        animationSpec = if (reduceMotion) tween(100) else LiquidGlassTokens.PressSpring,
+        targetValue = if (interactive && isPressed && !reduceMotion) targetPressScale else 1f,
+        animationSpec = if (reduceMotion || pressScaleOverride != null) {
+            tween(if (reduceMotion) 100 else pressDurationMs)
+        } else {
+            LiquidGlassTokens.PressSpring
+        },
         label = "glassPressScale"
     )
     val pressBrighten by animateFloatAsState(
         targetValue = if (interactive && isPressed) LiquidGlassTokens.RimPressedBoost else 0f,
-        animationSpec = tween(100),
+        animationSpec = tween(pressDurationMs),
         label = "glassPressBrighten"
     )
 
-    val baseAlpha = when {
+    val baseAlpha = surfaceAlphaOverride?.let { (it + pressBrighten).coerceIn(0f, 1f) } ?: when {
         effectiveMode == GlassEffectMode.OFF || backdrop == null -> 1.0f
         isSheet && isAmoled -> LiquidGlassTokens.SheetTintAlphaAmoled
         isSheet && isDark -> LiquidGlassTokens.SheetTintAlphaDark
@@ -207,36 +218,43 @@ fun GlassSurface(
 
     val onSurface = MaterialTheme.colorScheme.onSurface
     val hasLiveBackdrop = effectiveMode != GlassEffectMode.OFF && backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val fallbackHairline = onSurface.copy(alpha = if (isDark) 0.10f else 0.07f)
+    val fallbackHairline = rimStrokeColor ?: onSurface.copy(alpha = if (isDark) 0.10f else 0.07f)
 
     val surfaceMod = if (hasLiveBackdrop) {
         val surfaceColor = tint.copy(alpha = baseAlpha)
         val enableLens = effectiveMode == GlassEffectMode.ON &&
             refractionHeight > 0.dp &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-        Modifier.drawBackdrop(
-            backdrop = backdrop,
-            shape = { shape },
-            effects = {
-                vibrancy()
-                blur(blurRadius.toPx())
-                if (enableLens) {
-                    lens(
-                        refractionHeight = refractionHeight.toPx(),
-                        refractionAmount = (refractionHeight.toPx() * 1.15f),
-                        depthEffect = true,
-                        chromaticAberration = true
-                    )
+        val strokeMod = if (!enableLens && rimStrokeColor != null) {
+            Modifier.border(rimStrokeWidth, rimStrokeColor, shape)
+        } else if (enableLens && rimStrokeColor != null) {
+            Modifier.border(rimStrokeWidth, rimStrokeColor.copy(alpha = rimStrokeColor.alpha * 0.7f), shape)
+        } else Modifier
+        Modifier
+            .drawBackdrop(
+                backdrop = backdrop,
+                shape = { shape },
+                effects = {
+                    vibrancy()
+                    blur(blurRadius.toPx())
+                    if (enableLens) {
+                        lens(
+                            refractionHeight = refractionHeight.toPx(),
+                            refractionAmount = (refractionHeight.toPx() * 1.15f),
+                            depthEffect = true,
+                            chromaticAberration = true
+                        )
+                    }
+                },
+                highlight = { Highlight.Default },
+                shadow = { if (elevation == GlassElevation.None || isDark) null else Shadow.Default },
+                onDrawSurface = {
+                    drawRect(color = surfaceColor, size = size)
                 }
-            },
-            highlight = { Highlight.Default },
-            shadow = { if (elevation == GlassElevation.None || isDark) null else Shadow.Default },
-            onDrawSurface = {
-                drawRect(color = surfaceColor, size = size)
-            }
-        )
+            )
+            .then(strokeMod)
     } else {
-        val opaqueSurface = if (isSheet) {
+        val opaqueSurface = opaqueFallbackColor ?: if (isSheet) {
             MaterialTheme.colorScheme.surfaceContainerLow
         } else {
             MaterialTheme.colorScheme.surfaceContainerHigh
@@ -248,7 +266,7 @@ fun GlassSurface(
             )
             .clip(shape)
             .background(opaqueSurface, shape)
-            .border(0.5.dp, fallbackHairline, shape)
+            .border(rimStrokeWidth, fallbackHairline, shape)
     }
 
     val clickMod = if (onClick != null) {
