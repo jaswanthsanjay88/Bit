@@ -360,7 +360,8 @@ class AgentHarnessEngine @Inject constructor(
                         )
                     }
 
-                    // ask_user suspends until the user submits or skips answers in the docked panel
+                    // ask_user pauses indefinitely until the user submits or explicitly taps Skip.
+                    // Never auto-skip on timeout or backgrounding.
                     isUserQuestion -> {
                         val deferred = kotlinx.coroutines.CompletableDeferred<String>()
                         pendingAnswers[step.id] = deferred
@@ -372,20 +373,21 @@ class AgentHarnessEngine @Inject constructor(
                                 approvalState = ToolApprovalState.Pending
                             )
                         )
-                        val answer = kotlinx.coroutines.withTimeoutOrNull(APPROVAL_TIMEOUT_MS) {
+                        val answer = try {
                             deferred.await()
-                        } ?: ""
+                        } catch (_: kotlinx.coroutines.CancellationException) {
+                            ""
+                        }
                         if (answer.isNotBlank()) {
                             ToolObservation.success(
                                 summary = "User answered",
                                 payload = answer
                             ).copy(approvalState = ToolApprovalState.Answered(answer))
                         } else {
-                            val skippedPayload = com.bit.agent.harness.tools.AskUserTool.formatResponseJson(emptyMap(), skipped = true)
-                            ToolObservation.success(
-                                summary = "User skipped prompt",
-                                payload = skippedPayload
-                            ).copy(approvalState = ToolApprovalState.Answered(skippedPayload))
+                            ToolObservation.error(
+                                summary = "Question cancelled before user responded.",
+                                recoveryHint = "Wait for the user's input before continuing."
+                            )
                         }
                     }
 

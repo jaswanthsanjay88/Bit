@@ -57,7 +57,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     val approvalMode: StateFlow<com.bit.agent.approval.ApprovalMode> = appSettingsDataStore.approvalMode
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.bit.agent.approval.ApprovalMode.DEFAULT)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.bit.agent.approval.ApprovalMode.DEFAULT)
 
     fun setApprovalMode(mode: com.bit.agent.approval.ApprovalMode) {
         viewModelScope.launch {
@@ -279,6 +279,18 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val aiMemoryEnabled: StateFlow<Boolean> = appSettingsDataStore.aiMemoryEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
+    val sensitiveMemoryConsentGranted: StateFlow<Boolean> = appSettingsDataStore.sensitiveMemoryConsentGranted
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val showRememberedActivity: StateFlow<Boolean> = appSettingsDataStore.showRememberedActivity
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    val memoryBiometricLockEnabled: StateFlow<Boolean> = appSettingsDataStore.memoryBiometricLockEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val toolAccessMode: StateFlow<com.bit.data.ToolAccessMode> = appSettingsDataStore.toolAccessMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.bit.data.ToolAccessMode.AUTO)
+
     val speedModeEnabled: StateFlow<Boolean> = appSettingsDataStore.speedModeEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
@@ -419,6 +431,22 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setAiMemoryEnabled(enabled: Boolean) {
         viewModelScope.launch { appSettingsDataStore.updateAiMemoryEnabled(enabled) }
+    }
+
+    fun setSensitiveMemoryConsent(granted: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveSensitiveMemoryConsentGranted(granted) }
+    }
+
+    fun setShowRememberedActivity(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveShowRememberedActivity(enabled) }
+    }
+
+    fun setMemoryBiometricLockEnabled(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveMemoryBiometricLockEnabled(enabled) }
+    }
+
+    fun setToolAccessMode(mode: com.bit.data.ToolAccessMode) {
+        viewModelScope.launch { appSettingsDataStore.updateToolAccessMode(mode) }
     }
 
     fun setSpeedModeEnabled(enabled: Boolean) {
@@ -792,7 +820,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     val showSiteIcons: StateFlow<Boolean> = appSettingsDataStore.showSiteIcons
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
     fun setShowSiteIcons(enabled: Boolean) {
         viewModelScope.launch {
@@ -1071,7 +1099,85 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { appSettingsDataStore.saveNotifLongRunProgress(enabled) }
     }
 
+    fun setNotifLiveUpdates(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.saveNotifLiveUpdates(enabled) }
+    }
+
     fun setNotifLockscreenPreview(enabled: Boolean) {
         viewModelScope.launch { appSettingsDataStore.saveNotifLockscreenPreview(enabled) }
+    }
+
+    val rumbleStyle: StateFlow<com.bit.data.RumbleStyle> = appSettingsDataStore.rumbleStyle
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            com.bit.data.RumbleStyle()
+        )
+
+    fun setRumbleEnabled(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.setRumbleEnabled(enabled) }
+    }
+
+    fun setRumbleStrength(strength: Int) {
+        viewModelScope.launch { appSettingsDataStore.setRumbleStrength(strength) }
+    }
+
+    fun setRumbleSmoothness(smoothness: Int) {
+        viewModelScope.launch { appSettingsDataStore.setRumbleSmoothness(smoothness) }
+    }
+
+    fun setRumbleEngine(engine: com.bit.data.RumbleEngine) {
+        viewModelScope.launch { appSettingsDataStore.setRumbleEngine(engine) }
+    }
+
+    fun setRumbleInChat(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.setRumbleInChat(enabled) }
+    }
+
+    fun setRumbleInCode(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.setRumbleInCode(enabled) }
+    }
+
+    fun setRumbleFlow(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.setRumbleFlow(enabled) }
+    }
+
+    fun setRumbleSpacing(spacingMs: Int) {
+        viewModelScope.launch { appSettingsDataStore.setRumbleSpacing(spacingMs) }
+    }
+
+    fun setRumbleSkipOnBatterySaver(skip: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.setRumbleSkipOnBatterySaver(skip) }
+    }
+
+    fun setRumbleCue(cue: com.bit.data.RumbleCue, config: com.bit.data.RumbleCueConfig) {
+        viewModelScope.launch { appSettingsDataStore.setRumbleCue(cue, config) }
+    }
+
+    suspend fun shuffleRumbleCombo(): Int = appSettingsDataStore.shuffleRumbleCombo()
+
+    fun resetRumble() {
+        viewModelScope.launch { appSettingsDataStore.resetRumble() }
+    }
+
+    val liveModeSettings: StateFlow<com.bit.data.LiveModeSettings> = appSettingsDataStore.liveModeSettings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.bit.data.LiveModeSettings())
+
+    fun updateLiveModeSettings(transform: (com.bit.data.LiveModeSettings) -> com.bit.data.LiveModeSettings) {
+        viewModelScope.launch { appSettingsDataStore.updateLiveModeSettings(transform) }
+    }
+
+    val pixelBoardSettings: StateFlow<com.bit.data.PixelBoardSettings> = appSettingsDataStore.pixelBoardSettings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.bit.data.PixelBoardSettings())
+
+    fun updatePixelBoardSettings(transform: (com.bit.data.PixelBoardSettings) -> com.bit.data.PixelBoardSettings) {
+        viewModelScope.launch { appSettingsDataStore.updatePixelBoardSettings(transform) }
+    }
+
+    val typeSettings: StateFlow<com.bit.data.TypeSettings> = appSettingsDataStore.typeSettings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.bit.data.TypeSettings())
+
+    fun updateTypeSettings(transform: (com.bit.data.TypeSettings) -> com.bit.data.TypeSettings) {
+        viewModelScope.launch { appSettingsDataStore.updateTypeSettings(transform) }
     }
 }

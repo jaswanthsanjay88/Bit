@@ -146,7 +146,7 @@ data class CustomPalette(
 @Immutable
 data class AvatarPrefs(
     val shapeId: String = "round",
-    val colorId: String = "theme",
+    val colorId: String = com.bit.ui.bitbot.AvatarPalette.DEFAULT_COLOR_ID,
     val customColorArgb: Long = 0xFF6366F1L,
     val showWhileWorking: Boolean = true,
     val playfulStatusWords: Boolean = false,

@@ -5,6 +5,7 @@ import android.util.Log
 import com.bit.models.Skill
 import com.bit.models.SkillType
 import com.bit.repo.WorkspaceRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -300,21 +301,30 @@ object SkillMarketplaceCatalog {
         context: Context,
         listing: SkillMarketplaceListing,
         skillManager: SkillManager,
-        workspaceRepository: WorkspaceRepository? = null
+        workspaceRepository: WorkspaceRepository? = null,
+        onProgress: ((progress: Float?, statusMessage: String) -> Unit)? = null
     ): InstallCommandResult = withContext(Dispatchers.IO) {
         try {
+            onProgress?.invoke(null, "Connecting…")
+
             // 1. If it's an NPM package:
             if (!listing.npmPackage.isNullOrBlank()) {
-                return@withContext InstallCommands.processCommand(
+                onProgress?.invoke(0.28f, "Installing package…")
+                val result = InstallCommands.processCommand(
                     context = context,
                     input = "npm install ${listing.npmPackage}",
                     skillManager = skillManager,
                     workspaceRepository = workspaceRepository
                 )
+                if (result is InstallCommandResult.SkillResult) {
+                    onProgress?.invoke(1f, "Installed")
+                }
+                return@withContext result
             }
 
             // 2. If it's a GitHub repository:
             if (!listing.repoUrl.isNullOrBlank()) {
+                onProgress?.invoke(null, "Fetching repository…")
                 val cleanedRepo = listing.repoUrl.trim()
                     .removePrefix("https://github.com/")
                     .removePrefix("http://github.com/")
@@ -328,8 +338,17 @@ object SkillMarketplaceCatalog {
                     } else {
                         parsed
                     }
-                    val res = SkillFolderImporter.importAllFromTarget(context, effectiveTarget, skillManager)
+                    val res = SkillFolderImporter.importAllFromTarget(
+                        context = context,
+                        target = effectiveTarget,
+                        skillManager = skillManager,
+                        onProgress = { filesDownloaded, totalFiles, _, _ ->
+                            val (frac, msg) = computeRepoDownloadProgress(filesDownloaded, totalFiles)
+                            onProgress?.invoke(frac, msg)
+                        }
+                    )
                     if (res.isSuccess) {
+                        onProgress?.invoke(0.96f, "Finalizing…")
                         val imported = res.getOrThrow()
                         val primary = imported.first()
                         val totalFiles = imported.sumOf { it.totalFiles }
@@ -338,39 +357,62 @@ object SkillMarketplaceCatalog {
                         } else {
                             "Imported ${imported.size} skills ($totalFiles files) from ${effectiveTarget.owner}/${effectiveTarget.repo}!"
                         }
+                        onProgress?.invoke(1f, "Installed")
                         return@withContext InstallCommandResult.SkillResult(primary.skill, msg)
                     }
                     return@withContext InstallCommandResult.Error(
                         res.exceptionOrNull()?.message ?: "Failed to download skill from GitHub (${effectiveTarget.owner}/${effectiveTarget.repo})."
                     )
                 }
-                return@withContext InstallCommands.processCommand(
+                onProgress?.invoke(0.35f, "Downloading…")
+                val result = InstallCommands.processCommand(
                     context = context,
                     input = listing.repoUrl,
                     skillManager = skillManager,
                     workspaceRepository = workspaceRepository
                 )
+                if (result is InstallCommandResult.SkillResult) {
+                    onProgress?.invoke(1f, "Installed")
+                }
+                return@withContext result
             }
 
             // 3. If it has an MCP URL:
             if (!listing.mcpUrl.isNullOrBlank()) {
+                onProgress?.invoke(0.55f, "Connecting MCP…")
                 com.bit.mcp.McpManager.getInstance(context).addServer(
                     name = listing.name,
                     url = listing.mcpUrl,
                     isStreamableHttp = true
                 )
+            } else {
+                onProgress?.invoke(0.65f, "Adding skill…")
             }
 
             // 4. Default: convert listing to sovereign skill
             val skill = listing.toSkill()
             skillManager.addSkill(skill)
+            onProgress?.invoke(1f, "Installed")
             InstallCommandResult.SkillResult(
                 skill = skill,
                 installMessage = "Installed '${skill.name}' as Agent Skill! Accessible via /${SkillManager.getSkillSlug(skill)} in chat."
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error installing listing ${listing.name}", e)
             InstallCommandResult.Error("Failed to install ${listing.name}: ${e.message}")
+        }
+    }
+
+    internal fun computeRepoDownloadProgress(filesDownloaded: Int, totalFiles: Int): Pair<Float, String> {
+        val safeFiles = filesDownloaded.coerceAtLeast(0)
+        return if (totalFiles > safeFiles && totalFiles > 0) {
+            val frac = (0.12f + 0.76f * (safeFiles.toFloat() / totalFiles)).coerceIn(0.12f, 0.88f)
+            frac to "Downloading $safeFiles/$totalFiles…"
+        } else {
+            val frac = (0.15f + 0.70f * (safeFiles / (safeFiles + 4f))).coerceIn(0.15f, 0.85f)
+            frac to "Downloading $safeFiles files…"
         }
     }
 

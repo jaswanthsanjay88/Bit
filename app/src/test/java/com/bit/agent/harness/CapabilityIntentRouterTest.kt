@@ -230,8 +230,8 @@ class CapabilityIntentRouterTest {
         assertFalse(codingFiltered.contains("skill_manage"))
         assertFalse(codingFiltered.contains("get_time_info"))
         assertFalse(codingFiltered.contains("get_system_info"))
-        assertFalse(codingFiltered.contains("vault_query"))
-        assertFalse(codingFiltered.contains("create_memory"))
+        // Round 3 P0-1: core memory tools remain always exposed alongside coding tools
+        assertTrue(codingFiltered.containsAll(listOf("vault_query", "create_memory", "query_memory", "create_memory_file")))
         assertFalse(codingFiltered.contains("search_web"))
         assertFalse(codingFiltered.contains("scrape_web"))
         assertFalse(codingFiltered.contains("query_discovery_traces"))

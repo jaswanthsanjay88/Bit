@@ -72,7 +72,7 @@ class SkillViewTool(
             val args = if (argumentsJson.isBlank()) JSONObject() else JSONObject(argumentsJson)
             val rawName = args.optString("name").trim()
             val cleanSlug = rawName.lowercase().removePrefix("skill-").removePrefix("/")
-            val relFile = args.optString("file").trim().removePrefix("/")
+            val relFile = args.optString("file").ifBlank { args.optString("file_path") }.trim().removePrefix("/")
 
             if (cleanSlug.isEmpty()) {
                 return ToolObservation.error(
@@ -317,16 +317,28 @@ class SkillManageTool(
         type = "function",
         function = ToolFunction(
             name = NAME,
-            description = "Manage installed skills (enable, disable, remove). Requires user approval.",
+            description = "Manage installed skills (create, enable, disable, remove). Requires user approval.",
             parameters = ToolParameters(
                 properties = mapOf(
                     "action" to ToolProperty(
                         type = "string",
-                        description = "Management action to perform: 'enable', 'disable', 'remove'"
+                        description = "Management action to perform: 'create', 'enable', 'disable', 'remove'"
                     ),
                     "name" to ToolProperty(
                         type = "string",
-                        description = "The skill slug or name"
+                        description = "The skill slug or name (e.g. 'my-workflow')"
+                    ),
+                    "description" to ToolProperty(
+                        type = "string",
+                        description = "Required for 'create': concise trigger summary explaining what the skill does and when to use it"
+                    ),
+                    "instructions" to ToolProperty(
+                        type = "string",
+                        description = "Required for 'create': Markdown body instructions for the skill"
+                    ),
+                    "category" to ToolProperty(
+                        type = "string",
+                        description = "Optional category for 'create' (e.g. 'coding', 'build', 'tools', 'research', 'design')"
                     )
                 ),
                 required = listOf("action", "name")
@@ -348,6 +360,69 @@ class SkillManageTool(
             val action = args.optString("action").trim().lowercase()
             val name = args.optString("name").trim()
 
+            if (action == "create") {
+                val slug = name.lowercase()
+                    .replace(Regex("""[^a-z0-9-]+"""), "-")
+                    .trim('-')
+                if (slug.isBlank()) {
+                    return ToolObservation.error("Skill 'name' must contain letters or digits.")
+                }
+                val description = args.optString("description").trim()
+                val instructions = args.optString("instructions").trim()
+                if (description.isBlank() || instructions.isBlank()) {
+                    return ToolObservation.error(
+                        summary = "'create' requires both 'description' and 'instructions'.",
+                        recoveryHint = "Provide concise trigger 'description' and Markdown 'instructions'."
+                    )
+                }
+                val existing = mgr.getSkillBySlug(slug) ?: mgr.findSkill(slug)
+                if (existing?.isBuiltIn == true) {
+                    return ToolObservation.error("Cannot overwrite built-in skill '$slug'. Choose a custom skill name.")
+                }
+                val category = args.optString("category", "coding").trim().lowercase()
+                val icon = when (category) {
+                    "design" -> "palette"
+                    "security" -> "shield"
+                    "terminal", "system", "tools" -> "terminal"
+                    "research" -> "search"
+                    "build", "native" -> "build"
+                    else -> "code"
+                }
+                val prettyName = slug.split("-").joinToString(" ") { w ->
+                    w.replaceFirstChar { if (it.isLowerCase()) it.titlecase(java.util.Locale.ROOT) else it.toString() }
+                }
+                val skill = com.bit.models.Skill(
+                    id = existing?.id ?: "skill-$slug",
+                    name = prettyName,
+                    description = description,
+                    instructions = instructions,
+                    icon = icon,
+                    skillType = com.bit.models.SkillType.INSTRUCTIONAL,
+                    enabled = true,
+                    isBuiltIn = false
+                )
+                mgr.addSkill(skill)
+                runCatching {
+                    val skillFolder = mgr.getSkillsDir().resolve(slug)
+                    skillFolder.mkdirs()
+                    skillFolder.resolve("SKILL.md").writeText(
+                        buildString {
+                            appendLine("---")
+                            appendLine("name: $slug")
+                            appendLine("description: \"${description.replace("\"", "\\\"")}\"")
+                            appendLine("category: $category")
+                            appendLine("---")
+                            appendLine()
+                            appendLine(instructions)
+                        }
+                    )
+                }
+                return ToolObservation.success(
+                    summary = "Created skill '$slug' ($prettyName).",
+                    payload = "Registered custom skill '$slug' (/skills/$slug/SKILL.md). Invoke with /$slug or skill_view(name=\"$slug\")."
+                )
+            }
+
             val matched = mgr.findSkill(name) ?: mgr.skills.value.firstOrNull {
                 SkillManager.getSkillSlug(it).equals(name, ignoreCase = true)
             } ?: return ToolObservation.error("Skill '$name' not found in registry.")
@@ -365,7 +440,7 @@ class SkillManageTool(
                     mgr.removeSkill(matched.id)
                     ToolObservation.success("Removed skill '${matched.name}'.")
                 }
-                else -> ToolObservation.error("Unknown skill_manage action '$action'. Expected 'enable', 'disable', or 'remove'.")
+                else -> ToolObservation.error("Unknown skill_manage action '$action'. Expected 'create', 'enable', 'disable', or 'remove'.")
             }
         } catch (e: Exception) {
             ToolObservation.error("Failed to execute skill_manage: ${e.message}")

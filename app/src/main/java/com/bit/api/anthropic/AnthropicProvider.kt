@@ -217,35 +217,12 @@ class AnthropicProvider : LlmProvider {
         val family = classifyClaudeFamily(modelName)
         val allowsSamplingParams = family != ClaudeFamily.CURRENT_ADAPTIVE
 
-        val anthropicTools = config.tools?.mapIndexed { index, td ->
+        val anthropicTools = config.tools?.mapIndexed { index, rawTd ->
+            val td = rawTd.sanitized()
             AnthropicTool(
                 name = td.function.name,
                 description = td.function.description,
-                inputSchema = JsonObject(
-                    mapOf(
-                        "type" to JsonPrimitive(td.function.parameters.type),
-                        "properties" to JsonObject(
-                            td.function.parameters.properties.mapValues { (_, prop) ->
-                                val propMap = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
-                                    "type" to JsonPrimitive(prop.type),
-                                    "description" to JsonPrimitive(prop.description)
-                                )
-                                if (prop.items != null) {
-                                    propMap["items"] = JsonObject(
-                                        mapOf(
-                                            "type" to JsonPrimitive(prop.items.type),
-                                            "description" to JsonPrimitive(prop.items.description)
-                                        )
-                                    )
-                                }
-                                JsonObject(propMap)
-                            }
-                        ),
-                        "required" to kotlinx.serialization.json.JsonArray(
-                            td.function.parameters.required.map { JsonPrimitive(it) }
-                        )
-                    )
-                ),
+                inputSchema = td.function.parameters.toSchemaJsonObject(requireObjectProperties = false),
                 cacheControl = if (index == config.tools.lastIndex) AnthropicCacheControl() else null
             )
         }

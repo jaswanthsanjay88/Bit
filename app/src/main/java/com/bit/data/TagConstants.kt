@@ -103,6 +103,10 @@ object Tags {
         const val ORIGIN = 11         // BYTES: "user" or "automation"
         const val PROJECT_ID = 12     // BYTES: nullable project ID
         const val USER_RENAMED = 13   // VARINT: 1 if renamed by user, 0 if auto-generated
+        const val PENDING_QUESTION = 14 // BYTES: JSON serialized PendingQuestionPayload
+        const val RUN_MODE = 15       // BYTES: "BUILD" or "PLAN"
+        const val AUTOMATION_ID = 16  // BYTES: linked AutomationTask ID
+        const val AUTOMATION_SCHEDULE = 17 // BYTES: human-readable schedule summary
     }
 
     object Project {

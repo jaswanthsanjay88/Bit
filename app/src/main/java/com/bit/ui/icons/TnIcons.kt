@@ -1,6 +1,5 @@
 package com.bit.ui.icons
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
@@ -13,6 +12,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.dp
+import com.bit.ui.theme.LocalDarkMode
 
 /**
  * Tabler Icons (https://tabler.io/icons) as Compose ImageVector constants.
@@ -57,6 +57,7 @@ object TnIcons {
     // ── Status / Feedback ──
     val Heart by lazy { tabler("M19.5 12.572l-7.5 7.428l-7.5 -7.428a5 5 0 1 1 7.5 -6.566a5 5 0 1 1 7.5 6.572") }
     val Star by lazy { tabler("M12 17.75l-6.172 3.245l1.179 -6.873l-5 -4.867l6.9 -1l3.086 -6.253l3.086 6.253l6.9 1l-5 4.867l1.179 6.873z") }
+    val Sparkle by lazy { filled("M12 2l2.1 7.9L22 12l-7.9 2.1L12 22l-2.1-7.9L2 12l7.9-2.1Z") }
     val StarFilled by lazy {
         ImageVector.Builder(
             defaultWidth = 24.dp,
@@ -150,6 +151,7 @@ object TnIcons {
 
     // ── Layout ──
     val LayoutGrid by lazy { tabler("M4 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4", "M14 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4", "M4 15a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4", "M14 15a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4") }
+    val LayoutSidebar by lazy { tabler("M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z", "M9 4l0 16") }
 
     // ── Status (additional) ──
     val AlertTriangle by lazy { tabler("M12 9v4", "M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0", "M12 16h.01") }
@@ -215,27 +217,27 @@ object TnIcons {
         )
     }
 
-    const val MCP_PATH_1 = "M 392.2 58.6 a 64.7 64.7 0 0 0 -90.2 0 l -240.7 236 a 21.6 21.6 0 0 1 -30 0 a 20.6 20.6 0 0 1 0 -29.5 L 271.8 29 a 108 108 0 0 1 150.4 0 a 103 103 0 0 1 30 88.5 a 108 108 0 0 1 90.3 29.5 l 1.3 1.2 a 103 103 0 0 1 0 147.5 L 326.2 509.3 a 7 7 0 0 0 0 9.8 l 44.7 43.8 a 20.6 20.6 0 0 1 0 29.5 a 21.6 21.6 0 0 1 -30 0 L 296 548.6 a 48 48 0 0 1 0 -68.8 l 217.7 -213.5 a 62 62 0 0 0 0 -88.5 l -1.3 -1.2 a 64.7 64.7 0 0 0 -90.1 -0.1 L 243 352.3 l -0.1 0.1 l -2.4 2.4 a 21.6 21.6 0 0 1 -30.1 0 a 20.6 20.6 0 0 1 0 -29.5 L 392.3 147 a 62 62 0 0 0 -0.1 -88.4 z"
-    const val MCP_PATH_2 = "M 362.1 117.6 a 20.6 20.6 0 0 0 0 -29.5 a 21.6 21.6 0 0 0 -30 0 L 154 262.6 a 103 103 0 0 0 0 147.5 a 108 108 0 0 0 150.4 0 l 178 -174.5 a 20.6 20.6 0 0 0 0 -29.5 a 21.6 21.6 0 0 0 -30.2 0 l -178 174.5 a 64.7 64.7 0 0 1 -90.2 0 a 62 62 0 0 1 0 -88.5 z"
+    const val MCP_PATH_1 = "m19.97,11.84c.66-.66,1.02-1.53,1.02-2.46s-.36-1.8-1.02-2.46l-.04-.04c-.66-.66-1.53-1.02-2.46-1.02-.17,0-.34.03-.51.05.02-.17.05-.33.05-.51,0-.93-.36-1.8-1.02-2.46-.66-.66-1.53-1.02-2.46-1.02s-1.8.36-2.46,1.02l-7.87,7.87c-.27.27-.27.71,0,.98s.71.27.98,0l7.87-7.87c.39-.39.92-.61,1.47-.61s1.08.22,1.47.61c.39.39.61.92.61,1.48s-.22,1.08-.61,1.48l-5.86,5.86-.08.08c-.27.27-.27.71,0,.98.14.14.31.2.49.2s.36-.07.49-.2l5.94-5.94c.39-.39.92-.61,1.48-.61s1.08.22,1.47.61l.04.04c.39.39.61.92.61,1.47s-.22,1.08-.61,1.48l-7.11,7.11c-.63.63-.63,1.66,0,2.29l1.46,1.46c.14.14.31.2.49.2s.36-.07.49-.2c.27-.27.27-.71,0-.98l-1.46-1.46c-.09-.09-.09-.24,0-.33l7.11-7.11Z"
+    const val MCP_PATH_2 = "m17.96,9.83c.27-.27.27-.71,0-.98-.27-.27-.71-.27-.98,0l-5.82,5.82c-.81.81-2.14.81-2.95,0-.81-.81-.81-2.14,0-2.95l5.82-5.82c.27-.27.27-.71,0-.98-.27-.27-.71-.27-.98,0l-5.82,5.82c-1.36,1.36-1.36,3.56,0,4.92.68.68,1.57,1.02,2.46,1.02s1.78-.34,2.46-1.02l5.82-5.82Z"
 
-    /** Official Model Context Protocol (MCP) icon vector (scalable 600x600 viewport). White fill for dark mode; tintable by Icon(tint = ...). */
-    val Mcp by lazy { mcpVector(Color.White) }
+    /** Official Model Context Protocol (MCP) icon vector (24x24 viewport); tintable by Icon(tint = ...). */
+    val Mcp by lazy { mcpVector(Color.Black) }
 
-    /** Replaces unrelated server rack icon with the official MCP logo. */
+    /** Alias for official MCP vector. */
     val McpServer by lazy { Mcp }
 
-    /** Explicit dark-mode MCP vector (pure white fill on transparent) */
+    /** Explicit dark-mode MCP vector (white fill on transparent). */
     val McpDark by lazy { mcpVector(Color.White) }
 
-    /** Explicit light-mode MCP vector (pure black fill on transparent) */
+    /** Explicit light-mode MCP vector (black fill on transparent). */
     val McpLight by lazy { mcpVector(Color.Black) }
 
-    fun mcpVector(fillColor: Color = Color.White): ImageVector {
+    fun mcpVector(fillColor: Color = Color.Black): ImageVector {
         return ImageVector.Builder(
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
-            viewportWidth = 600f,
-            viewportHeight = 600f
+            viewportWidth = 24f,
+            viewportHeight = 24f
         ).apply {
             addPath(
                 pathData = PathParser().parsePathString(MCP_PATH_1).toNodes(),
@@ -301,7 +303,7 @@ private fun filled(vararg paths: String): ImageVector {
  * and light (black) fill based on the active system/app theme.
  */
 @Composable
-fun rememberMcpVector(isDark: Boolean = isSystemInDarkTheme()): ImageVector {
+fun rememberMcpVector(isDark: Boolean = LocalDarkMode.current): ImageVector {
     return remember(isDark) {
         if (isDark) TnIcons.McpDark else TnIcons.McpLight
     }
@@ -309,7 +311,7 @@ fun rememberMcpVector(isDark: Boolean = isSystemInDarkTheme()): ImageVector {
 
 /**
  * Official Model Context Protocol (MCP) Icon composable.
- * Supports both light and dark themes via tint (defaults to LocalContentColor.current).
+ * Adapts automatically to both Light and Dark app themes.
  */
 @Composable
 fun McpIcon(
@@ -318,7 +320,7 @@ fun McpIcon(
     contentDescription: String? = "Model Context Protocol"
 ) {
     Icon(
-        imageVector = TnIcons.Mcp,
+        imageVector = rememberMcpVector(),
         contentDescription = contentDescription,
         modifier = modifier,
         tint = tint

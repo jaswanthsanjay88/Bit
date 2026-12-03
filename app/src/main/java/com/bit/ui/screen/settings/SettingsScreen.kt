@@ -80,6 +80,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -278,12 +279,14 @@ fun SettingsScreen(
     onModelEditor: () -> Unit = {},
     onModelSelected: ((com.bit.models.table_schema.Model) -> Unit)? = null,
     onAiMemoryClick: () -> Unit = {},
+    onNotesListClick: () -> Unit = {},
     onEmbeddingSetupClick: () -> Unit = {},
     onNavigateToModelStore: () -> Unit = {},
     onDiagnosticsClick: () -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
     onUsageClick: () -> Unit = {},
     onLearnClick: () -> Unit = {},
+    onReplayWelcome: () -> Unit = {},
     initialCategory: String? = null,
     viewModel: SettingsViewModel = viewModel(),
     configEditorViewModel: ModelConfigEditorViewModel = hiltViewModel(),
@@ -337,16 +340,18 @@ fun SettingsScreen(
     val hasSttModel = remember(context) { SherpaSTTEngine.hasModelFiles(context) }
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
 
-    val searchResults = remember(searchQuery) {
+    val searchResults = remember(searchQuery, appMode) {
         if (searchQuery.isBlank()) {
             emptyList()
         } else {
             val q = searchQuery.trim().lowercase()
             SETTINGS_SEARCH_INDEX.filter { item ->
-                item.title.lowercase().contains(q) ||
-                item.description.lowercase().contains(q) ||
-                item.categoryName.lowercase().contains(q) ||
-                item.keywords.any { it.lowercase().contains(q) }
+                isCategoryVisibleInMode(item.categoryId, appMode) && (
+                    item.title.lowercase().contains(q) ||
+                    item.description.lowercase().contains(q) ||
+                    item.categoryName.lowercase().contains(q) ||
+                    item.keywords.any { it.lowercase().contains(q) }
+                )
             }
         }
     }
@@ -363,6 +368,10 @@ fun SettingsScreen(
     val loadTTSOnStart by viewModel.loadTTSOnStart.collectAsStateWithLifecycle()
     val codeHighlightEnabled by viewModel.codeHighlightEnabled.collectAsStateWithLifecycle()
     val aiMemoryEnabled by viewModel.aiMemoryEnabled.collectAsStateWithLifecycle()
+    val sensitiveMemoryConsentGranted by viewModel.sensitiveMemoryConsentGranted.collectAsStateWithLifecycle()
+    val showRememberedActivity by viewModel.showRememberedActivity.collectAsStateWithLifecycle()
+    val memoryBiometricLockEnabled by viewModel.memoryBiometricLockEnabled.collectAsStateWithLifecycle()
+    var showSensitiveMemoryConfirm by remember { mutableStateOf(false) }
     val speedModeEnabled by viewModel.speedModeEnabled.collectAsStateWithLifecycle()
     val hardwareTuningEnabled by viewModel.hardwareTuningEnabled.collectAsStateWithLifecycle()
     val hardwareProfile by viewModel.hardwareProfile.collectAsStateWithLifecycle()
@@ -448,9 +457,11 @@ fun SettingsScreen(
             showBottomSearchBar = true
         }
     }
-    LaunchedEffect(selectedCategory) {
+    LaunchedEffect(selectedCategory, appMode) {
         if (selectedCategory == null) {
             showBottomSearchBar = true
+        } else if (!isCategoryVisibleInMode(selectedCategory!!, appMode)) {
+            selectedCategory = null
         }
     }
 
@@ -464,6 +475,8 @@ fun SettingsScreen(
             if (!hideSettingsTopBar) {
                 val topTitle = when (selectedCategory) {
                     "services" -> "Services and models"
+                    "operating_mode" -> "Operating mode"
+                    "memory" -> "Memory"
                     "web_access" -> "Web access"
                     "mcp" -> "MCP servers"
                     "skills" -> "Agent skills"
@@ -471,7 +484,9 @@ fun SettingsScreen(
                     "workspaces" -> "Linux workspaces"
                     "agent_behavior" -> "Agent behavior"
                     "theme" -> "Appearance and theming"
+                    "haptics" -> "Haptics"
                     "chat" -> "Responses and chat"
+                    "live_mode" -> "Live Mode"
                     "hardware" -> "Hardware tuning"
                     "intelligence" -> "Intelligence & tools"
                     "voice" -> "Voice settings"
@@ -506,7 +521,37 @@ fun SettingsScreen(
         }
     ) { padding ->
         val effectivePadding = if (hideSettingsTopBar) PaddingValues(0.dp) else padding
-        val showSiteIcons by viewModel.showSiteIcons.collectAsStateWithLifecycle()
+        val rumbleStyle by viewModel.rumbleStyle.collectAsStateWithLifecycle()
+        val skillsList by viewModel.skillManager.skills.collectAsStateWithLifecycle()
+        val enabledSkillsCount = remember(skillsList) { skillsList.count { it.enabled } }
+        val storageSnapshot by viewModel.storageSnapshot.collectAsStateWithLifecycle()
+        val storageUsedTrailing = remember(storageSnapshot) {
+            when {
+                storageSnapshot.totalAppBytes > 0L -> com.bit.global.formatBytes(storageSnapshot.totalAppBytes)
+                storageSnapshot.isScanning -> "…"
+                else -> null
+            }
+        }
+        val githubConnected by produceState(initialValue = false, key1 = selectedCategory) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    !com.bit.github.GitHubAuthManager.getInstance(context).loadCredential()?.token.isNullOrBlank()
+                }.getOrDefault(false)
+            }
+        }
+        val hapticsTrailing = remember(rumbleStyle.enabled, rumbleStyle.strength) {
+            when {
+                !rumbleStyle.enabled -> "Off"
+                rumbleStyle.strength <= 35 -> "Light"
+                rumbleStyle.strength <= 70 -> "Medium"
+                else -> "Strong"
+            }
+        }
+        val usageCostTrailing by produceState<String?>(initialValue = null, key1 = selectedCategory) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { loadLifetimeUsageCostTrailing() }.getOrNull()
+            }
+        }
 
         Box(
             modifier = Modifier
@@ -533,8 +578,17 @@ fun SettingsScreen(
                         SettingsDashboardPane(
                             activeKey = activePaneKey,
                             appMode = appMode,
-                            showSiteIcons = showSiteIcons,
+                            rumbleEnabled = rumbleStyle.enabled,
+                            hapticsTrailing = hapticsTrailing,
+                            aiMemoryEnabled = aiMemoryEnabled,
+                            sensitiveMemoryConsentGranted = sensitiveMemoryConsentGranted,
+                            showRememberedActivity = showRememberedActivity,
+                            memoryBiometricLockEnabled = memoryBiometricLockEnabled,
                             activeModelTrailing = activeModelTrailing,
+                            skillsCount = enabledSkillsCount,
+                            githubConnected = githubConnected,
+                            storageUsedTrailing = storageUsedTrailing,
+                            usageCostTrailing = usageCostTrailing,
                             mcpConnectedCount = mcpConnectedCount,
                             mcpHasServers = mcpServers.isNotEmpty(),
                             isIgnoringBattery = isIgnoringBattery,
@@ -545,13 +599,18 @@ fun SettingsScreen(
                             searchPillNestedScroll = searchPillNestedScroll,
                             collapseProgress = dashboardCollapse,
                             onSelectCategory = { selectedCategory = it },
-                            onSetAppMode = { mode ->
-                                if (mode == com.bit.data.AppMode.OFFLINE && llmModelViewModel.isApiModelActive()) {
-                                    llmModelViewModel.unloadModel()
+                            onSetAiMemoryEnabled = { viewModel.setAiMemoryEnabled(it) },
+                            onSetSensitiveMemoryConsent = { want ->
+                                if (want && !sensitiveMemoryConsentGranted) {
+                                    showSensitiveMemoryConfirm = true
+                                } else {
+                                    viewModel.setSensitiveMemoryConsent(want)
                                 }
-                                viewModel.setAppMode(mode)
                             },
-                            onSetShowSiteIcons = { viewModel.setShowSiteIcons(it) },
+                            onSetShowRememberedActivity = { viewModel.setShowRememberedActivity(it) },
+                            onSetMemoryBiometricLockEnabled = { viewModel.setMemoryBiometricLockEnabled(it) },
+                            onOpenMemoryFiles = onAiMemoryClick,
+                            onOpenNotesAndDocs = onNotesListClick,
                             onRequestBatteryExemption = {
                                 com.bit.util.OemBatteryUtils.requestBatteryExemption(context)
                             },
@@ -584,12 +643,36 @@ fun SettingsScreen(
                                     highlightedSettingId = highlightedSettingId,
                                     onHighlightConsumed = { highlightedSettingId = null },
                                     onSelectCategory = { selectedCategory = it },
+                                    appMode = appMode,
+                                    onSelectAppMode = { mode ->
+                                        if (mode == com.bit.data.AppMode.OFFLINE && llmModelViewModel.isApiModelActive()) {
+                                            llmModelViewModel.unloadModel()
+                                        }
+                                        viewModel.setAppMode(mode)
+                                    },
+                                    aiMemoryEnabled = aiMemoryEnabled,
+                                    sensitiveMemoryConsentGranted = sensitiveMemoryConsentGranted,
+                                    showRememberedActivity = showRememberedActivity,
+                                    memoryBiometricLockEnabled = memoryBiometricLockEnabled,
+                                    onSetAiMemoryEnabled = { viewModel.setAiMemoryEnabled(it) },
+                                    onSetSensitiveMemoryConsent = { want ->
+                                        if (want && !sensitiveMemoryConsentGranted) {
+                                            showSensitiveMemoryConfirm = true
+                                        } else {
+                                            viewModel.setSensitiveMemoryConsent(want)
+                                        }
+                                    },
+                                    onSetShowRememberedActivity = { viewModel.setShowRememberedActivity(it) },
+                                    onSetMemoryBiometricLockEnabled = { viewModel.setMemoryBiometricLockEnabled(it) },
+                                    onOpenMemoryFiles = onAiMemoryClick,
+                                    onOpenNotesAndDocs = onNotesListClick,
                                     onEditModel = { editorModel = it },
                                     onModelSelected = onModelSelected,
                                     onEmbeddingSetupClick = onEmbeddingSetupClick,
                                     onModelEditor = onModelEditor,
                                     onNavigateToModelStore = onNavigateToModelStore,
                                     onTriggerCredits = { showCredits = true },
+                                    onReplayWelcome = onReplayWelcome,
                                     installedModels = installedModels,
                                     hardwareTuningEnabled = hardwareTuningEnabled,
                                     hardwareProfile = hardwareProfile,
@@ -638,8 +721,17 @@ fun SettingsScreen(
                             SettingsDashboardPane(
                                 activeKey = null,
                                 appMode = appMode,
-                                showSiteIcons = showSiteIcons,
+                                rumbleEnabled = rumbleStyle.enabled,
+                                hapticsTrailing = hapticsTrailing,
+                                aiMemoryEnabled = aiMemoryEnabled,
+                                sensitiveMemoryConsentGranted = sensitiveMemoryConsentGranted,
+                                showRememberedActivity = showRememberedActivity,
+                                memoryBiometricLockEnabled = memoryBiometricLockEnabled,
                                 activeModelTrailing = activeModelTrailing,
+                                skillsCount = enabledSkillsCount,
+                                githubConnected = githubConnected,
+                                storageUsedTrailing = storageUsedTrailing,
+                                usageCostTrailing = usageCostTrailing,
                                 mcpConnectedCount = mcpConnectedCount,
                                 mcpHasServers = mcpServers.isNotEmpty(),
                                 isIgnoringBattery = isIgnoringBattery,
@@ -650,13 +742,18 @@ fun SettingsScreen(
                                 searchPillNestedScroll = searchPillNestedScroll,
                                 collapseProgress = dashboardCollapse,
                                 onSelectCategory = { selectedCategory = it },
-                                onSetAppMode = { mode ->
-                                    if (mode == com.bit.data.AppMode.OFFLINE && llmModelViewModel.isApiModelActive()) {
-                                        llmModelViewModel.unloadModel()
+                                onSetAiMemoryEnabled = { viewModel.setAiMemoryEnabled(it) },
+                                onSetSensitiveMemoryConsent = { want ->
+                                    if (want && !sensitiveMemoryConsentGranted) {
+                                        showSensitiveMemoryConfirm = true
+                                    } else {
+                                        viewModel.setSensitiveMemoryConsent(want)
                                     }
-                                    viewModel.setAppMode(mode)
                                 },
-                                onSetShowSiteIcons = { viewModel.setShowSiteIcons(it) },
+                                onSetShowRememberedActivity = { viewModel.setShowRememberedActivity(it) },
+                                onSetMemoryBiometricLockEnabled = { viewModel.setMemoryBiometricLockEnabled(it) },
+                                onOpenMemoryFiles = onAiMemoryClick,
+                                onOpenNotesAndDocs = onNotesListClick,
                                 onRequestBatteryExemption = {
                                     com.bit.util.OemBatteryUtils.requestBatteryExemption(context)
                                 },
@@ -672,12 +769,36 @@ fun SettingsScreen(
                                 highlightedSettingId = highlightedSettingId,
                                 onHighlightConsumed = { highlightedSettingId = null },
                                 onSelectCategory = { selectedCategory = it },
+                                appMode = appMode,
+                                onSelectAppMode = { mode ->
+                                    if (mode == com.bit.data.AppMode.OFFLINE && llmModelViewModel.isApiModelActive()) {
+                                        llmModelViewModel.unloadModel()
+                                    }
+                                    viewModel.setAppMode(mode)
+                                },
+                                aiMemoryEnabled = aiMemoryEnabled,
+                                sensitiveMemoryConsentGranted = sensitiveMemoryConsentGranted,
+                                showRememberedActivity = showRememberedActivity,
+                                memoryBiometricLockEnabled = memoryBiometricLockEnabled,
+                                onSetAiMemoryEnabled = { viewModel.setAiMemoryEnabled(it) },
+                                onSetSensitiveMemoryConsent = { want ->
+                                    if (want && !sensitiveMemoryConsentGranted) {
+                                        showSensitiveMemoryConfirm = true
+                                    } else {
+                                        viewModel.setSensitiveMemoryConsent(want)
+                                    }
+                                },
+                                onSetShowRememberedActivity = { viewModel.setShowRememberedActivity(it) },
+                                onSetMemoryBiometricLockEnabled = { viewModel.setMemoryBiometricLockEnabled(it) },
+                                onOpenMemoryFiles = onAiMemoryClick,
+                                onOpenNotesAndDocs = onNotesListClick,
                                 onEditModel = { editorModel = it },
                                 onModelSelected = onModelSelected,
                                 onEmbeddingSetupClick = onEmbeddingSetupClick,
                                 onModelEditor = onModelEditor,
                                 onNavigateToModelStore = onNavigateToModelStore,
                                 onTriggerCredits = { showCredits = true },
+                                onReplayWelcome = onReplayWelcome,
                                 installedModels = installedModels,
                                 hardwareTuningEnabled = hardwareTuningEnabled,
                                 hardwareProfile = hardwareProfile,
@@ -723,6 +844,7 @@ fun SettingsScreen(
                 visible = isSearching,
                 searchQuery = searchQuery,
                 searchResults = searchResults,
+                appMode = appMode,
                 settingsBackdrop = settingsBackdrop,
                 reduceMotion = reduceMotion,
                 onQueryChange = { searchQuery = it },
@@ -734,7 +856,7 @@ fun SettingsScreen(
                     highlightedSettingId = result.id
                     when (result.categoryId) {
                         "learn" -> onLearnClick()
-                        "dashboard_privacy", "background_runtime" -> selectedCategory = null
+                        "background_runtime" -> selectedCategory = null
                         else -> selectedCategory = result.categoryId
                     }
                     searchQuery = ""
@@ -773,6 +895,33 @@ fun SettingsScreen(
             onDismiss = { showCredits = false }
         )
     }
+
+    if (showSensitiveMemoryConfirm) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showSensitiveMemoryConfirm = false },
+            title = { Text("Include sensitive topics?") },
+            text = {
+                Text(
+                    "Health, finance, legal, and relationship memories stay private and encrypted on this device under sensitive/. Turn this on only if you want BIT to store them."
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        viewModel.setSensitiveMemoryConsent(true)
+                        showSensitiveMemoryConfirm = false
+                    }
+                ) {
+                    Text("Allow")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showSensitiveMemoryConfirm = false }) {
+                    Text("Keep off")
+                }
+            }
+        )
+    }
 }
 
 
@@ -790,7 +939,12 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection
             com.bit.ui.components.TurboWarningDialog(
                 onConfirm = {
                     pendingTurbo = false
-                    viewModel.setApprovalMode(com.bit.agent.approval.ApprovalMode.TURBO)
+                    com.bit.ui.components.TurboBiometricAuth.requireTurboApproval(
+                        context = context,
+                        onApproved = {
+                            viewModel.setApprovalMode(com.bit.agent.approval.ApprovalMode.TURBO)
+                        }
+                    )
                 },
                 onDismiss = {
                     pendingTurbo = false
@@ -798,13 +952,9 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            // ── Approval & Safety Mode ──
-            GlassSectionCard(
-                title = "Approval & Safety Mode",
-                icon = androidx.compose.material.icons.Icons.Outlined.Shield,
-                description = "Control tool execution permissions and confirmation prompts"
-            ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            AppleSectionHeader("Approval & Safety Mode")
+            AppleSettingsCard {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -862,14 +1012,60 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection
                 }
             }
 
+            // ── Tool Access (Agent) ──
+            val toolAccessMode by viewModel.toolAccessMode.collectAsStateWithLifecycle()
+            AppleSectionHeader("Tool access")
+            AppleSettingsCard {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    com.bit.data.ToolAccessMode.entries.forEach { access ->
+                        val selected = (toolAccessMode == access)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = selected,
+                                    onClick = {
+                                        haptics.selection()
+                                        viewModel.setToolAccessMode(access)
+                                    }
+                                )
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = {
+                                    haptics.selection()
+                                    viewModel.setToolAccessMode(access)
+                                }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = access.label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = access.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // ── Queued Messages (Apple Segmented Control) ──
             var showShortcutsDialog by remember { mutableStateOf(false) }
 
-            GlassSectionCard(
-                title = "Queued messages",
-                icon = androidx.compose.material.icons.Icons.Outlined.Tune,
-                description = "Configure when follow-up messages are sent."
-            ) {
+            AppleSectionHeader("Queued messages")
+            AppleSettingsCard {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -968,11 +1164,8 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection
             val projectPrefixes = remember(prefixVersion, wsRootDir) {
                 com.bit.agent.loop.ProjectCommandApprovalStore.loadAllowedPrefixes(wsRootDir).toList()
             }
-            GlassSectionCard(
-                title = "Permissions",
-                icon = androidx.compose.material.icons.Icons.Outlined.Shield,
-                description = "Remembered tool and terminal command permissions"
-            ) {
+            AppleSectionHeader("Remembered permissions")
+            AppleSettingsCard {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (sessionGrantsMap.isEmpty() && projectPrefixes.isEmpty()) {
                         Text(
@@ -1053,11 +1246,8 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection
 
             // ── Tool Budget ──
             val maxToolCalls by viewModel.maxToolCallsPerRun.collectAsStateWithLifecycle()
-            GlassSectionCard(
-                title = "Tool Budget",
-                icon = androidx.compose.material.icons.Icons.Outlined.Tune,
-                description = "Maximum tool calls allowed per run before auto-checkpointing"
-            ) {
+            AppleSectionHeader("Tool budget")
+            AppleSettingsCard {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1083,7 +1273,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    Slider(
+                    com.bit.ui.components.BitSlider(
                         value = maxToolCalls.toFloat(),
                         onValueChange = { viewModel.setMaxToolCallsPerRun(it.toInt()) },
                         valueRange = 20f..300f,
@@ -1104,23 +1294,24 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.notificationsSection
         val hasOsPermission = remember {
             mutableStateOf(com.bit.notification.NotificationHelper.hasPermission(context))
         }
+        val liveUpdateState = remember {
+            mutableStateOf(com.bit.notification.LiveUpdateSupport.liveUpdateState(context))
+        }
         val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
         androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                 if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                     hasOsPermission.value = com.bit.notification.NotificationHelper.hasPermission(context)
+                    liveUpdateState.value = com.bit.notification.LiveUpdateSupport.liveUpdateState(context)
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            GlassSectionCard(
-                title = "System permission",
-                icon = Icons.Outlined.Notifications,
-                description = "BIT keeps alerts quiet while you are already viewing that chat."
-            ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            AppleSectionHeader("System permission")
+            AppleSettingsCard {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1152,11 +1343,8 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.notificationsSection
                 }
             }
 
-            GlassSectionCard(
-                title = "Alert categories",
-                icon = Icons.Outlined.Shield,
-                description = "Choose which events notify you outside an open chat."
-            ) {
+            AppleSectionHeader("Alert categories")
+            AppleSettingsCard {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     NotificationToggleRow(
                         title = "Approvals & questions",
@@ -1188,11 +1376,8 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.notificationsSection
                 }
             }
 
-            GlassSectionCard(
-                title = "Lock screen privacy",
-                icon = Icons.Outlined.Info,
-                description = "By default, lock screen notifications say \"BIT needs your approval\" without exposing chat content."
-            ) {
+            AppleSectionHeader("Lock screen privacy")
+            AppleSettingsCard {
                 Column(modifier = Modifier.padding(16.dp)) {
                     NotificationToggleRow(
                         title = "Show chat previews on lock screen",
@@ -1200,6 +1385,79 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.notificationsSection
                         checked = prefs.showLockscreenPreview,
                         onCheckedChange = viewModel::setNotifLockscreenPreview
                     )
+                }
+            }
+
+            AppleSectionHeader("Live status pill (Android 16+)")
+            AppleSettingsCard {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.BAKLAVA) {
+                        Text(
+                            text = "Live activities",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = com.bit.notification.LiveUpdateSupport.LiveUpdateState.UNSUPPORTED.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        val vendor = remember { com.bit.notification.LiveUpdateSupport.liveUpdateVendor }
+                        val deviceName = remember { com.bit.notification.LiveUpdateSupport.liveUpdateDeviceName() }
+                        val state = liveUpdateState.value
+                        NotificationToggleRow(
+                            title = "Live activities",
+                            subtitle = "Keep the current agent run visible in the status bar, lock screen, and live activity pill",
+                            checked = prefs.liveUpdatesEnabled,
+                            onCheckedChange = viewModel::setNotifLiveUpdates
+                        )
+                        Text(
+                            text = "$deviceName · ${vendor.label}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val tint = when (state) {
+                                com.bit.notification.LiveUpdateSupport.LiveUpdateState.READY -> MaterialTheme.colorScheme.primary
+                                com.bit.notification.LiveUpdateSupport.LiveUpdateState.BLOCKED -> MaterialTheme.colorScheme.error
+                                com.bit.notification.LiveUpdateSupport.LiveUpdateState.UNSUPPORTED -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(tint, CircleShape)
+                            )
+                            Text(
+                                text = state.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tint
+                            )
+                        }
+                        Text(
+                            text = vendor.steps,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "The pill promotes only while the agent is actively working, and surfaces Approve / Deny when a run waits on you. Idle background services are never promoted.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        androidx.compose.material3.TextButton(
+                            onClick = { com.bit.notification.LiveUpdateSupport.openLiveUpdateSettings(context) },
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Text("Open live update settings")
+                        }
+                    }
                 }
             }
         }

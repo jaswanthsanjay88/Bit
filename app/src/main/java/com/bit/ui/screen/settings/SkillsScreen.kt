@@ -52,14 +52,39 @@ import com.bit.skills.SkillMarketplaceListing
 import com.bit.skills.InstallCommands
 import com.bit.skills.InstallCommandResult
 import com.bit.models.SkillType
+import com.bit.ui.components.DesignTokens
+import com.bit.ui.components.GetButton
+import com.bit.ui.components.GetButtonState
 import com.bit.ui.components.ItemPosition
 import com.bit.ui.components.PhysicsSwipeToDelete
 import com.bit.ui.icons.TnIcons
+import com.bit.ui.motion.LocalBitMotionPolicy
 import com.bit.ui.theme.LocalBitHaptics
 import com.bit.util.SkillExportImport
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+
+data class SkillInstallStatus(
+    val progress: Float? = null,
+    val statusText: String = "Connecting…"
+)
+
+internal fun resolveSkillActionButtonState(
+    isInstalled: Boolean,
+    installStatus: SkillInstallStatus?
+): GetButtonState = when {
+    isInstalled -> GetButtonState.Installed
+    installStatus?.progress != null -> GetButtonState.Downloading(installStatus.progress.coerceIn(0f, 1f))
+    installStatus != null -> GetButtonState.Processing
+    else -> GetButtonState.Available
+}
 
 
 
@@ -98,6 +123,66 @@ fun SkillsScreen(
     var marketplaceSearchResults by remember { mutableStateOf<List<SkillMarketplaceListing>>(emptyList()) }
     var isLoadingMarketplace by remember { mutableStateOf(false) }
     var selectedMarketplaceListing by remember { mutableStateOf<SkillMarketplaceListing?>(null) }
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+    var installingSkills by remember { mutableStateOf<Map<String, SkillInstallStatus>>(emptyMap()) }
+    val installJobs = remember { mutableMapOf<String, Job>() }
+
+    fun cancelMarketplaceInstall(listingId: String) {
+        installJobs.remove(listingId)?.cancel()
+        installingSkills = installingSkills - listingId
+    }
+
+    fun startMarketplaceInstall(listing: SkillMarketplaceListing) {
+        if (listing.id in installingSkills) return
+        val startedAtMs = android.os.SystemClock.elapsedRealtime()
+        installingSkills = installingSkills + (listing.id to SkillInstallStatus(progress = null, statusText = "Connecting…"))
+        val job = coroutineScope.launch {
+            try {
+                val res = SkillMarketplaceCatalog.installListing(
+                    context = context,
+                    listing = listing,
+                    skillManager = skillManager,
+                    onProgress = { progress, status ->
+                        if (!isActive) throw CancellationException()
+                        launch(Dispatchers.Main) {
+                            if (isActive && listing.id in installJobs) {
+                                installingSkills = installingSkills + (listing.id to SkillInstallStatus(progress, status))
+                            }
+                        }
+                    }
+                )
+                when (res) {
+                    is InstallCommandResult.SkillResult -> {
+                        val elapsedMs = android.os.SystemClock.elapsedRealtime() - startedAtMs
+                        if (!reduceMotion && elapsedMs < 360L) {
+                            installingSkills = installingSkills + (listing.id to SkillInstallStatus(0.78f, "Installing…"))
+                            delay(160L)
+                            installingSkills = installingSkills + (listing.id to SkillInstallStatus(1f, "Installed"))
+                            delay(120L)
+                        }
+                        installingSkills = installingSkills - listing.id
+                        installJobs.remove(listing.id)
+                        bitHaptics.success()
+                        Toast.makeText(context, res.installMessage, Toast.LENGTH_SHORT).show()
+                    }
+                    is InstallCommandResult.Error -> {
+                        installingSkills = installingSkills - listing.id
+                        installJobs.remove(listing.id)
+                        bitHaptics.thud()
+                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                    }
+                    else -> {
+                        installingSkills = installingSkills - listing.id
+                        installJobs.remove(listing.id)
+                    }
+                }
+            } catch (_: CancellationException) {
+                installingSkills = installingSkills - listing.id
+                installJobs.remove(listing.id)
+            }
+        }
+        installJobs[listing.id] = job
+    }
 
     // Command state (strongly typed explicit state machine)
     var commandInput by remember { mutableStateOf("") }
@@ -862,22 +947,9 @@ fun SkillsScreen(
                             SkillMarketplaceCard(
                                 listing = listing,
                                 isInstalled = isInstalled,
-                                onInstall = {
-                                    coroutineScope.launch {
-                                        val res = SkillMarketplaceCatalog.installListing(context, listing, skillManager)
-                                        when (res) {
-                                            is InstallCommandResult.SkillResult -> {
-                                                bitHaptics.success()
-                                                Toast.makeText(context, res.installMessage, Toast.LENGTH_SHORT).show()
-                                            }
-                                            is InstallCommandResult.Error -> {
-                                                bitHaptics.thud()
-                                                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                                            }
-                                            else -> {}
-                                        }
-                                    }
-                                },
+                                installStatus = installingSkills[listing.id],
+                                onInstall = { startMarketplaceInstall(listing) },
+                                onCancelInstall = { cancelMarketplaceInstall(listing.id) },
                                 onClick = {
                                     bitHaptics.pop()
                                     selectedMarketplaceListing = listing
@@ -1254,24 +1326,10 @@ fun SkillsScreen(
         SkillMarketplaceDetailSheet(
             listing = listing,
             isInstalled = skills.any { it.name.equals(listing.name, ignoreCase = true) || it.id.contains(listing.id) },
+            installStatus = installingSkills[listing.id],
             onDismiss = { selectedMarketplaceListing = null },
-            onInstall = {
-                coroutineScope.launch {
-                    val res = SkillMarketplaceCatalog.installListing(context, listing, skillManager)
-                    selectedMarketplaceListing = null
-                    when (res) {
-                        is InstallCommandResult.SkillResult -> {
-                            bitHaptics.success()
-                            Toast.makeText(context, res.installMessage, Toast.LENGTH_SHORT).show()
-                        }
-                        is InstallCommandResult.Error -> {
-                            bitHaptics.thud()
-                            Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                        }
-                        else -> {}
-                    }
-                }
-            }
+            onInstall = { startMarketplaceInstall(listing) },
+            onCancelInstall = { cancelMarketplaceInstall(listing.id) }
         )
     }
 }
@@ -1359,7 +1417,7 @@ fun SkillCard(
                 }
             }
 
-            Switch(
+            com.bit.ui.components.BitSwitch(
                 checked = skill.enabled,
                 onCheckedChange = {
                     bitHaptics.selection()
@@ -1545,7 +1603,7 @@ fun SkillDetailSheet(
                     }
                 }
 
-                Switch(
+                com.bit.ui.components.BitSwitch(
                     checked = skill.enabled,
                     onCheckedChange = {
                         bitHaptics.selection()
@@ -1842,7 +1900,7 @@ fun SkillEditorSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Switch(
+                com.bit.ui.components.BitSwitch(
                     checked = enabled,
                     onCheckedChange = { enabled = it }
                 )
@@ -1982,7 +2040,9 @@ private fun ImportSkillUrlDialog(
 fun SkillMarketplaceCard(
     listing: SkillMarketplaceListing,
     isInstalled: Boolean,
+    installStatus: SkillInstallStatus? = null,
     onInstall: () -> Unit,
+    onCancelInstall: () -> Unit = {},
     onClick: () -> Unit
 ) {
     Card(
@@ -2067,24 +2127,42 @@ fun SkillMarketplaceCard(
                     }
                 }
 
-                if (isInstalled) {
-                    FilledTonalButton(
-                        onClick = {},
-                        enabled = false,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                val actionButtonState = resolveSkillActionButtonState(
+                    isInstalled = isInstalled,
+                    installStatus = installStatus
+                )
+                GetButton(
+                    state = actionButtonState,
+                    modelName = listing.name,
+                    onGet = onInstall,
+                    onCancel = onCancelInstall,
+                    availableLabel = "Install",
+                    canCancelProcessing = true
+                )
+            }
+
+            AnimatedVisibility(visible = installStatus != null && !isInstalled) {
+                installStatus?.let { status ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Installed", style = MaterialTheme.typography.labelSmall)
-                    }
-                } else {
-                    Button(
-                        onClick = onInstall,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                    ) {
-                        Text("Install", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            text = status.statusText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        status.progress?.let { frac ->
+                            Text(
+                                text = "${(frac.coerceIn(0f, 1f) * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
             }
@@ -2159,8 +2237,10 @@ fun SkillMarketplaceCard(
 fun SkillMarketplaceDetailSheet(
     listing: SkillMarketplaceListing,
     isInstalled: Boolean,
+    installStatus: SkillInstallStatus? = null,
     onDismiss: () -> Unit,
-    onInstall: () -> Unit
+    onInstall: () -> Unit,
+    onCancelInstall: () -> Unit = {}
 ) {
     val isValidManifest = listing.name.isNotBlank() &&
         (listing.instructions.isNotBlank() || !listing.repoUrl.isNullOrBlank() || !listing.npmPackage.isNullOrBlank())
@@ -2361,19 +2441,57 @@ fun SkillMarketplaceDetailSheet(
             if (isInstalled) {
                 FilledTonalButton(
                     onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                    shape = DesignTokens.CapsuleShape
                 ) {
                     Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Already Installed")
+                    Text("Installed")
+                }
+            } else if (installStatus != null) {
+                val sheetBtnState = resolveSkillActionButtonState(
+                    isInstalled = false,
+                    installStatus = installStatus
+                )
+                Surface(
+                    shape = DesignTokens.CapsuleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val pctText = installStatus.progress?.let { " ${(it.coerceIn(0f, 1f) * 100).toInt()}%" }.orEmpty()
+                        Text(
+                            text = "${installStatus.statusText}$pctText",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GetButton(
+                            state = sheetBtnState,
+                            modelName = listing.name,
+                            onGet = {},
+                            onCancel = onCancelInstall,
+                            canCancelProcessing = true
+                        )
+                    }
                 }
             } else {
                 Button(
                     onClick = onInstall,
                     enabled = isValidManifest,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                    shape = DesignTokens.CapsuleShape
                 ) {
                     Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))

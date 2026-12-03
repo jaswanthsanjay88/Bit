@@ -519,7 +519,7 @@ private fun AudioPlayerViewer(file: File) {
             ) {
                 Text(file.name, style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
                 val maxMs = durationMs.coerceAtLeast(1L).toFloat()
-                Slider(
+                com.bit.ui.components.BitSlider(
                     value = (positionMs.toFloat() / maxMs).coerceIn(0f, 1f),
                     onValueChange = { frac ->
                         val target = (frac * maxMs).toLong()

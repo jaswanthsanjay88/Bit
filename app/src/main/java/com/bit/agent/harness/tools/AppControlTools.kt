@@ -149,11 +149,26 @@ class AppSettingsChangeTool(
                 properties = mapOf(
                     "changes" to ToolProperty(
                         type = "array",
-                        description = "Array of {key, value} objects using keys from app_settings_find"
+                        description = "Array of {key, value} objects using keys from app_settings_find",
+                        items = ToolProperty(
+                            type = "object",
+                            description = "Setting change entry",
+                            properties = mapOf(
+                                "key" to ToolProperty(type = "string", description = "Settings key"),
+                                "value" to ToolProperty(type = "string", description = "New setting value")
+                            ),
+                            required = listOf("key", "value")
+                        )
                     ),
                     "create_palette" to ToolProperty(
                         type = "object",
-                        description = "Optional {name, primary, secondary, tertiary} palette hex definition"
+                        description = "Optional {name, primary, secondary, tertiary} palette hex definition",
+                        properties = mapOf(
+                            "name" to ToolProperty(type = "string", description = "Palette name"),
+                            "primary" to ToolProperty(type = "string", description = "Primary hex color"),
+                            "secondary" to ToolProperty(type = "string", description = "Secondary hex color"),
+                            "tertiary" to ToolProperty(type = "string", description = "Tertiary hex color")
+                        )
                     )
                 ),
                 required = emptyList()

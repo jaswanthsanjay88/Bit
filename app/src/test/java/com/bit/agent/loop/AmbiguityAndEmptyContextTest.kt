@@ -156,13 +156,13 @@ class AmbiguityAndEmptyContextTest {
         assertFalse(remainingNames.contains("git_status"))
         assertFalse(remainingNames.contains("read_document"))
         assertFalse(remainingNames.contains("read_semantic_document"))
-        assertFalse(remainingNames.contains("list_memory_files"))
 
-        // Non-workspace tools MUST be preserved
+        // Non-workspace & Round 3 P0-1 always-exposed core tools MUST be preserved
         assertTrue(remainingNames.contains("web_search"))
         assertTrue(remainingNames.contains("web_fetch"))
         assertTrue(remainingNames.contains("get_time"))
         assertTrue(remainingNames.contains("ask_user"))
+        assertTrue(remainingNames.contains("list_memory_files"))
     }
 
     @Test

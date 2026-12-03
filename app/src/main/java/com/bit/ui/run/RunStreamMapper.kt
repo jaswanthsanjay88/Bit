@@ -128,7 +128,19 @@ object RunStreamMapper {
             val stepId = chainStep.toolCallId ?: "${runId}_persisted_$idx"
             val formatted = formatChainStep(chainStep, id = stepId)
             rawDetailSteps.add(formatted)
-            rawItems.add(stepToStreamItem(chainStep.toolName, chainStep.args, chainStep.result, chainStep.executionTimeMs, if (chainStep.success) ActionStatus.Done else ActionStatus.Failed, stepId))
+            rawItems.add(
+                stepToStreamItem(
+                    tool = chainStep.toolName,
+                    rawArgs = chainStep.args,
+                    output = chainStep.result,
+                    durationMs = chainStep.executionTimeMs,
+                    status = if (chainStep.success) ActionStatus.Done else ActionStatus.Failed,
+                    id = stepId,
+                    startedAtMs = chainStep.startedAtMs,
+                    endedAtMs = chainStep.endedAtMs,
+                    exitCode = chainStep.exitCode
+                )
+            )
         }
 
         if (resumedCountFromInternal > 0) {
@@ -167,7 +179,9 @@ object RunStreamMapper {
                                 text = cleanThought,
                                 durationSec = thinkSec,
                                 isStreaming = seg.isLive && isGenerating,
-                                tokens = tokens
+                                tokens = tokens,
+                                startedAtMs = seg.timestamp,
+                                endedAtMs = seg.timestamp + (thinkSec * 1000L)
                             )
                         )
                     }
@@ -188,14 +202,15 @@ object RunStreamMapper {
                         // Emit each paragraph separately so narration never blobs together across steps
                         val paragraphs = text.split(Regex("""\n{2,}""")).map { it.trim() }.filter { it.isNotEmpty() }
                         if (paragraphs.size <= 1) {
-                            rawItems.add(RunStreamItem.Intent(id = seg.id, text = text, isLive = seg.isLive && isGenerating))
+                            rawItems.add(RunStreamItem.Intent(id = seg.id, text = text, isLive = seg.isLive && isGenerating, timestampMs = seg.timestamp))
                         } else {
                             paragraphs.forEachIndexed { pIdx, para ->
                                 rawItems.add(
                                     RunStreamItem.Intent(
                                         id = "${seg.id}_p$pIdx",
                                         text = para,
-                                        isLive = seg.isLive && isGenerating && pIdx == paragraphs.lastIndex
+                                        isLive = seg.isLive && isGenerating && pIdx == paragraphs.lastIndex,
+                                        timestampMs = seg.timestamp
                                     )
                                 )
                             }
@@ -213,6 +228,8 @@ object RunStreamMapper {
                     }
                     val toolStep = turnUi?.steps?.firstOrNull { it.id == seg.id }
                     val durMs = toolStep?.durationMs ?: 0L
+                    val startedMs = toolStep?.startedAt ?: seg.timestamp
+                    val endedMs = toolStep?.endedAt ?: if (durMs > 0L) startedMs + durMs else startedMs
                     val st = toActionStatus(seg.status)
                     rawDetailSteps.add(
                         formatRawStep(
@@ -224,7 +241,18 @@ object RunStreamMapper {
                             durationMs = durMs
                         )
                     )
-                    rawItems.add(stepToStreamItem(seg.tool, seg.args, seg.output ?: toolStep?.summary, durMs, st, seg.id))
+                    rawItems.add(
+                        stepToStreamItem(
+                            tool = seg.tool,
+                            rawArgs = seg.args,
+                            output = seg.output ?: toolStep?.summary,
+                            durationMs = durMs,
+                            status = st,
+                            id = seg.id,
+                            startedAtMs = startedMs,
+                            endedAtMs = endedMs
+                        )
+                    )
                     // Batch siblings within the same tool-batch leave sawIntentSinceLastAction valid; only commentary/approval resets.
                     val nextIsCommentaryOrApproval = i + 1 < segments.size && (segments[i + 1] is TurnSegment.Commentary || segments[i + 1] is TurnSegment.Status)
                     if (nextIsCommentaryOrApproval) sawIntentSinceLastAction = false
@@ -239,6 +267,8 @@ object RunStreamMapper {
                     }
                     val toolStep = turnUi?.steps?.firstOrNull { it.id == seg.id }
                     val durMs = toolStep?.durationMs ?: 0L
+                    val startedMs = toolStep?.startedAt ?: seg.timestamp
+                    val endedMs = toolStep?.endedAt ?: if (durMs > 0L) startedMs + durMs else startedMs
                     val st = toActionStatus(seg.status)
                     val args = toolStep?.rawArgs?.takeIf { it.isNotBlank() } ?: """{"path":"${seg.path}"}"""
                     val toolName = toolStep?.tool?.takeIf { it.isNotBlank() } ?: if (seg.operation == "edit") "edit_file" else "write_file"
@@ -252,7 +282,18 @@ object RunStreamMapper {
                             durationMs = durMs
                         )
                     )
-                    rawItems.add(stepToStreamItem(toolName, args, toolStep?.summary, durMs, st, seg.id))
+                    rawItems.add(
+                        stepToStreamItem(
+                            tool = toolName,
+                            rawArgs = args,
+                            output = toolStep?.summary,
+                            durationMs = durMs,
+                            status = st,
+                            id = seg.id,
+                            startedAtMs = startedMs,
+                            endedAtMs = endedMs
+                        )
+                    )
                 }
                 is TurnSegment.Status -> {
                     val isStop = seg.message.contains("Stopped", ignoreCase = true)
@@ -356,15 +397,17 @@ object RunStreamMapper {
                     else -> SubagentRunStatus.Done
                 }
                 val elapsed = (((sub.endedAtMs ?: nowMs) - sub.startedAtMs).coerceAtLeast(0L)) / 1000L
-                val title = sub.missionPrompt.trim().lines().firstOrNull { it.isNotBlank() }?.take(72)
-                    ?.ifBlank { sub.role } ?: sub.role
+                val title = sub.name.trim().ifBlank { sub.role }
                 rawItems.add(
                     RunStreamItem.SubAgent(
                         id = "${runId}_subagent_${sub.id}",
                         sessionId = sub.id,
                         title = title,
                         status = st,
-                        elapsedSec = elapsed
+                        elapsedSec = elapsed,
+                        role = sub.role,
+                        shapeId = sub.shapeId,
+                        colorId = sub.colorId
                     )
                 )
             }
@@ -411,9 +454,19 @@ object RunStreamMapper {
         val lastPersistedMetrics = priorAssistantMessages.lastOrNull()?.decodingMetrics
         val summary = if (!isGenerating && effectiveApproval == null && (compacted.isNotEmpty() || fileChanges.isNotEmpty())) {
             val totalStepCount = rawDetailSteps.size.coerceAtLeast(if (compacted.any { it is RunStreamItem.Thinking }) 1 else 0)
+            val durSec = activityState.elapsedSec.coerceAtLeast(1L)
+            val tree = ExecutionTreeBuilder.build(
+                runId = runId,
+                rawItems = rawItems,
+                subagentSessions = subagentSessions,
+                durationSec = durSec,
+                stepCount = totalStepCount,
+                isLiveRun = isGenerating,
+                stoppedCause = turnUi?.stopReason?.takeIf { isCancelledByUser || it.isNotBlank() }
+            )
             RunStreamItem.Summary(
                 id = "${runId}_summary",
-                durationSec = activityState.elapsedSec.coerceAtLeast(1L),
+                durationSec = durSec,
                 stepCount = totalStepCount,
                 filesChangedCount = fileChanges.count { !it.isDirectory },
                 primaryViewable = detectPrimaryViewable(fileChanges, streamingAnswer),
@@ -423,7 +476,10 @@ object RunStreamMapper {
                 wasStopped = isCancelledByUser,
                 totalTokens = lastPersistedMetrics?.totalTokens ?: 0,
                 tokensPerSec = lastPersistedMetrics?.tokensPerSecond ?: activityState.tokensPerSecond,
-                cachedTokens = lastPersistedMetrics?.cachedTokens ?: 0
+                cachedTokens = lastPersistedMetrics?.cachedTokens ?: 0,
+                executionTree = tree,
+                failureHint = tree.failureHint,
+                stoppedCause = tree.stoppedCause
             )
         } else null
 
@@ -459,7 +515,8 @@ object RunStreamMapper {
      */
     fun mapCompletedGroup(
         group: TranscriptGroup,
-        hasSnapshot: Boolean
+        hasSnapshot: Boolean,
+        subagentSessions: List<com.bit.agent.harness.engine.SubagentSessionBus.LiveSubagent> = emptyList()
     ): MappedRunStream {
         val assistants = group.assistantMessages
         if (assistants.isEmpty() && group.internalNoticesCount == 0) {
@@ -538,7 +595,10 @@ object RunStreamMapper {
                         output = s.result,
                         durationMs = s.executionTimeMs,
                         status = if (s.success) ActionStatus.Done else ActionStatus.Failed,
-                        id = stepId
+                        id = stepId,
+                        startedAtMs = s.startedAtMs.takeIf { it > 0L } ?: msg.timestamp,
+                        endedAtMs = s.endedAtMs.takeIf { it > 0L } ?: (msg.timestamp + s.executionTimeMs),
+                        exitCode = s.exitCode
                     )
                 )
             }
@@ -592,10 +652,28 @@ object RunStreamMapper {
         val lastMetrics = lastAssistant?.decodingMetrics
 
         val summary = if (hasActivity) {
+            val totalStepsCount = rawDetailSteps.size.coerceAtLeast(if (combinedReasoning.isNotBlank()) 1 else 0)
+            val stoppedMsg = if (wasStopped || wasFailed) {
+                lastAssistant?.agentSummary?.takeIf { it.isNotBlank() }
+                    ?: when (lastExecStatus) {
+                        is MessageExecutionStatus.Failed -> lastExecStatus.reason.takeIf { it.isNotBlank() }
+                        is MessageExecutionStatus.Cancelled -> "Stopped at step ${totalStepsCount.coerceAtLeast(1)}: stopped by user"
+                        else -> null
+                    }
+            } else null
+            val tree = ExecutionTreeBuilder.build(
+                runId = group.id,
+                rawItems = rawItems,
+                subagentSessions = subagentSessions,
+                durationSec = durationSec,
+                stepCount = totalStepsCount,
+                isLiveRun = false,
+                stoppedCause = stoppedMsg
+            )
             RunStreamItem.Summary(
                 id = "${group.id}_summary",
                 durationSec = durationSec,
-                stepCount = rawDetailSteps.size.coerceAtLeast(if (combinedReasoning.isNotBlank()) 1 else 0),
+                stepCount = totalStepsCount,
                 filesChangedCount = fileChanges.count { !it.isDirectory },
                 primaryViewable = detectPrimaryViewable(fileChanges, combinedAnswer),
                 hasSnapshot = hasSnapshot,
@@ -604,7 +682,10 @@ object RunStreamMapper {
                 wasStopped = wasStopped,
                 totalTokens = lastMetrics?.totalTokens ?: 0,
                 tokensPerSec = lastMetrics?.tokensPerSecond ?: 0f,
-                cachedTokens = lastMetrics?.cachedTokens ?: 0
+                cachedTokens = lastMetrics?.cachedTokens ?: 0,
+                executionTree = tree,
+                failureHint = tree.failureHint,
+                stoppedCause = tree.stoppedCause
             )
         } else null
 
@@ -930,7 +1011,10 @@ object RunStreamMapper {
         output: String?,
         durationMs: Long,
         status: ActionStatus,
-        id: String
+        id: String,
+        startedAtMs: Long = 0L,
+        endedAtMs: Long = 0L,
+        exitCode: Int? = null
     ): RunStreamItem {
         val norm = tool.lowercase().trim()
         val json = runCatching { JSONObject(rawArgs) }.getOrNull()
@@ -969,7 +1053,10 @@ object RunStreamMapper {
                 outputSummary = formatted.resultSummaryForEdit(added, removed, status),
                 status = status,
                 elapsedLabel = formatDurationMs(durationMs),
-                isNewFile = isNew
+                isNewFile = isNew,
+                durationMs = durationMs,
+                startedAtMs = startedAtMs,
+                endedAtMs = endedAtMs
             )
         }
 
@@ -980,7 +1067,7 @@ object RunStreamMapper {
         val fileSizeLabel = if (formatted.kind == ActionKind.FileRead) {
             extractFileSizeLabel(formatted.filePath, output)
         } else null
-        val cmdExit = if (formatted.kind == ActionKind.Terminal) extractCommandExitCode(output) else null
+        val cmdExit = exitCode ?: if (formatted.kind == ActionKind.Terminal) extractCommandExitCode(output) else null
         return RunStreamItem.Action(
             id = id,
             kind = formatted.kind,
@@ -997,7 +1084,9 @@ object RunStreamMapper {
             commandExitCode = cmdExit,
             isImageGen = isImgGen,
             imagePreviewPath = if (isImgGen) shots.firstOrNull() else null,
-            fileSizeLabel = fileSizeLabel
+            fileSizeLabel = fileSizeLabel,
+            startedAtMs = startedAtMs,
+            endedAtMs = endedAtMs
         )
     }
 

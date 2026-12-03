@@ -13,8 +13,10 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +48,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
@@ -54,18 +59,24 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -89,6 +100,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -116,11 +128,15 @@ import com.bit.ui.components.LargePageTitle
 import com.bit.ui.components.LocalBackdrop
 import com.bit.ui.components.rememberCollapseProgress
 import com.bit.ui.icons.TnIcons
+import com.bit.ui.theme.AppearancePrefs
+import com.bit.ui.theme.BitTheme
+import com.bit.ui.theme.ColorMode
 import com.bit.ui.theme.DesignStyle
 import com.bit.ui.theme.LocalBitHaptics
 import com.bit.ui.theme.LocalDesignStyle
 import com.bit.ui.theme.MapleMonoFontFamily
 import com.bit.ui.theme.extendedColors
+import com.bit.ui.theme.findBitPresetTheme
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.delay
@@ -143,6 +159,7 @@ fun AutomationsScreen(
     onBackClick: () -> Unit,
     onOpenChat: (String) -> Unit,
     workspaceRepository: WorkspaceRepository? = null,
+    initialTaskId: String? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -178,11 +195,23 @@ fun AutomationsScreen(
         }
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Tasks, 1 = History
     var showEditor by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<AutomationTask?>(null) }
+    var runsSheetTask by remember { mutableStateOf<AutomationTask?>(null) }
     var showPermissionsSheet by remember { mutableStateOf(false) }
     var blockedDetailEntry by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var deleteConfirmTask by remember { mutableStateOf<AutomationTask?>(null) }
+    var handledInitialTask by remember(initialTaskId) { mutableStateOf(false) }
+
+    LaunchedEffect(initialTaskId, tasks, handledInitialTask) {
+        if (!handledInitialTask && !initialTaskId.isNullOrBlank() && tasks.isNotEmpty() && !showEditor) {
+            tasks.firstOrNull { it.id == initialTaskId }?.let { match ->
+                handledInitialTask = true
+                editingTask = match
+                showEditor = true
+            }
+        }
+    }
 
     val powerManager = remember(context) { context.getSystemService(Context.POWER_SERVICE) as? PowerManager }
     val isBatteryOptimized = remember(context, now) {
@@ -297,75 +326,115 @@ fun AutomationsScreen(
                         }
                     }
 
-                    // Apple Segmented Pill Switcher (Tasks | History)
-                    item(key = "automations_segments") {
-                        AppleSegmentedPill(
-                            tabs = listOf("Tasks (${tasks.size})", "History (${history.size})"),
-                            selectedIndex = selectedTab,
-                            isGlass = isGlass,
-                            onSelect = {
-                                haptics.selection()
-                                selectedTab = it
-                            }
-                        )
-                    }
-
-                    if (selectedTab == 0) {
-                        if (tasks.isEmpty()) {
-                            item(key = "empty_tasks") {
-                                AppleGroupedCard(isGlass = isGlass) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 24.dp, vertical = 28.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    if (tasks.isEmpty()) {
+                        item(key = "empty_tasks") {
+                            AppleGroupedCard(isGlass = isGlass) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp, vertical = 28.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Schedule,
+                                        contentDescription = null,
+                                        tint = scheme.primary,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                    Text(
+                                        text = "No automations yet",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = scheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Schedule a recurring prompt, daily briefing, or background workspace check.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = scheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Button(
+                                        onClick = {
+                                            haptics.action()
+                                            editingTask = null
+                                            showEditor = true
+                                        },
+                                        shape = if (isGlass) CircleShape else RoundedCornerShape(14.dp),
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Schedule,
-                                            contentDescription = null,
-                                            tint = scheme.primary,
-                                            modifier = Modifier.size(32.dp)
-                                        )
-                                        Text(
-                                            text = "No automations yet",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = scheme.onSurface
-                                        )
-                                        Text(
-                                            text = "Schedule a recurring prompt, daily briefing, or background workspace check.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = scheme.onSurfaceVariant,
-                                            textAlign = TextAlign.Center
-                                        )
-                                        Spacer(Modifier.height(4.dp))
-                                        Button(
-                                            onClick = {
-                                                haptics.action()
-                                                editingTask = null
-                                                showEditor = true
-                                            },
-                                            shape = if (isGlass) CircleShape else RoundedCornerShape(14.dp),
-                                            modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-                                        ) {
-                                            Text("New Automation")
-                                        }
+                                        Text("New Automation")
                                     }
                                 }
                             }
-                        } else {
-                            item(key = "tasks_group") {
-                                AppleGroupedCard(isGlass = isGlass) {
-                                    tasks.forEachIndexed { idx, task ->
+                        }
+                    } else {
+                        item(key = "tasks_group") {
+                            AppleGroupedCard(isGlass = isGlass) {
+                                tasks.forEachIndexed { idx, task ->
+                                    val taskRunsCount = history.count {
+                                        it.taskId == task.id && !it.chatId.isNullOrBlank()
+                                    }
+                                    val latestChatId = task.activeRun?.chatId?.takeIf { it.isNotBlank() }
+                                        ?: history.firstOrNull { it.taskId == task.id && !it.chatId.isNullOrBlank() }?.chatId
+                                    val dismissState = rememberSwipeToDismissBoxState(
+                                        confirmValueChange = { value ->
+                                            if (value == SwipeToDismissBoxValue.EndToStart) {
+                                                haptics.action()
+                                                deleteConfirmTask = task
+                                            }
+                                            false
+                                        }
+                                    )
+                                    SwipeToDismissBox(
+                                        state = dismissState,
+                                        enableDismissFromStartToEnd = false,
+                                        backgroundContent = {
+                                            if (dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
+                                                Box(
+                                                    contentAlignment = Alignment.CenterEnd,
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .background(scheme.errorContainer)
+                                                        .padding(horizontal = 20.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.DeleteOutline,
+                                                        contentDescription = "Delete automation",
+                                                        tint = scheme.onErrorContainer,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    ) {
                                         AutomationAppleTaskRow(
                                             task = task,
                                             connection = connection,
                                             now = now,
+                                            runCount = taskRunsCount,
                                             onClick = {
+                                                haptics.selection()
+                                                if (latestChatId != null) {
+                                                    onOpenChat(latestChatId)
+                                                } else {
+                                                    editingTask = task
+                                                    showEditor = true
+                                                }
+                                            },
+                                            onEditSchedule = {
                                                 haptics.selection()
                                                 editingTask = task
                                                 showEditor = true
+                                            },
+                                            onDeleteRequest = {
+                                                haptics.selection()
+                                                deleteConfirmTask = task
+                                            },
+                                            onOpenRuns = {
+                                                haptics.selection()
+                                                runsSheetTask = task
                                             },
                                             onRunNow = {
                                                 haptics.action()
@@ -382,66 +451,13 @@ fun AutomationsScreen(
                                                 blockedDetailEntry = task.title to reason
                                             }
                                         )
-                                        if (idx < tasks.lastIndex) {
-                                            HorizontalDivider(
-                                                thickness = 0.5.dp,
-                                                color = scheme.outlineVariant.copy(alpha = 0.35f),
-                                                modifier = Modifier.padding(start = 40.dp)
-                                            )
-                                        }
                                     }
-                                }
-                            }
-                        }
-                    } else {
-                        if (history.isEmpty()) {
-                            item(key = "empty_history") {
-                                AppleGroupedCard(isGlass = isGlass) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 24.dp, vertical = 28.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            text = "No run history yet",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = scheme.onSurface
+                                    if (idx < tasks.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = scheme.outlineVariant.copy(alpha = 0.35f),
+                                            modifier = Modifier.padding(start = 40.dp)
                                         )
-                                        Text(
-                                            text = "Completed runs, check results, and direct chat links appear here.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = scheme.onSurfaceVariant,
-                                            textAlign = TextAlign.Center
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            item(key = "history_group") {
-                                AppleGroupedCard(isGlass = isGlass) {
-                                    history.forEachIndexed { idx, entry ->
-                                        AutomationAppleHistoryRow(
-                                            entry = entry,
-                                            onOpenChat = { cid -> onOpenChat(cid) },
-                                            onRetry = {
-                                                haptics.action()
-                                                manager?.runNow(entry.taskId)
-                                                Toast.makeText(context, "Retrying \"${entry.title}\"", Toast.LENGTH_SHORT).show()
-                                            },
-                                            onInspectBlocked = { reason ->
-                                                blockedDetailEntry = entry.title to reason
-                                            }
-                                        )
-                                        if (idx < history.lastIndex) {
-                                            HorizontalDivider(
-                                                thickness = 0.5.dp,
-                                                color = scheme.outlineVariant.copy(alpha = 0.35f),
-                                                modifier = Modifier.padding(start = 40.dp)
-                                            )
-                                        }
                                     }
                                 }
                             }
@@ -513,11 +529,132 @@ fun AutomationsScreen(
             },
             onDelete = editingTask?.let { task ->
                 {
-                    manager.delete(task.id)
                     showEditor = false
+                    deleteConfirmTask = task
                 }
             }
         )
+    }
+
+    deleteConfirmTask?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmTask = null },
+            title = { Text("Delete automation?") },
+            text = {
+                Text(
+                    "\"${target.title}\" and its scheduled triggers will be permanently removed.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    colors = ButtonDefaults.textButtonColors(contentColor = scheme.error),
+                    onClick = {
+                        haptics.action()
+                        val mgr = manager
+                        deleteConfirmTask = null
+                        if (editingTask?.id == target.id) {
+                            showEditor = false
+                            editingTask = null
+                        }
+                        if (runsSheetTask?.id == target.id) {
+                            runsSheetTask = null
+                        }
+                        if (mgr != null) {
+                            scope.launch {
+                                runCatching {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        mgr.delete(target.id)
+                                    }
+                                }.onSuccess {
+                                    Toast.makeText(context, "Deleted \"${target.title}\"", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "Could not delete automation", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmTask = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    runsSheetTask?.let { targetTask ->
+        val taskRuns = remember(history, targetTask.id) {
+            history.filter { it.taskId == targetTask.id && !it.chatId.isNullOrBlank() }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { runsSheetTask = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = scheme.surfaceContainerLow,
+            contentColor = scheme.onSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "${targetTask.title} — Runs",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Tap a run to open its chat thread.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+                if (taskRuns.isEmpty()) {
+                    Text(
+                        text = "No completed run chats yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    AppleGroupedCard(isGlass = isGlass) {
+                        taskRuns.forEachIndexed { idx, entry ->
+                            AutomationAppleHistoryRow(
+                                entry = entry,
+                                onOpenChat = { cid ->
+                                    runsSheetTask = null
+                                    onOpenChat(cid)
+                                },
+                                onRetry = {
+                                    haptics.action()
+                                    manager?.runNow(entry.taskId)
+                                    Toast.makeText(context, "Retrying \"${entry.title}\"", Toast.LENGTH_SHORT).show()
+                                },
+                                onInspectBlocked = { reason ->
+                                    runsSheetTask = null
+                                    blockedDetailEntry = entry.title to reason
+                                }
+                            )
+                            if (idx < taskRuns.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = scheme.outlineVariant.copy(alpha = 0.35f),
+                                    modifier = Modifier.padding(start = 40.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
     }
 
     if (showPermissionsSheet) {
@@ -642,18 +779,24 @@ private fun AppleGroupedCard(
         GlassSurface(
             shape = shape,
             elevation = GlassElevation.Low,
+            tint = scheme.surfaceContainerLow,
             modifier = modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.fillMaxWidth(), content = content)
+            CompositionLocalProvider(LocalContentColor provides scheme.onSurface) {
+                Column(modifier = Modifier.fillMaxWidth(), content = content)
+            }
         }
     } else {
         Surface(
             shape = shape,
             color = scheme.surfaceContainerLow,
+            contentColor = scheme.onSurface,
             border = BorderStroke(0.5.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
             modifier = modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.fillMaxWidth(), content = content)
+            CompositionLocalProvider(LocalContentColor provides scheme.onSurface) {
+                Column(modifier = Modifier.fillMaxWidth(), content = content)
+            }
         }
     }
 }
@@ -703,18 +846,24 @@ private fun AppleSegmentedPill(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AutomationAppleTaskRow(
     task: AutomationTask,
     connection: AutomationConnectionState,
     now: Long,
+    runCount: Int,
     onClick: () -> Unit,
+    onEditSchedule: () -> Unit,
+    onDeleteRequest: () -> Unit,
+    onOpenRuns: () -> Unit,
     onRunNow: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onInspectBlocked: (String) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     val ext = MaterialTheme.extendedColors
+    val haptics = LocalBitHaptics.current
     val dotColor = when {
         task.lastStatus == AutomationStatus.RUNNING -> scheme.primary
         task.lastStatus == AutomationStatus.BLOCKED || task.lastStatus == AutomationStatus.FAILED -> scheme.error
@@ -725,15 +874,22 @@ private fun AutomationAppleTaskRow(
     val statusText = remember(task, connection, now) {
         scheduleStatusLabel(task, connection, now)
     }
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 64.dp)
-            .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptics.buildup()
+                    menuExpanded = true
+                }
+            )
+            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(
             modifier = Modifier
@@ -772,10 +928,23 @@ private fun AutomationAppleTaskRow(
                     Modifier.clickable { onInspectBlocked(task.blockedReason) }
                 } else Modifier
             )
+            if (runCount > 0) {
+                TextButton(
+                    onClick = onOpenRuns,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text(
+                        text = if (runCount == 1) "Runs (1)" else "Runs ($runCount)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.primary
+                    )
+                }
+            }
         }
         IconButton(
             onClick = onRunNow,
-            modifier = Modifier.size(44.dp)
+            modifier = Modifier.size(48.dp)
         ) {
             Icon(
                 imageVector = Icons.Outlined.PlayArrow,
@@ -787,6 +956,56 @@ private fun AutomationAppleTaskRow(
             checked = task.enabled,
             onCheckedChange = onToggle
         )
+        Box {
+            IconButton(
+                onClick = { menuExpanded = true },
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.MoreVert,
+                    contentDescription = "Automation actions",
+                    tint = scheme.onSurfaceVariant
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Edit schedule") },
+                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onEditSchedule()
+                    }
+                )
+                if (runCount > 0) {
+                    DropdownMenuItem(
+                        text = { Text("View runs ($runCount)") },
+                        leadingIcon = { Icon(Icons.Outlined.Schedule, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenRuns()
+                        }
+                    )
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                DropdownMenuItem(
+                    text = { Text("Delete automation", color = scheme.error) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = null,
+                            tint = scheme.error
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onDeleteRequest()
+                    }
+                )
+            }
+        }
     }
 }
 
@@ -842,8 +1061,16 @@ private fun AutomationAppleHistoryRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            val statusPlain = when (entry.status) {
+                AutomationStatus.RUNNING -> "Running"
+                AutomationStatus.QUEUED -> "Running"
+                AutomationStatus.COMPLETED, AutomationStatus.PASSED -> "Done"
+                AutomationStatus.FAILED, AutomationStatus.BLOCKED -> "Failed"
+                AutomationStatus.CANCELLED -> "Cancelled"
+                else -> "Paused"
+            }
             Text(
-                text = "$timeText$durText · ${entry.message ?: entry.status.name.lowercase()}",
+                text = "$timeText$durText · ${entry.message?.takeIf { it.isNotBlank() } ?: statusPlain}",
                 style = MaterialTheme.typography.bodySmall,
                 color = if (entry.status == AutomationStatus.BLOCKED || entry.status == AutomationStatus.FAILED) {
                     scheme.error
@@ -855,7 +1082,7 @@ private fun AutomationAppleHistoryRow(
             )
         }
         if (entry.status == AutomationStatus.BLOCKED || entry.status == AutomationStatus.FAILED) {
-            IconButton(onClick = onRetry, modifier = Modifier.size(44.dp)) {
+            IconButton(onClick = onRetry, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.Outlined.Refresh,
                     contentDescription = "Retry",
@@ -865,7 +1092,7 @@ private fun AutomationAppleHistoryRow(
         } else if (!entry.chatId.isNullOrBlank()) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = "Open chat",
+                contentDescription = null,
                 tint = scheme.onSurfaceVariant
             )
         }
@@ -944,8 +1171,21 @@ private fun AutomationAppleEditorSheet(
                 Text(
                     text = if (initial == null) "New Automation" else "Edit Automation",
                     style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
                 )
+                if (onDelete != null) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Delete automation",
+                            tint = scheme.error
+                        )
+                    }
+                }
                 TextButton(onClick = { showAiBar = !showAiBar }) {
                     Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -1347,9 +1587,9 @@ fun ScheduledMessageRow(
 }
 
 private fun scheduleSummaryShort(task: AutomationTask): String = when (task.schedule) {
-    AutomationSchedule.ONCE -> "Once"
-    AutomationSchedule.HOURLY -> "Hourly"
-    AutomationSchedule.DAILY -> String.format(Locale.getDefault(), "Daily %02d:%02d", task.hour, task.minute)
+    AutomationSchedule.ONCE -> "One time"
+    AutomationSchedule.HOURLY -> "Every hour"
+    AutomationSchedule.DAILY -> String.format(Locale.getDefault(), "Every day at %02d:%02d", task.hour, task.minute)
     AutomationSchedule.WEEKLY -> {
         val day = when (task.dayOfWeek.coerceIn(1, 7)) {
             1 -> "Mon"
@@ -1360,7 +1600,7 @@ private fun scheduleSummaryShort(task: AutomationTask): String = when (task.sche
             6 -> "Sat"
             else -> "Sun"
         }
-        String.format(Locale.getDefault(), "%s %02d:%02d", day, task.hour, task.minute)
+        String.format(Locale.getDefault(), "Every %s at %02d:%02d", day, task.hour, task.minute)
     }
     AutomationSchedule.MANUAL -> "Manual"
 }
@@ -1368,16 +1608,102 @@ private fun scheduleSummaryShort(task: AutomationTask): String = when (task.sche
 private fun scheduleStatusLabel(task: AutomationTask, connection: AutomationConnectionState, now: Long): String = when {
     task.lastStatus == AutomationStatus.RUNNING -> "Running"
     task.lastStatus == AutomationStatus.BLOCKED || task.lastStatus == AutomationStatus.FAILED ->
-        task.lastMessage?.takeIf { it.isNotBlank() } ?: "Needs attention"
+        task.lastMessage?.takeIf { it.isNotBlank() } ?: "Failed"
     !task.enabled -> when (task.lastStatus) {
-        AutomationStatus.COMPLETED -> "Completed"
-        AutomationStatus.PASSED -> "Checks passed"
+        AutomationStatus.COMPLETED, AutomationStatus.PASSED -> "Done"
         AutomationStatus.CANCELLED -> "Cancelled"
         else -> "Paused"
     }
     task.lastStatus == AutomationStatus.QUEUED || (task.nextRunAt != null && task.nextRunAt <= now) ->
-        if (!connection.allows(task)) connection.waitingMessage(task) else "Waiting to start"
+        if (!connection.allows(task)) connection.waitingMessage(task) else "Running"
     task.nextRunAt != null ->
         SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(task.nextRunAt))
     else -> "Ready"
+}
+
+@Composable
+private fun PreviewAutomationCardContent(isGlass: Boolean) {
+    val sampleTask = remember {
+        AutomationTask(
+            id = "preview_1",
+            title = "Daily dependency digest",
+            prompt = "Check outdated Gradle libraries",
+            workspaceId = "default",
+            workspaceName = "Main Workspace",
+            schedule = AutomationSchedule.DAILY,
+            hour = 9,
+            minute = 0,
+            enabled = true,
+            lastStatus = AutomationStatus.COMPLETED
+        )
+    }
+    Surface(color = MaterialTheme.colorScheme.background) {
+        Box(modifier = Modifier.padding(16.dp)) {
+            AppleGroupedCard(isGlass = isGlass) {
+                AutomationAppleTaskRow(
+                    task = sampleTask,
+                    connection = AutomationConnectionState(connected = true),
+                    now = System.currentTimeMillis(),
+                    runCount = 3,
+                    onClick = {},
+                    onEditSchedule = {},
+                    onOpenRuns = {},
+                    onRunNow = {},
+                    onToggle = {},
+                    onDeleteRequest = {},
+                    onInspectBlocked = {}
+                )
+            }
+        }
+    }
+}
+
+@Preview(name = "Automation Row Light Glass", widthDp = 360, showBackground = true)
+@Composable
+private fun PreviewAutomationLightGlass() {
+    BitTheme(
+        darkTheme = false,
+        dynamicColor = false,
+        appearanceOverride = AppearancePrefs(colorMode = ColorMode.LIGHT, designStyle = DesignStyle.LIQUID_GLASS)
+    ) {
+        PreviewAutomationCardContent(isGlass = true)
+    }
+}
+
+@Preview(name = "Automation Row Dark Material", widthDp = 360, showBackground = true)
+@Composable
+private fun PreviewAutomationDarkMaterial() {
+    BitTheme(
+        darkTheme = true,
+        dynamicColor = false,
+        appearanceOverride = AppearancePrefs(colorMode = ColorMode.DARK, designStyle = DesignStyle.MATERIAL)
+    ) {
+        PreviewAutomationCardContent(isGlass = false)
+    }
+}
+
+@Preview(name = "Automation Row AMOLED 200%", widthDp = 360, fontScale = 2.0f, showBackground = true)
+@Composable
+private fun PreviewAutomationAmoledScaled() {
+    BitTheme(
+        darkTheme = true,
+        amoled = true,
+        dynamicColor = false,
+        fontScaleOverride = 2.0f,
+        appearanceOverride = AppearancePrefs(colorMode = ColorMode.AMOLED, designStyle = DesignStyle.LIQUID_GLASS, fontScale = 2.0f)
+    ) {
+        PreviewAutomationCardContent(isGlass = true)
+    }
+}
+
+@Preview(name = "Automation Row Dynamic Blue Dark", widthDp = 360, showBackground = true)
+@Composable
+private fun PreviewAutomationDynamicBlue() {
+    BitTheme(
+        darkTheme = true,
+        dynamicColor = false,
+        colorSchemeOverride = findBitPresetTheme("blue").darkScheme
+    ) {
+        PreviewAutomationCardContent(isGlass = false)
+    }
 }

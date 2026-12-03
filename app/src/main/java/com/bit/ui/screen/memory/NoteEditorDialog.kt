@@ -149,7 +149,7 @@ fun NoteEditorDialog(
                         )
                     },
                     trailingContent = {
-                        Switch(
+                        com.bit.ui.components.BitSwitch(
                             checked = isAiMemoryEnabled,
                             onCheckedChange = { isAiMemoryEnabled = it }
                         )

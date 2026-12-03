@@ -79,8 +79,11 @@ object HarnessModule {
             dreamingOptimizer = dreamingOptimizer,
             memoryService = memoryService
         )
-        // Real multi-agent execution: subagents run isolated LLM+tool loops.
-        registry.subagentExecutor = com.bit.agent.harness.engine.SubagentRunner(logger)
+        // Real multi-agent execution: subagents run isolated LLM+tool loops backed by this registry.
+        registry.subagentExecutor = com.bit.agent.harness.engine.SubagentRunner(
+            logger = logger,
+            toolRegistryProvider = { registry }
+        )
         return registry
     }
 

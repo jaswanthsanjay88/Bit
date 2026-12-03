@@ -23,7 +23,12 @@ fun encodeImageToBase64(imagePath: String): Pair<String, String>? {
         if (!file.exists()) return null
         val bytes = file.readBytes()
         val base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-        val mimeType = if (imagePath.endsWith(".png", ignoreCase = true)) "image/png" else "image/jpeg"
+        val mimeType = when (file.extension.lowercase()) {
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            else -> "image/jpeg"
+        }
         mimeType to base64
     } catch (e: Exception) {
         null

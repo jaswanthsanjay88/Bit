@@ -49,6 +49,8 @@ object PluginManager {
 
     // Cached enabled tool definitions and JSON, invalidated on enable/disable
     @Volatile private var _cachedEnabledToolDefs: List<ToolDefinitionBuilder>? = null
+    @Volatile var cacheVersion: Long = 0L
+        private set
 
     // Set of enabled plugin names
     private val _enabledPluginNames = MutableStateFlow<Set<String>>(
@@ -122,6 +124,7 @@ object PluginManager {
         }
 
         _cachedEnabledToolDefs = null
+        cacheVersion++
 
         updateRegisteredPlugins()
     }
@@ -133,6 +136,7 @@ object PluginManager {
         if (!_plugins.containsKey(pluginName)) return
         _enabledPluginNames.update { it + pluginName }
         _cachedEnabledToolDefs = null
+        cacheVersion++
 
         syncToolsWithLLM()
     }
@@ -147,6 +151,7 @@ object PluginManager {
             _isWebSearchEnabled.value = false
         }
         _cachedEnabledToolDefs = null
+        cacheVersion++
 
         syncToolsWithLLM()
     }
@@ -174,6 +179,7 @@ object PluginManager {
                 else current - WEB_SEARCH_PLUGIN_NAME
             }
             _cachedEnabledToolDefs = null
+        cacheVersion++
 
             syncToolsWithLLM()
         }
@@ -395,6 +401,7 @@ object PluginManager {
             }
         }
         _cachedEnabledToolDefs = null
+        cacheVersion++
         syncToolsWithLLM()
     }
 
@@ -455,6 +462,7 @@ object PluginManager {
         if (!_enabledPluginNames.value.contains(pluginInfo.name)) {
             _enabledPluginNames.update { it + pluginInfo.name }
             _cachedEnabledToolDefs = null
+        cacheVersion++
         }
 
         return try {

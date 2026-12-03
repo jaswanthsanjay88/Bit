@@ -8,40 +8,46 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
 import kotlin.math.exp
-import kotlin.math.sqrt
 
 /**
- * Verifies onboarding motion token math and reduced-motion policy guarantees:
- * - Functional spring overshoot <= 3%
- * - Maximum non-hero transition duration <= 480ms
- * - Reduced motion disables continuous loops & spatial mark travel
+ * Verifies Apple-grade onboarding spring contracts, splash/step timings, and reduced-motion rules.
  */
 class OnboardingMotionAuditTest {
 
     @Test
-    fun functionalSprings_keepOvershootUnderThreePercent() {
+    fun heroAndControlSprings_matchSpecDampingAndOvershootBudgets() {
         fun overshoot(zeta: Float): Double =
-            exp((-PI * zeta.toDouble()) / sqrt(1.0 - zeta.toDouble() * zeta.toDouble()))
+            exp((-PI * zeta.toDouble()) / kotlin.math.sqrt(1.0 - zeta.toDouble() * zeta.toDouble()))
 
-        val selectOvershoot = overshoot(OnboardingMotionTokens.SelectDampingRatio)
-        val stageOvershoot = overshoot(OnboardingMotionTokens.StageDampingRatio)
-        val heroOvershoot = overshoot(OnboardingMotionTokens.HeroSparkleBloomDampingRatio)
+        assertEquals(0.55f, OnboardingMotionTokens.HeroResizeResponseSec, 0.001f)
+        assertEquals(0.88f, OnboardingMotionTokens.HeroResizeDampingRatio, 0.001f)
+        assertEquals(0.45f, OnboardingMotionTokens.HeroAvatarResponseSec, 0.001f)
+        assertEquals(0.80f, OnboardingMotionTokens.HeroAvatarDampingRatio, 0.001f)
+        assertEquals(0.45f, OnboardingMotionTokens.SharedHeaderResponseSec, 0.001f)
+        assertEquals(0.88f, OnboardingMotionTokens.SharedHeaderDampingRatio, 0.001f)
+        assertEquals(0.35f, OnboardingMotionTokens.ShapeMorphResponseSec, 0.001f)
+        assertEquals(0.85f, OnboardingMotionTokens.ShapeMorphDampingRatio, 0.001f)
 
-        assertTrue("Select spring overshoot $selectOvershoot must be <= 3%", selectOvershoot <= 0.03)
-        assertTrue("Stage spring overshoot $stageOvershoot must be <= 3%", stageOvershoot <= 0.03)
-        assertTrue("Hero sparkle overshoot $heroOvershoot must be <= 8.5%", heroOvershoot <= 0.085)
+        assertTrue(overshoot(OnboardingMotionTokens.HeroResizeDampingRatio) <= 0.01)
+        assertTrue(overshoot(OnboardingMotionTokens.SelectDampingRatio) <= 0.03)
     }
 
     @Test
-    fun nonHeroMotionDurations_stayWithinBudget() {
-        assertEquals(120, OnboardingMotionTokens.PressDurationMs)
-        assertEquals(0.97f, OnboardingMotionTokens.PressScale, 0.001f)
-        assertTrue(OnboardingMotionTokens.SwapOutDurationMs <= 480)
-        assertTrue(OnboardingMotionTokens.SwapInDurationMs + OnboardingMotionTokens.SwapInDelayMs <= 480)
-        assertTrue(OnboardingMotionTokens.ErrorShakeDurationMs <= 480)
-        assertTrue(OnboardingMotionTokens.PrivateRingDurationMs <= 480)
-        assertTrue(OnboardingMotionTokens.SuccessSwellDurationMs <= 480)
-        assertEquals(150, OnboardingMotionTokens.ReducedMotionFadeMs)
+    fun stepAndSplashTimings_matchSpecification() {
+        assertEquals(450, OnboardingMotionTokens.SplashRevealMs)
+        assertEquals(220, OnboardingMotionTokens.SplashEyesOpenMs)
+        assertEquals(400, OnboardingMotionTokens.SplashStarHalfTurnMs)
+        assertEquals(90, OnboardingMotionTokens.SwapOutDurationMs)
+        assertEquals(80, OnboardingMotionTokens.SwapInDelayMs)
+        assertEquals(220, OnboardingMotionTokens.SwapInDurationMs)
+        assertEquals(40, OnboardingMotionTokens.StaggerStepMs)
+        assertEquals(3, OnboardingMotionTokens.StaggerMaxItems)
+        assertEquals(120, OnboardingMotionTokens.GazeFollowMs)
+        assertEquals(600, OnboardingMotionTokens.GazeReturnMs)
+        assertEquals(300, OnboardingMotionTokens.ColorCrossfadeMs)
+        assertEquals(160, OnboardingMotionTokens.SharedHeaderContentDelayMs)
+        assertEquals(1.04f, OnboardingMotionTokens.GlassPressScale, 0.001f)
+        assertEquals(100, OnboardingMotionTokens.ReducedMotionFadeMs)
     }
 
     @Test

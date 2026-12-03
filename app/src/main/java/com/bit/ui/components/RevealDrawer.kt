@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class RevealDrawerState(
@@ -15,30 +16,70 @@ class RevealDrawerState(
     var reduceMotion: Boolean = false
 ) {
     val offsetX = Animatable(if (initialValue) maxOffsetPx else 0f)
+    private var activeJob: Job? = null
+
+    val progress: Float
+        get() = if (maxOffsetPx > 0f) (offsetX.value / maxOffsetPx).coerceIn(0f, 1f) else 0f
 
     val isOpen: Boolean
-        get() = offsetX.value > maxOffsetPx * 0.45f
+        get() = progress >= DesignTokens.SidebarSnapThreshold
 
-    fun open() {
-        coroutineScope.launch {
-            offsetX.animateTo(
-                targetValue = maxOffsetPx,
-                animationSpec = if (reduceMotion) tween(100) else DesignTokens.SidebarSpring
-            )
+    fun open(initialVelocityPx: Float = 0f, onSettled: (() -> Unit)? = null) {
+        settle(velocityPxPerSec = initialVelocityPx, targetOpen = true, onSettled = onSettled)
+    }
+
+    fun close(initialVelocityPx: Float = 0f, onSettled: (() -> Unit)? = null) {
+        settle(velocityPxPerSec = initialVelocityPx, targetOpen = false, onSettled = onSettled)
+    }
+
+    fun dragTo(targetPx: Float) {
+        val clamped = targetPx.coerceIn(0f, maxOffsetPx)
+        activeJob?.cancel()
+        activeJob = coroutineScope.launch {
+            offsetX.snapTo(clamped)
         }
     }
 
-    fun close() {
-        coroutineScope.launch {
+    fun settle(
+        velocityPxPerSec: Float = 0f,
+        targetOpen: Boolean? = null,
+        startOffsetPx: Float? = null,
+        onSettled: (() -> Unit)? = null
+    ) {
+        val effectiveProgress = startOffsetPx?.let {
+            if (maxOffsetPx > 0f) (it / maxOffsetPx).coerceIn(0f, 1f) else 0f
+        } ?: progress
+        val openTarget = targetOpen ?: when {
+            velocityPxPerSec > 450f -> true
+            velocityPxPerSec < -450f -> false
+            else -> effectiveProgress >= DesignTokens.SidebarSnapThreshold
+        }
+        val targetPx = if (openTarget) maxOffsetPx else 0f
+        activeJob?.cancel()
+        activeJob = coroutineScope.launch {
+            if (startOffsetPx != null) {
+                offsetX.snapTo(startOffsetPx.coerceIn(0f, maxOffsetPx))
+            }
             offsetX.animateTo(
-                targetValue = 0f,
-                animationSpec = if (reduceMotion) tween(100) else DesignTokens.SidebarSpring
+                targetValue = targetPx,
+                initialVelocity = if (reduceMotion) 0f else velocityPxPerSec,
+                animationSpec = if (reduceMotion) {
+                    tween(DesignTokens.SidebarReducedCrossfadeMs)
+                } else {
+                    DesignTokens.SidebarSpring
+                }
             )
+            onSettled?.invoke()
         }
     }
 
-    fun toggle() {
-        if (isOpen) close() else open()
+    suspend fun snapToProgress(fraction: Float) {
+        activeJob?.cancel()
+        offsetX.snapTo(fraction.coerceIn(0f, 1f) * maxOffsetPx)
+    }
+
+    fun toggle(onSettled: (() -> Unit)? = null) {
+        if (isOpen) close(onSettled = onSettled) else open(onSettled = onSettled)
     }
 }
 

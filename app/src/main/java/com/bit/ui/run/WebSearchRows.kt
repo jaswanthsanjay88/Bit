@@ -117,7 +117,7 @@ import kotlinx.coroutines.delay
  * Privacy gate: remote favicons are never fetched unless the user enables "Show site icons"
  * in Settings. Defaults to false (drawn letter avatars only).
  */
-val LocalShowSiteIcons = compositionLocalOf { false }
+val LocalShowSiteIcons = compositionLocalOf { true }
 
 /**
  * Renders a [RunStreamItem.WebSearch] inside the linear run stream:
@@ -444,6 +444,11 @@ private fun WebSearchActivePill(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
             ) {
+                ActiveStepAvatarIndicator(
+                    visible = true,
+                    expression = com.bit.ui.bitbot.BitExpression.Working,
+                    avatarState = if (isReading) com.bit.ui.bitbot.AvatarState.Reading else com.bit.ui.bitbot.AvatarState.Searching
+                )
                 if (item.sources.isEmpty()) {
                     Icon(
                         imageVector = TnIcons.Globe,

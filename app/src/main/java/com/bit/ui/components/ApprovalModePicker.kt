@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,14 +81,20 @@ fun ApprovalModePickerDialog(
     onSelectMode: (ApprovalMode) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var pendingTurbo by remember { mutableStateOf(false) }
 
     if (pendingTurbo) {
         TurboWarningDialog(
             onConfirm = {
                 pendingTurbo = false
-                onSelectMode(ApprovalMode.TURBO)
-                onDismiss()
+                TurboBiometricAuth.requireTurboApproval(
+                    context = context,
+                    onApproved = {
+                        onSelectMode(ApprovalMode.TURBO)
+                        onDismiss()
+                    }
+                )
             },
             onDismiss = {
                 pendingTurbo = false
@@ -220,7 +227,7 @@ fun TurboWarningDialog(
             Text(
                 "Turbo mode disables all approval prompts and safety sandbox restrictions. " +
                 "Tools, file writes, package managers, and shell commands will execute automatically without confirmation.\n\n" +
-                "For safety, Turbo mode will automatically reset to Standard Safety whenever the application restarts."
+                "Verify with your fingerprint or screen lock to keep Turbo mode active."
             )
         },
         confirmButton = {

@@ -21,7 +21,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -36,15 +35,14 @@ import com.bit.repo.AppStorageSnapshot
 import com.bit.repo.StorageCategoryUsage
 import com.bit.repo.StorageFileItem
 import com.bit.ui.icons.TnIcons
-import com.bit.ui.theme.Glass
 import com.bit.ui.theme.LocalBitHaptics
 import com.bit.ui.theme.Motion
-import com.bit.ui.theme.bouncyClick
+import com.bit.ui.theme.extendedColors
 import com.bit.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
 import java.util.Date
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun StorageManagementSection(viewModel: SettingsViewModel) {
     val snapshot by viewModel.storageSnapshot.collectAsStateWithLifecycle()
@@ -73,11 +71,17 @@ fun StorageManagementSection(viewModel: SettingsViewModel) {
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(Standards.SpacingLg)) {
+    val sortedCategories = remember(snapshot.categories) {
+        snapshot.categories.sortedByDescending { it.bytes }
+    }
+    val scheme = MaterialTheme.colorScheme
 
-        // 1. Material 3 Expressive Hero Storage Card
-        M3StorageHeroCard(
+    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+
+        // 1. Minimal Apple-style Storage Overview Card
+        AppleStorageHeroCard(
             snapshot = snapshot,
+            sortedCategories = sortedCategories,
             onRefresh = {
                 haptics.action()
                 viewModel.refreshStorage()
@@ -93,26 +97,24 @@ fun StorageManagementSection(viewModel: SettingsViewModel) {
             actionStatusMessage?.let { msg ->
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                    shape = RoundedCornerShape(Standards.CardCornerRadius),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                    color = scheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(16.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = Standards.SpacingMd, vertical = Standards.SpacingSm),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
                             Icons.Rounded.CheckCircle,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
+                            tint = scheme.primary,
+                            modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = msg,
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = scheme.onSurface,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
@@ -120,7 +122,7 @@ fun StorageManagementSection(viewModel: SettingsViewModel) {
                                 haptics.pop()
                                 actionStatusMessage = null
                             },
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(TnIcons.X, contentDescription = "Dismiss", modifier = Modifier.size(16.dp))
                         }
@@ -129,117 +131,133 @@ fun StorageManagementSection(viewModel: SettingsViewModel) {
             }
         }
 
-        // 3. Quick Maintenance Action Buttons (M3 Tonal Pills)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
-        ) {
-            // Clean Cache Button
-            FilledTonalButton(
-                onClick = {
-                    haptics.action()
-                    viewModel.clearTempCache { freed ->
-                        actionStatusMessage = if (freed > 0) "Reclaimed ${formatBytes(freed)} temporary cache" else "Cache is already optimal"
-                    }
-                },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                ),
-                contentPadding = PaddingValues(horizontal = Standards.SpacingMd, vertical = 12.dp)
+        // 3. Minimal Apple Grouped Maintenance Actions
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "RECOMMENDATIONS",
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = scheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(
-                    Icons.Rounded.CleaningServices,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "Clean Cache",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clickable {
+                                haptics.action()
+                                viewModel.clearTempCache { freed ->
+                                    actionStatusMessage = if (freed > 0) {
+                                        "Reclaimed ${formatBytes(freed)} of temporary cache"
+                                    } else {
+                                        "Temporary cache is already clean"
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Clear temporary cache",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = scheme.primary
+                            )
+                            val cacheBytes = snapshot.categories.firstOrNull { it.id == AppStorageRepository.CATEGORY_CACHE }?.bytes ?: 0L
+                            Text(
+                                text = if (cacheBytes > 0L) "Frees up to ${formatBytes(cacheBytes)}" else "Removes prompt and image caches",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            Icons.Rounded.CleaningServices,
+                            contentDescription = null,
+                            tint = scheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
 
-            // Optimize Database Button
-            FilledTonalButton(
-                onClick = {
-                    haptics.action()
-                    viewModel.vacuumDatabase { success ->
-                        actionStatusMessage = if (success) "SQLite database vacuumed and defragmented" else "Database optimization failed"
+                    HorizontalDivider(
+                        color = scheme.outlineVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.padding(start = 16.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clickable {
+                                haptics.action()
+                                viewModel.vacuumDatabase { success ->
+                                    actionStatusMessage = if (success) {
+                                        "Database vacuumed and compacted"
+                                    } else {
+                                        "Database optimization failed"
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Optimize database",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = scheme.onSurface
+                            )
+                            Text(
+                                text = "Reclaims unused SQLite space",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = scheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
-                },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                ),
-                contentPadding = PaddingValues(horizontal = Standards.SpacingMd, vertical = 12.dp)
-            ) {
-                Icon(
-                    Icons.Rounded.Speed,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "Optimize DB",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                }
             }
         }
 
-        // 4. Category Breakdown List
-        Card(
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-            ),
-            border = BorderStroke(1.dp, Glass.BorderSubtle),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Standards.SpacingLg, vertical = Standards.SpacingMd),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Storage Categories",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "${snapshot.categories.size} domains",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-
-                snapshot.categories.forEachIndexed { index, category ->
-                    M3StorageCategoryRow(
-                        category = category,
-                        onClick = {
-                            haptics.selection()
-                            openInspector(category)
-                        }
-                    )
-                    if (index < snapshot.categories.size - 1) {
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f),
-                            modifier = Modifier.padding(horizontal = Standards.SpacingMd)
+        // 4. Minimal Apple Grouped Categories List
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "ON THIS DEVICE",
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = scheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    sortedCategories.forEachIndexed { index, category ->
+                        AppleStorageCategoryRow(
+                            category = category,
+                            onClick = {
+                                haptics.selection()
+                                openInspector(category)
+                            }
                         )
+                        if (index < sortedCategories.lastIndex) {
+                            HorizontalDivider(
+                                color = scheme.outlineVariant.copy(alpha = 0.35f),
+                                modifier = Modifier.padding(start = 60.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -251,14 +269,14 @@ fun StorageManagementSection(viewModel: SettingsViewModel) {
         ModalBottomSheet(
             onDismissRequest = { inspectingCategory = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = Glass.SurfaceElevated,
-            scrimColor = Glass.Scrim,
+            containerColor = scheme.surfaceContainerLow,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Standards.SpacingLg, vertical = Standards.SpacingSm)
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding()
             ) {
                 // Header
                 Row(
@@ -268,19 +286,19 @@ fun StorageManagementSection(viewModel: SettingsViewModel) {
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = getCategoryColor(category.id).copy(alpha = 0.2f),
-                            modifier = Modifier.size(40.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            color = getCategoryColor(category.id).copy(alpha = 0.18f),
+                            modifier = Modifier.size(38.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = getCategoryIcon(category.id),
                                     contentDescription = null,
                                     tint = getCategoryColor(category.id),
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -288,13 +306,13 @@ fun StorageManagementSection(viewModel: SettingsViewModel) {
                             Text(
                                 text = category.label,
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onSurface
                             )
                             Text(
-                                text = "${inspectingFiles.size} files · Total: ${formatBytes(inspectingFiles.sumOf { it.sizeBytes })}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "${inspectingFiles.size} items · ${formatBytes(inspectingFiles.sumOf { it.sizeBytes })}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = scheme.onSurfaceVariant
                             )
                         }
                     }
@@ -302,18 +320,18 @@ fun StorageManagementSection(viewModel: SettingsViewModel) {
                         haptics.pop()
                         inspectingCategory = null
                     }) {
-                        Icon(TnIcons.X, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(TnIcons.X, contentDescription = "Close", tint = scheme.onSurfaceVariant)
                     }
                 }
 
-                Spacer(modifier = Modifier.height(Standards.SpacingMd))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 // Search Bar within inspector
                 if (inspectingFiles.size > 3) {
                     OutlinedTextField(
                         value = fileSearchQuery,
                         onValueChange = { fileSearchQuery = it },
-                        placeholder = { Text("Filter files in category…", style = MaterialTheme.typography.bodyMedium) },
+                        placeholder = { Text("Search", style = MaterialTheme.typography.bodyMedium) },
                         leadingIcon = { Icon(TnIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         trailingIcon = {
                             if (fileSearchQuery.isNotEmpty()) {
@@ -325,14 +343,14 @@ fun StorageManagementSection(viewModel: SettingsViewModel) {
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = Glass.BorderSubtle,
-                            focusedContainerColor = Glass.SurfaceSubtle,
-                            unfocusedContainerColor = Glass.SurfaceSubtle
+                            focusedBorderColor = scheme.primary.copy(alpha = 0.5f),
+                            unfocusedBorderColor = scheme.outlineVariant.copy(alpha = 0.5f),
+                            focusedContainerColor = scheme.surfaceContainer,
+                            unfocusedContainerColor = scheme.surfaceContainer
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = Standards.SpacingSm)
+                            .padding(bottom = 10.dp)
                     )
                 }
 
@@ -345,44 +363,53 @@ fun StorageManagementSection(viewModel: SettingsViewModel) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(180.dp),
+                            .height(160.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(32.dp), color = MaterialTheme.colorScheme.primary)
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), color = scheme.primary)
                     }
                 } else if (displayedFiles.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(140.dp),
+                            .height(120.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (fileSearchQuery.isBlank()) "No files found in this category" else "No matching files",
+                            text = if (fileSearchQuery.isBlank()) "No items in this category" else "No matching items",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Glass.TextMuted
+                            color = scheme.onSurfaceVariant
                         )
                     }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 440.dp),
-                        verticalArrangement = Arrangement.spacedBy(Standards.SpacingXs)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = scheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(displayedFiles, key = { it.path }) { fileItem ->
-                            M3StorageFileRowItem(
-                                item = fileItem,
-                                onDelete = {
-                                    haptics.action()
-                                    pendingDeleteFile = fileItem
-                                }
-                            )
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 420.dp)
+                        ) {
+                            items(displayedFiles, key = { it.path }) { fileItem ->
+                                AppleStorageFileRowItem(
+                                    item = fileItem,
+                                    onDelete = {
+                                        haptics.action()
+                                        pendingDeleteFile = fileItem
+                                    }
+                                )
+                                HorizontalDivider(
+                                    color = scheme.outlineVariant.copy(alpha = 0.3f),
+                                    modifier = Modifier.padding(start = 56.dp)
+                                )
+                            }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(Standards.SpacingLg))
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
@@ -395,7 +422,7 @@ fun StorageManagementSection(viewModel: SettingsViewModel) {
                 Icon(
                     Icons.Rounded.DeleteOutline,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
+                    tint = scheme.error,
                     modifier = Modifier.size(28.dp)
                 )
             },
@@ -403,7 +430,7 @@ fun StorageManagementSection(viewModel: SettingsViewModel) {
                 Text(
                     text = "Delete File?",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.SemiBold
                 )
             },
             text = {
@@ -427,9 +454,9 @@ fun StorageManagementSection(viewModel: SettingsViewModel) {
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = scheme.error)
                 ) {
-                    Text("Delete Permanently")
+                    Text("Delete")
                 }
             },
             dismissButton = {
@@ -440,123 +467,102 @@ fun StorageManagementSection(viewModel: SettingsViewModel) {
                     Text("Cancel")
                 }
             },
-            containerColor = Glass.SurfaceElevated,
+            containerColor = scheme.surfaceContainerHigh,
             shape = RoundedCornerShape(24.dp)
         )
     }
 }
 
-// ── M3StorageHeroCard ──
+// ── AppleStorageHeroCard ──
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun M3StorageHeroCard(
+private fun AppleStorageHeroCard(
     snapshot: AppStorageSnapshot,
+    sortedCategories: List<StorageCategoryUsage>,
     onRefresh: () -> Unit
 ) {
-    Card(
+    val scheme = MaterialTheme.colorScheme
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-        ),
-        border = BorderStroke(1.dp, Glass.BorderSubtle)
+        shape = RoundedCornerShape(22.dp),
+        color = scheme.surfaceContainerLow
     ) {
         Column(
-            modifier = Modifier.padding(Standards.CardPadding),
-            verticalArrangement = Arrangement.spacedBy(Standards.SpacingMd)
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "BIT Storage",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface
+                    )
+                    Text(
+                        text = if (snapshot.freeDeviceBytes > 0L) {
+                            "${formatBytes(snapshot.freeDeviceBytes)} available"
+                        } else {
+                            "On-device storage"
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(42.dp)
+                    Text(
+                        text = formatBytes(snapshot.totalAppBytes),
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = scheme.onSurface
+                    )
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.size(40.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        if (snapshot.isScanning) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
                             Icon(
-                                Icons.Rounded.Storage,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(22.dp)
+                                Icons.Rounded.Refresh,
+                                contentDescription = "Refresh",
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                    Column {
-                        Text(
-                            text = "BIT Storage Footprint",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = if (snapshot.freeDeviceBytes > 0) "${formatBytes(snapshot.freeDeviceBytes)} Available on Device" else "Local On-Device Footprint",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                FilledTonalIconButton(
-                    onClick = onRefresh,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                    ),
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    if (snapshot.isScanning) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(
-                            Icons.Rounded.Refresh,
-                            contentDescription = "Refresh",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
                 }
             }
 
-            // Total Space Display
-            Row(
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = formatBytes(snapshot.totalAppBytes),
-                    style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold, fontSize = 32.sp),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "total app footprint",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 6.dp)
-                )
-            }
-
-            // Segmented Proportional Storage Bar
-            M3SegmentedStorageBar(
-                categories = snapshot.categories,
+            // Sleek 9dp Apple-style multi-segment bar
+            AppleSegmentedStorageBar(
+                categories = sortedCategories,
                 totalBytes = snapshot.totalAppBytes
             )
 
-            // Category Mini Legend Chips
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                snapshot.categories.take(4).forEach { cat ->
-                    if (cat.bytes > 0) {
+            // Compact dot legend matching iOS Storage
+            val nonEmpty = remember(sortedCategories) { sortedCategories.filter { it.bytes > 0L } }
+            if (nonEmpty.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    nonEmpty.take(5).forEach { cat ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Box(
                                 modifier = Modifier
@@ -567,7 +573,7 @@ private fun M3StorageHeroCard(
                             Text(
                                 text = cat.label.split(" ").first(),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = scheme.onSurfaceVariant
                             )
                         }
                     }
@@ -577,71 +583,69 @@ private fun M3StorageHeroCard(
     }
 }
 
-// ── M3SegmentedStorageBar ──
-
 @Composable
-private fun M3SegmentedStorageBar(
+private fun AppleSegmentedStorageBar(
     categories: List<StorageCategoryUsage>,
     totalBytes: Long
 ) {
-    val total = if (totalBytes > 0) totalBytes.toFloat() else 1f
+    val scheme = MaterialTheme.colorScheme
+    val nonZero = remember(categories) { categories.filter { it.bytes > 0L } }
+    val total = if (totalBytes > 0L) totalBytes.toFloat() else 1f
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(14.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+            .height(10.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(scheme.surfaceContainerHighest),
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        if (categories.isEmpty() || totalBytes == 0L) {
+        if (nonZero.isEmpty() || totalBytes <= 0L) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Glass.BorderSubtle)
+                    .background(scheme.surfaceContainerHighest)
             )
         } else {
-            categories.forEach { category ->
-                if (category.bytes > 0) {
-                    val weight = (category.bytes.toFloat() / total).coerceAtLeast(0.02f)
-                    Box(
-                        modifier = Modifier
-                            .weight(weight)
-                            .fillMaxHeight()
-                            .background(getCategoryColor(category.id))
-                    )
-                }
+            nonZero.forEach { category ->
+                val weight = (category.bytes.toFloat() / total).coerceAtLeast(0.025f)
+                Box(
+                    modifier = Modifier
+                        .weight(weight)
+                        .fillMaxHeight()
+                        .background(getCategoryColor(category.id))
+                )
             }
         }
     }
 }
 
-// ── M3StorageCategoryRow ──
-
 @Composable
-private fun M3StorageCategoryRow(
+private fun AppleStorageCategoryRow(
     category: StorageCategoryUsage,
     onClick: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
             .clickable { onClick() }
-            .padding(horizontal = Standards.SpacingLg, vertical = Standards.SpacingMd),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Standards.SpacingMd)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = getCategoryColor(category.id).copy(alpha = 0.18f),
-            modifier = Modifier.size(44.dp)
+            shape = RoundedCornerShape(9.dp),
+            color = getCategoryColor(category.id).copy(alpha = 0.16f),
+            modifier = Modifier.size(32.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = getCategoryIcon(category.id),
                     contentDescription = null,
                     tint = getCategoryColor(category.id),
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -650,107 +654,92 @@ private fun M3StorageCategoryRow(
             Text(
                 text = category.label,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = getCategorySubtitle(category.id, category.fileCount),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = if (category.fileCount > 0) "${category.fileCount} items" else "Empty",
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = scheme.onSurfaceVariant
             )
         }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Standards.SpacingXs)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-            ) {
-                Text(
-                    text = formatBytes(category.bytes),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
+            Text(
+                text = formatBytes(category.bytes),
+                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                color = scheme.onSurfaceVariant
+            )
             Icon(
                 Icons.Rounded.ChevronRight,
                 contentDescription = "Inspect",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
+                tint = scheme.onSurfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.size(18.dp)
             )
         }
     }
 }
 
-// ── M3StorageFileRowItem ──
-
 @Composable
-private fun M3StorageFileRowItem(
+private fun AppleStorageFileRowItem(
     item: StorageFileItem,
     onDelete: () -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(Standards.RadiusMd),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, Glass.BorderSubtle)
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Standards.SpacingMd, vertical = Standards.SpacingSm),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm)
+        val ext = item.displayName.substringAfterLast('.', "FILE").uppercase().take(4)
+        Surface(
+            shape = RoundedCornerShape(7.dp),
+            color = scheme.primaryContainer.copy(alpha = 0.5f),
+            modifier = Modifier.size(32.dp)
         ) {
-            // Extension Pill
-            val ext = item.displayName.substringAfterLast('.', "FILE").uppercase().take(4)
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = ext,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.primary
+                )
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.displayName,
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${formatBytes(item.sizeBytes)} · ${DateFormat.format("MMM dd, yyyy", Date(item.lastModified))}",
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = scheme.onSurfaceVariant
+            )
+        }
+
+        if (item.isDeletable) {
+            IconButton(
+                onClick = onDelete,
                 modifier = Modifier.size(36.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = ext,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.displayName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                Icon(
+                    Icons.Rounded.DeleteOutline,
+                    contentDescription = "Delete",
+                    tint = scheme.error,
+                    modifier = Modifier.size(18.dp)
                 )
-                Text(
-                    text = "${formatBytes(item.sizeBytes)} · ${DateFormat.format("MMM dd, yyyy", Date(item.lastModified))}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            if (item.isDeletable) {
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        Icons.Rounded.DeleteOutline,
-                        contentDescription = "Delete",
-                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
             }
         }
     }
@@ -772,30 +761,19 @@ private fun getCategoryIcon(id: String): ImageVector {
     }
 }
 
+@Composable
 private fun getCategoryColor(id: String): Color {
+    val scheme = MaterialTheme.colorScheme
+    val ext = MaterialTheme.extendedColors
     return when (id) {
-        AppStorageRepository.CATEGORY_MODELS -> Color(0xFF64B5F6)     // Soft Blue
-        AppStorageRepository.CATEGORY_VOICE -> Color(0xFF81C784)      // Soft Green
-        AppStorageRepository.CATEGORY_WORKSPACE -> Color(0xFF26A69A)  // Teal Green
-        AppStorageRepository.CATEGORY_SKILLS -> Color(0xFFAB47BC)     // Orchid Purple
-        AppStorageRepository.CATEGORY_VAULT -> Color(0xFFFFB74D)      // Soft Orange
-        AppStorageRepository.CATEGORY_RAGS -> Color(0xFFBA68C8)       // Soft Purple
-        AppStorageRepository.CATEGORY_DATABASE -> Color(0xFF4DB6AC)   // Teal
-        AppStorageRepository.CATEGORY_CACHE -> Color(0xFFE57373)      // Coral Red
-        else -> Color.Gray
-    }
-}
-
-private fun getCategorySubtitle(id: String, count: Int): String {
-    return when (id) {
-        AppStorageRepository.CATEGORY_MODELS -> "GGUF, VLM & diffusion weights ($count files)"
-        AppStorageRepository.CATEGORY_VOICE -> "Kokoro, Piper & Whisper engines ($count files)"
-        AppStorageRepository.CATEGORY_WORKSPACE -> "Rootfs filesystems & sandboxes ($count files)"
-        AppStorageRepository.CATEGORY_SKILLS -> "Instruction skills & tool definitions ($count files)"
-        AppStorageRepository.CATEGORY_VAULT -> "Episodic memory & vector embeddings ($count files)"
-        AppStorageRepository.CATEGORY_RAGS -> "Document chunks & vector indices ($count files)"
-        AppStorageRepository.CATEGORY_DATABASE -> "Chat SQLite records & tool traces ($count files)"
-        AppStorageRepository.CATEGORY_CACHE -> "Prompt caches, Coil & temp files ($count files)"
-        else -> "$count files"
+        AppStorageRepository.CATEGORY_MODELS -> scheme.primary
+        AppStorageRepository.CATEGORY_VOICE -> ext.positive
+        AppStorageRepository.CATEGORY_WORKSPACE -> scheme.tertiary
+        AppStorageRepository.CATEGORY_SKILLS -> scheme.secondary
+        AppStorageRepository.CATEGORY_VAULT -> ext.warning
+        AppStorageRepository.CATEGORY_RAGS -> scheme.primary.copy(alpha = 0.72f)
+        AppStorageRepository.CATEGORY_DATABASE -> scheme.secondary.copy(alpha = 0.78f)
+        AppStorageRepository.CATEGORY_CACHE -> scheme.error
+        else -> scheme.outline
     }
 }

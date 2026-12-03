@@ -76,10 +76,30 @@ fun SubagentSessionScreen(
                     ) {
                         Icon(imageVector = TnIcons.ChevronLeft, contentDescription = "Back")
                     }
+                    if (session != null) {
+                        val childPrefs = com.bit.ui.theme.LocalAvatarPrefs.current.copy(
+                            shapeId = session.shapeId,
+                            colorId = session.colorId
+                        )
+                        val childState = when (session.status) {
+                            "RUNNING" -> com.bit.ui.bitbot.AvatarState.Thinking
+                            "FAILED" -> com.bit.ui.bitbot.AvatarState.Error
+                            else -> com.bit.ui.bitbot.AvatarState.Success
+                        }
+                        com.bit.ui.bitbot.CustomizableBitAvatar(
+                            expression = when (session.status) {
+                                "RUNNING" -> com.bit.ui.bitbot.BitExpression.Working
+                                "FAILED" -> com.bit.ui.bitbot.BitExpression.Error
+                                else -> com.bit.ui.bitbot.BitExpression.Success
+                            },
+                            avatarState = childState,
+                            prefsOverride = childPrefs,
+                            size = 28.dp
+                        )
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = session?.missionPrompt?.trim()?.lines()?.firstOrNull { it.isNotBlank() }?.take(64)
-                                ?: session?.role ?: "Subagent Session",
+                            text = session?.name?.ifBlank { session.role } ?: session?.role ?: "Subagent Session",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -94,18 +114,18 @@ fun SubagentSessionScreen(
                                 "WARNING" -> ext.warning
                                 else -> MaterialTheme.colorScheme.error
                             }
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(statusColor)
-                            )
                             Text(
-                                text = when {
-                                    status == "RUNNING" && session != null ->
-                                        if (session.currentRound > 0) "Running · round ${session.currentRound}" else "Running"
-                                    status == "COMPLETED" -> "Done"
-                                    else -> status.lowercase().replaceFirstChar { it.uppercaseChar() }
+                                text = buildString {
+                                    if (!session?.role.isNullOrBlank() && session?.role != session?.name) {
+                                        append(session?.role)
+                                        append(" · ")
+                                    }
+                                    when {
+                                        status == "RUNNING" && session != null ->
+                                            append(if (session.currentRound > 0) "Running · round ${session.currentRound}" else "Running")
+                                        status == "COMPLETED" -> append("Done")
+                                        else -> append(status.lowercase().replaceFirstChar { it.uppercaseChar() })
+                                    }
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = statusColor,

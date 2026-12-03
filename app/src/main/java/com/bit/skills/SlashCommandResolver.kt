@@ -1,36 +1,59 @@
 package com.bit.skills
 
 /**
- * Ported from AndroidHarness: SlashCommands.
- * Pure slash-command dispatcher aligning built-in harness commands and Agent Skills.
+ * Ported & unified from AndroidHarness: SlashCommands.
+ * Pure slash-command dispatcher aligning built-in harness commands and Agent Skills,
+ * plus composer menu query detection and tap-pick resolution.
  */
 object SlashCommandResolver {
 
     enum class Kind {
-        CLEAR, COMPACT, ENV, DOCTOR, INIT, PLAN, REVIEW, SKILL, PLAIN
+        CLEAR, COMPACT, AUTO_COMPACT, COST, CONTEXT, ENV, DOCTOR, INIT, PLAN, REVIEW, BTW, GOAL, SKILLS, SKILL, PLAIN
     }
 
     data class BuiltinSpec(
         val command: String,
         val description: String,
-        val kind: Kind
+        val kind: Kind,
+        val usage: String? = null,
+        val aliases: List<String> = emptyList()
     )
 
     val BUILTIN_COMMANDS: List<BuiltinSpec> = listOf(
-        BuiltinSpec("/plan", "Create a step-by-step plan before modifying files", Kind.PLAN),
-        BuiltinSpec("/review", "Review current workspace/git diff for bugs & risks", Kind.REVIEW),
+        BuiltinSpec("/goal", "Run an autonomous goal loop until done", Kind.GOAL, usage = "<goal>"),
+        BuiltinSpec("/plan", "Create a step-by-step plan before modifying files", Kind.PLAN, usage = "<task>"),
+        BuiltinSpec("/btw", "Ask a quick side question without altering history", Kind.BTW, usage = "<question>"),
+        BuiltinSpec("/review", "Review current workspace/git diff for bugs & risks", Kind.REVIEW, usage = "[focus]"),
         BuiltinSpec("/init", "Explore workspace and generate or update AGENTS.md", Kind.INIT),
-        BuiltinSpec("/doctor", "Run a diagnostic self-test across BIT harness tools", Kind.DOCTOR),
         BuiltinSpec("/env", "Inspect live Linux PRoot, toolchain, and workspace state", Kind.ENV),
+        BuiltinSpec("/doctor", "Run a diagnostic self-test across BIT harness tools", Kind.DOCTOR),
+        BuiltinSpec("/context", "Inspect live context window & token breakdown", Kind.CONTEXT),
+        BuiltinSpec("/cost", "Show session cost & token accounting", Kind.COST),
+        BuiltinSpec("/skills", "Browse, enable, or import agent skills", Kind.SKILLS),
         BuiltinSpec("/compact", "Summarize and compact long conversation history", Kind.COMPACT),
+        BuiltinSpec("/autocompact", "Configure automatic context compaction threshold", Kind.AUTO_COMPACT, usage = "<on|off|pct>", aliases = listOf("/auto-compact", "/auto_compact")),
         BuiltinSpec("/clear", "Clear current chat and start a fresh session", Kind.CLEAR)
     )
+
+    sealed interface MenuQuery {
+        data class Typing(val query: String, val start: Int, val end: Int) : MenuQuery
+        data class Arguments(val command: String, val args: String) : MenuQuery
+    }
+
+    sealed interface Pick {
+        data class Send(val text: String, val keep: String = "") : Pick
+        data class Insert(val text: String) : Pick
+        data class AttachSkill(val slug: String, val leftover: String) : Pick
+    }
 
     data class Resolution(
         val kind: Kind,
         val argument: String = "",
         val rewrittenPrompt: String? = null
     )
+
+    const val SIDE_COMMAND = "/btw"
+    const val GOAL_COMMAND = "/goal"
 
     const val INIT_PROMPT =
         "Explore this workspace thoroughly (files, structure, conventions), then write " +
@@ -69,6 +92,52 @@ Create a detailed implementation plan before writing or modifying code:
         }
     }
 
+    fun isSideQuestion(input: String): Boolean =
+        input.trim().split(Regex("""\s+"""), limit = 2)[0].equals(SIDE_COMMAND, ignoreCase = true)
+
+    fun menuQuery(text: String, cursor: Int = text.length): MenuQuery? {
+        if (text.isBlank()) return null
+        val safeCursor = cursor.coerceIn(0, text.length)
+        val trimmedStart = text.trimStart()
+        if (trimmedStart.startsWith("/")) {
+            val firstWs = trimmedStart.indexOfFirst { it.isWhitespace() }
+            if (firstWs >= 0 && safeCursor > (text.length - trimmedStart.length + firstWs)) {
+                val cmd = trimmedStart.substring(0, firstWs).lowercase()
+                val args = trimmedStart.substring(firstWs + 1).trim()
+                return MenuQuery.Arguments(cmd, args)
+            }
+        }
+        val beforeCursor = text.substring(0, safeCursor)
+        val lastSlash = beforeCursor.lastIndexOf('/')
+        if (lastSlash < 0) return null
+        if (lastSlash > 0 && !beforeCursor[lastSlash - 1].isWhitespace()) return null
+        val afterSlash = beforeCursor.substring(lastSlash + 1)
+        if (afterSlash.any { it.isWhitespace() }) return null
+        return MenuQuery.Typing(
+            query = afterSlash.lowercase(),
+            start = lastSlash,
+            end = safeCursor
+        )
+    }
+
+    fun textAround(text: String, start: Int, end: Int): String {
+        val left = text.substring(0, start.coerceIn(0, text.length)).trim()
+        val right = text.substring(end.coerceIn(0, text.length)).trim()
+        return listOf(left, right).filter { it.isNotEmpty() }.joinToString(" ")
+    }
+
+    fun pick(entryCommand: String, rest: String, kind: Kind): Pick {
+        val text = rest.trim()
+        val withText = if (text.isEmpty()) "$entryCommand " else "$entryCommand $text"
+        return when (kind) {
+            Kind.SKILL -> Pick.AttachSkill(entryCommand.removePrefix("/"), text)
+            Kind.BTW, Kind.AUTO_COMPACT, Kind.PLAN, Kind.GOAL, Kind.REVIEW -> Pick.Insert(withText)
+            Kind.CLEAR, Kind.COMPACT, Kind.COST, Kind.CONTEXT, Kind.ENV, Kind.DOCTOR, Kind.INIT, Kind.SKILLS ->
+                Pick.Send(text = entryCommand, keep = text)
+            Kind.PLAIN -> Pick.Insert(withText)
+        }
+    }
+
     fun resolve(
         input: String,
         planSkillInstructions: String? = null
@@ -83,6 +152,12 @@ Create a detailed implementation plan before writing or modifying code:
         return when (cmd) {
             "/clear" -> Resolution(Kind.CLEAR, arg)
             "/compact" -> Resolution(Kind.COMPACT, arg)
+            "/autocompact", "/auto-compact", "/auto_compact" -> Resolution(Kind.AUTO_COMPACT, arg)
+            "/cost" -> Resolution(Kind.COST, arg)
+            "/context" -> Resolution(Kind.CONTEXT, arg)
+            "/skills" -> Resolution(Kind.SKILLS, arg)
+            "/btw" -> Resolution(Kind.BTW, arg, rewrittenPrompt = arg)
+            "/goal" -> Resolution(Kind.GOAL, arg, rewrittenPrompt = arg)
             "/env" -> Resolution(Kind.ENV, arg, ENV_PROMPT)
             "/init" -> Resolution(Kind.INIT, arg, INIT_PROMPT)
             "/doctor" -> Resolution(Kind.DOCTOR, arg, DOCTOR_PROMPT)

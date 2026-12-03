@@ -82,13 +82,14 @@ abstract class BaseOpenAiProvider : LlmProvider {
 
         val safeMaxTokens = config.maxTokens?.takeIf { it > 0 }?.coerceAtLeast(1)
             ?: com.bit.api.ModelCapabilityProfiles.forModel(config.modelId).maxOutputTokens
+        val sanitizedTools = config.tools?.map { it.sanitized() }
         var request = OpenAiChatRequest(
             model = config.modelId,
             messages = apiMessages,
             stream = true,
             streamOptions = if (name == Constants.PROVIDER_OPENAI || name == Constants.PROVIDER_OPEN_ROUTER || name == Constants.PROVIDER_DEEPSEEK) OpenAiStreamOptions(includeUsage = true) else null,
-            tools = config.tools,
-            toolChoice = config.toolChoice ?: if (!config.tools.isNullOrEmpty()) "auto" else null,
+            tools = sanitizedTools,
+            toolChoice = config.toolChoice ?: if (!sanitizedTools.isNullOrEmpty()) "auto" else null,
             temperature = config.temperature,
             maxTokens = safeMaxTokens,
             topP = config.topP,

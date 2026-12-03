@@ -1175,8 +1175,9 @@ private fun SettingRow(
             )
         }
 
-        Switch(
-            checked = checked, onCheckedChange = onCheckedChange
+        com.bit.ui.components.BitSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
         )
     }
 }

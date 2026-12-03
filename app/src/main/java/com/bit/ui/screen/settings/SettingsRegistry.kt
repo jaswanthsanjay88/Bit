@@ -23,40 +23,48 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Checklist
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.DeveloperBoard
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.RecordVoiceOver
-import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.BlurOn
-import androidx.compose.material.icons.outlined.ColorLens
-import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.FormatLineSpacing
-import androidx.compose.material.icons.outlined.FontDownload
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.LinearScale
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.RestartAlt
-import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.Style
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.Wallpaper
+import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ColorLens
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DeveloperBoard
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FontDownload
+import androidx.compose.material.icons.rounded.FormatLineSpacing
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.LinearScale
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -110,12 +118,63 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(
         id = "learn_bit",
         title = "Learn BIT",
-        description = "Your offline interactive guide to tasks, modes, approvals, and style",
+        description = "Your guide, at your pace — offline walkthroughs, modes, and workflows",
         categoryId = "learn",
         categoryName = "Learn BIT",
         groupName = "Guide",
-        icon = Icons.Outlined.AutoAwesome,
+        icon = Icons.Rounded.AutoAwesome,
         keywords = listOf("learn", "guide", "tutorial", "help", "offline", "lessons", "manual")
+    ),
+    // ── Memory and privacy ──
+    SettingsSearchEntry(
+        id = "memory_generate",
+        title = "Generate memory from chats",
+        description = "Automatically save durable preferences and facts on device",
+        categoryId = "memory",
+        categoryName = "Memory",
+        groupName = "Memory and privacy",
+        icon = Icons.Rounded.Psychology,
+        keywords = listOf("memory", "remember", "facts", "generate", "preferences")
+    ),
+    SettingsSearchEntry(
+        id = "memory_sensitive",
+        title = "Include sensitive topics in memory",
+        description = "Allow encrypted storage of health, finance, legal, or relationship facts",
+        categoryId = "memory",
+        categoryName = "Memory",
+        groupName = "Memory and privacy",
+        icon = Icons.Rounded.VerifiedUser,
+        keywords = listOf("memory", "sensitive", "privacy", "encrypted")
+    ),
+    SettingsSearchEntry(
+        id = "memory_indicator",
+        title = "Show when BIT remembers something",
+        description = "Show a quiet indicator below replies when memory is updated",
+        categoryId = "memory",
+        categoryName = "Memory",
+        groupName = "Memory and privacy",
+        icon = Icons.Rounded.NotificationsActive,
+        keywords = listOf("memory", "remembered", "indicator", "privacy")
+    ),
+    SettingsSearchEntry(
+        id = "memory_biometric",
+        title = "Memory biometric lock",
+        description = "Require fingerprint or face unlock to view or edit stored memories",
+        categoryId = "memory",
+        categoryName = "Memory",
+        groupName = "Memory and privacy",
+        icon = Icons.Rounded.Fingerprint,
+        keywords = listOf("memory", "biometric", "fingerprint", "lock", "privacy", "security")
+    ),
+    SettingsSearchEntry(
+        id = "memory_files",
+        title = "Memory files",
+        description = "Browse, edit, or delete structured memory files stored on device",
+        categoryId = "memory",
+        categoryName = "Memory",
+        groupName = "Memory and privacy",
+        icon = Icons.Rounded.Folder,
+        keywords = listOf("memory", "files", "vault", "edit", "delete")
     ),
     // ── System (Appearance & Device) ──
     SettingsSearchEntry(
@@ -125,7 +184,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "theme",
         categoryName = "Appearance",
         groupName = "System",
-        icon = Icons.Outlined.Palette,
+        icon = Icons.Rounded.Palette,
         keywords = listOf("appearance", "look", "feel", "theme", "colors", "dark", "light", "amoled", "glass")
     ),
     SettingsSearchEntry(
@@ -135,7 +194,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "theme",
         categoryName = "Appearance",
         groupName = "System",
-        icon = Icons.Outlined.Devices,
+        icon = Icons.Rounded.Devices,
         keywords = listOf("appearance", "workspace", "layout", "auto", "phone", "desktop", "tablet", "panel")
     ),
     SettingsSearchEntry(
@@ -145,7 +204,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "theme",
         categoryName = "Appearance",
         groupName = "System",
-        icon = Icons.Outlined.BlurOn,
+        icon = Icons.Rounded.BlurOn,
         keywords = listOf("appearance", "motion", "blur", "scroll", "fling", "animation")
     ),
     SettingsSearchEntry(
@@ -155,7 +214,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "theme",
         categoryName = "Appearance",
         groupName = "System",
-        icon = Icons.Outlined.DarkMode,
+        icon = Icons.Rounded.DarkMode,
         keywords = listOf("appearance", "theme", "system", "light", "dark", "amoled", "oled", "black", "night")
     ),
     SettingsSearchEntry(
@@ -165,7 +224,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "theme",
         categoryName = "Appearance",
         groupName = "System",
-        icon = Icons.Outlined.Wallpaper,
+        icon = Icons.Rounded.Wallpaper,
         keywords = listOf("appearance", "dynamic", "wallpaper", "material you", "monet", "colors")
     ),
     SettingsSearchEntry(
@@ -175,7 +234,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "theme",
         categoryName = "Appearance",
         groupName = "System",
-        icon = Icons.Outlined.ColorLens,
+        icon = Icons.Rounded.ColorLens,
         keywords = listOf("appearance", "palette", "color", "swatch", "coral", "blue", "ocean", "indigo", "lavender", "orchid", "rose", "amber", "lime", "forest", "teal", "slate")
     ),
     SettingsSearchEntry(
@@ -185,7 +244,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "theme",
         categoryName = "Appearance",
         groupName = "System",
-        icon = Icons.Outlined.AutoAwesome,
+        icon = Icons.Rounded.AutoAwesome,
         keywords = listOf("appearance", "palette", "custom", "your palettes", "create", "hex", "seed", "contrast")
     ),
     SettingsSearchEntry(
@@ -195,7 +254,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "theme",
         categoryName = "Appearance",
         groupName = "System",
-        icon = Icons.Outlined.LinearScale,
+        icon = Icons.Rounded.LinearScale,
         keywords = listOf("appearance", "progress", "bar", "flat", "squiggly", "wavy", "indicator")
     ),
     SettingsSearchEntry(
@@ -205,7 +264,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "theme",
         categoryName = "Appearance",
         groupName = "System",
-        icon = Icons.Outlined.FormatLineSpacing,
+        icon = Icons.Rounded.FormatLineSpacing,
         keywords = listOf("appearance", "chat layout", "line spacing", "margins", "compact", "comfortable", "padding")
     ),
     SettingsSearchEntry(
@@ -215,7 +274,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "theme",
         categoryName = "Appearance",
         groupName = "System",
-        icon = Icons.Outlined.Image,
+        icon = Icons.Rounded.Image,
         keywords = listOf("appearance", "canvas", "harness canvas", "backdrop", "background", "image", "photo", "dim", "blur")
     ),
     SettingsSearchEntry(
@@ -225,7 +284,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "theme",
         categoryName = "Appearance",
         groupName = "System",
-        icon = Icons.Outlined.Style,
+        icon = Icons.Rounded.Style,
         keywords = listOf("appearance", "glass", "liquid glass", "material", "interface style", "motion", "refraction", "frosted", "blur")
     ),
     SettingsSearchEntry(
@@ -235,7 +294,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "theme",
         categoryName = "Appearance",
         groupName = "System",
-        icon = Icons.Outlined.FontDownload,
+        icon = Icons.Rounded.FontDownload,
         keywords = listOf("appearance", "font", "typography", "manrope", "google sans", "maple mono", "scale", "custom font")
     ),
     SettingsSearchEntry(
@@ -245,7 +304,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "theme",
         categoryName = "Appearance",
         groupName = "System",
-        icon = Icons.Outlined.Style,
+        icon = Icons.Rounded.Style,
         keywords = listOf("appearance", "agent", "avatar", "bit bot", "shape", "squircle", "heart", "cloud", "playful", "mood", "haptics")
     ),
     SettingsSearchEntry(
@@ -255,7 +314,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "theme",
         categoryName = "Appearance",
         groupName = "System",
-        icon = Icons.Outlined.RestartAlt,
+        icon = Icons.Rounded.RestartAlt,
         keywords = listOf("appearance", "reset", "restore", "defaults")
     ),
 
@@ -278,7 +337,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "agent_behavior",
         categoryName = "Agent and tools",
         groupName = "Agent and tools",
-        icon = Icons.Outlined.Tune,
+        icon = Icons.Rounded.Tune,
         keywords = listOf("queue", "steering", "steer", "agent", "behavior", "mid-turn", "follow-up", "approval", "permission", "turbo", "safety", "tool budget")
     ),
     SettingsSearchEntry(
@@ -296,7 +355,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         description = "Instant undo of turn edits, file and folder restoration from git snapshots",
         categoryId = "workspaces",
         categoryName = "Agent and tools",
-        icon = Icons.Default.Restore,
+        icon = Icons.Rounded.Restore,
         keywords = listOf("shadowgit", "git", "snapshot", "rollback", "undo", "revert", "diff", "turn edits")
     ),
     SettingsSearchEntry(
@@ -314,7 +373,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         description = "Allow models to invoke local capabilities, custom skills, and tool workflows",
         categoryId = "skills",
         categoryName = "Agent and tools",
-        icon = Icons.Default.Build,
+        icon = Icons.Rounded.Build,
         keywords = listOf("tools", "plugins", "skills", "function", "calling", "web", "workflows")
     ),
     SettingsSearchEntry(
@@ -331,9 +390,18 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         title = "Web access",
         description = "Remote LAN browser access to chat from desktop or another device",
         categoryId = "web_access",
-        categoryName = "Agent and tools",
+        categoryName = "System",
         icon = TnIcons.Globe,
-        keywords = listOf("web", "browser", "lan", "server", "port", "remote")
+        keywords = listOf("web", "browser", "lan", "server", "port", "remote", "offline")
+    ),
+    SettingsSearchEntry(
+        id = "live_mode",
+        title = "Live Mode",
+        description = "Hands-free voice planning, model choice, access level, and speech settings",
+        categoryId = "live_mode",
+        categoryName = "Live Mode",
+        icon = Icons.Rounded.GraphicEq,
+        keywords = listOf("live", "voice", "talk", "hands-free", "speak", "silence", "plan", "start_task")
     ),
     SettingsSearchEntry(
         id = "automations",
@@ -341,7 +409,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         description = "Periodic tasks, WorkManager scheduling, battery constraints, and execution limits",
         categoryId = "automations",
         categoryName = "Agent and tools",
-        icon = Icons.Default.Schedule,
+        icon = Icons.Rounded.Schedule,
         keywords = listOf("automation", "scheduled", "cron", "workmanager", "battery", "limits")
     ),
 
@@ -373,7 +441,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "services",
         categoryName = "Services and models",
         groupName = "Models and chat",
-        icon = Icons.Default.Key,
+        icon = Icons.Rounded.Key,
         keywords = listOf("hf", "token", "huggingface", "api", "auth", "login", "gated")
     ),
     SettingsSearchEntry(
@@ -383,7 +451,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "chat",
         categoryName = "Responses and chat",
         groupName = "Models and chat",
-        icon = Icons.AutoMirrored.Filled.Chat,
+        icon = Icons.AutoMirrored.Rounded.Chat,
         keywords = listOf("stream", "streaming", "tokens", "realtime", "generation")
     ),
     SettingsSearchEntry(
@@ -393,7 +461,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "chat",
         categoryName = "Responses and chat",
         groupName = "Models and chat",
-        icon = Icons.Default.Psychology,
+        icon = Icons.Rounded.Psychology,
         keywords = listOf("memory", "context", "history", "conversations", "chat")
     ),
     SettingsSearchEntry(
@@ -403,7 +471,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "chat",
         categoryName = "Responses and chat",
         groupName = "Models and chat",
-        icon = Icons.Default.Bolt,
+        icon = Icons.Rounded.Bolt,
         keywords = listOf("speed", "fast", "turbo", "inference", "speculative", "performance")
     ),
     SettingsSearchEntry(
@@ -413,7 +481,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "chat",
         categoryName = "Responses and chat",
         groupName = "Models and chat",
-        icon = Icons.Default.Description,
+        icon = Icons.Rounded.Description,
         keywords = listOf("system", "prompt", "instructions", "persona", "prepend", "postpend")
     ),
     SettingsSearchEntry(
@@ -423,7 +491,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "chat",
         categoryName = "Responses and chat",
         groupName = "Models and chat",
-        icon = Icons.Default.Code,
+        icon = Icons.Rounded.Code,
         keywords = listOf("syntax", "code", "programming", "python", "kotlin", "highlight")
     ),
     SettingsSearchEntry(
@@ -433,7 +501,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "chat",
         categoryName = "Responses and chat",
         groupName = "Models and chat",
-        icon = Icons.Default.Checklist,
+        icon = Icons.Rounded.Checklist,
         keywords = listOf("todo", "tasks", "checklist", "in_progress", "todo_write")
     ),
     SettingsSearchEntry(
@@ -453,7 +521,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "voice",
         categoryName = "Voice settings",
         groupName = "Models and chat",
-        icon = Icons.Default.RecordVoiceOver,
+        icon = Icons.Rounded.RecordVoiceOver,
         keywords = listOf("tts", "voice", "speech", "audio", "kokoro", "speak", "pitch")
     ),
     SettingsSearchEntry(
@@ -463,30 +531,40 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "voice",
         categoryName = "Voice settings",
         groupName = "Models and chat",
-        icon = Icons.Default.Mic,
+        icon = Icons.Rounded.Mic,
         keywords = listOf("stt", "whisper", "sherpa", "microphone", "transcribe", "voice input", "language")
     ),
 
-    // ── Mode and privacy / System ──
+    // ── Operating mode, Web sources & Haptics ──
     SettingsSearchEntry(
         id = "privacy_operating_mode",
         title = "Operating mode",
-        description = "Switch BYOK and Agent vs Offline only mode",
-        categoryId = "dashboard_privacy",
-        categoryName = "Mode and privacy",
-        groupName = "Mode and privacy",
-        icon = Icons.Outlined.Shield,
-        keywords = listOf("offline", "byok", "privacy", "mode", "thinking", "thinking mode", "operating mode")
+        description = "Switch between full BYOK & Agent and pure Offline chatbot mode",
+        categoryId = "operating_mode",
+        categoryName = "Operating mode",
+        groupName = "Models and chat",
+        icon = Icons.Rounded.CloudOff,
+        keywords = listOf("offline", "chatbot", "byok", "privacy", "mode", "operating mode", "agent")
     ),
     SettingsSearchEntry(
-        id = "privacy_show_site_icons",
+        id = "appearance_show_site_icons",
         title = "Show site icons",
-        description = "Fetch website favicons when displaying web search sources",
-        categoryId = "dashboard_privacy",
-        categoryName = "Mode and privacy",
-        groupName = "Mode and privacy",
-        icon = Icons.Outlined.Shield,
-        keywords = listOf("site icons", "show site icons", "favicon", "favicons", "web", "search", "sources", "icons")
+        description = "On by default. Fetches website favicons when displaying web search sources",
+        categoryId = "theme",
+        categoryName = "Appearance",
+        groupName = "System",
+        icon = Icons.Rounded.TravelExplore,
+        keywords = listOf("site icons", "show site icons", "favicon", "favicons", "web", "search", "sources", "icons", "appearance")
+    ),
+    SettingsSearchEntry(
+        id = "system_haptics",
+        title = "Haptics",
+        description = "Rumble haptic engine, combos, strength, smoothness, and cue patterns",
+        categoryId = "haptics",
+        categoryName = "Haptics",
+        groupName = "System",
+        icon = Icons.Rounded.Vibration,
+        keywords = listOf("haptics", "rumble", "vibration", "tactile", "feedback", "combo", "flow", "feel")
     ),
     SettingsSearchEntry(
         id = "hardware_cpu",
@@ -495,7 +573,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "hardware",
         categoryName = "Hardware tuning",
         groupName = "System",
-        icon = Icons.Default.Memory,
+        icon = Icons.Rounded.Memory,
         keywords = listOf("cpu", "threads", "gpu", "hardware", "cores", "ram", "tuning")
     ),
     SettingsSearchEntry(
@@ -505,7 +583,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "hardware",
         categoryName = "Hardware tuning",
         groupName = "System",
-        icon = Icons.Default.Speed,
+        icon = Icons.Rounded.Speed,
         keywords = listOf("performance", "battery", "extreme", "profile", "mode")
     ),
     SettingsSearchEntry(
@@ -515,7 +593,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "hardware",
         categoryName = "Hardware tuning",
         groupName = "System",
-        icon = Icons.Default.DeveloperBoard,
+        icon = Icons.Rounded.DeveloperBoard,
         keywords = listOf("soc", "snapdragon", "dimensity", "mediatek", "tensor", "exynos", "adreno", "mali")
     ),
     SettingsSearchEntry(
@@ -535,7 +613,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "storage",
         categoryName = "Storage and diagnostics",
         groupName = "System",
-        icon = Icons.Default.Storage,
+        icon = Icons.Rounded.Storage,
         keywords = listOf("storage", "clear", "cache", "backup", "webdav", "export", "import", "database")
     ),
     SettingsSearchEntry(
@@ -555,7 +633,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "background_runtime",
         categoryName = "System",
         groupName = "System",
-        icon = Icons.Outlined.Tune,
+        icon = Icons.Rounded.Tune,
         keywords = listOf("background", "battery", "optimization", "unrestricted", "optimized", "doze")
     ),
     SettingsSearchEntry(
@@ -565,8 +643,18 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "notifications",
         categoryName = "Notifications",
         groupName = "System",
-        icon = Icons.Outlined.Notifications,
+        icon = Icons.Rounded.Notifications,
         keywords = listOf("notification", "notifications", "alerts", "lock screen", "privacy", "approval", "progress", "channels")
+    ),
+    SettingsSearchEntry(
+        id = "live_updates",
+        title = "Live activities (Status Pill)",
+        description = "Show the current run in the status bar, on the lock screen, and in live alerts on Android 16+",
+        categoryId = "notifications",
+        categoryName = "Notifications",
+        groupName = "System",
+        icon = Icons.Rounded.Notifications,
+        keywords = listOf("live updates", "live activities", "live alerts", "now bar", "dynamic island", "status bar", "promoted", "android 16")
     ),
     SettingsSearchEntry(
         id = "about_bit",
@@ -575,7 +663,7 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         categoryId = "about",
         categoryName = "About",
         groupName = "About",
-        icon = Icons.Default.Info,
+        icon = Icons.Rounded.Info,
         keywords = listOf("about", "version", "credits", "developer", "license", "update")
     )
 )
@@ -648,19 +736,16 @@ fun AppleSettingsIconTile(
     icon: ImageVector,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier.size(40.dp),
-        shape = MaterialTheme.shapes.medium, // 12 dp
-        color = MaterialTheme.colorScheme.primaryContainer
+    Box(
+        modifier = modifier.size(24.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(20.dp)
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f),
+            modifier = Modifier.size(21.dp)
+        )
     }
 }
 
@@ -739,7 +824,7 @@ fun AppleSettingsNavigationRow(
                 }
             }
             Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
                 tint = scheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp)
@@ -747,8 +832,9 @@ fun AppleSettingsNavigationRow(
         }
         if (showDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = 70.dp, end = 16.dp),
-                color = scheme.outlineVariant.copy(alpha = 0.6f)
+                modifier = Modifier.padding(start = 54.dp, end = 16.dp),
+                thickness = 0.5.dp,
+                color = scheme.outlineVariant.copy(alpha = 0.35f)
             )
         }
     }
@@ -758,53 +844,65 @@ fun AppleSettingsNavigationRow(
 fun AppleSettingsSwitchRow(
     title: String,
     description: String,
-    icon: ImageVector,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    showDivider: Boolean = false,
     enabled: Boolean = true
 ) {
     val haptics = LocalBitHaptics.current
     val scheme = MaterialTheme.colorScheme
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 64.dp)
-            .clickable(enabled = enabled) {
-                haptics.selection()
-                onCheckedChange(!checked)
-            }
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .semantics {
-                stateDescription = if (checked) "On" else "Off"
-            },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        AppleSettingsIconTile(icon = icon)
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 64.dp)
+                .clickable(enabled = enabled) {
+                    haptics.selection()
+                    onCheckedChange(!checked)
+                }
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .semantics {
+                    stateDescription = if (checked) "On" else "Off"
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = if (enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.45f)
-            )
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (enabled) scheme.onSurfaceVariant else scheme.onSurfaceVariant.copy(alpha = 0.55f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+            if (icon != null) {
+                AppleSettingsIconTile(icon = icon)
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = if (enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.45f)
+                )
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (enabled) scheme.onSurfaceVariant else scheme.onSurfaceVariant.copy(alpha = 0.55f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            com.bit.ui.components.BitSwitch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                enabled = enabled
             )
         }
-        com.bit.ui.components.BitSwitch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled
-        )
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = if (icon != null) 54.dp else 16.dp, end = 16.dp),
+                thickness = 0.5.dp,
+                color = scheme.outlineVariant.copy(alpha = 0.35f)
+            )
+        }
     }
 }
 
@@ -908,56 +1006,78 @@ fun AppleDiscreteSliderRow(
             }
         }
 
-        Slider(
-            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = { raw ->
-                val stopIdx = ((raw - valueRange.start) / stepSize).roundToInt()
-                val snapped = (valueRange.start + stopIdx * stepSize)
-                    .coerceIn(valueRange.start, valueRange.endInclusive)
-                if (stopIdx != lastStopIndex) {
-                    lastStopIndex = stopIdx
-                    haptics.tick()
-                }
-                onValueChange(snapped)
-            },
-            onValueChangeFinished = onValueFinished,
-            valueRange = valueRange,
-            steps = totalSteps,
-            interactionSource = interactionSource,
-            modifier = Modifier
-                .fillMaxWidth()
-                .semantics { stateDescription = spokenUnit },
-            thumb = {
-                Box(
-                    modifier = Modifier
-                        .width(4.dp)
-                        .height(26.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(scheme.primary)
-                )
-            },
-            track = { sliderState ->
-                val fraction = if (valueRange.endInclusive > valueRange.start) {
-                    ((sliderState.value - valueRange.start) / (valueRange.endInclusive - valueRange.start))
-                        .coerceIn(0f, 1f)
-                } else 0f
-                val stopCount = totalSteps + 2
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(14.dp)
-                ) {
-                    drawDiscreteTrack(
-                        fraction = fraction,
-                        stopCount = stopCount,
-                        activeColor = scheme.primary,
-                        inactiveColor = scheme.surfaceContainerHighest,
-                        activeDotColor = scheme.onPrimary.copy(alpha = 0.72f),
-                        inactiveDotColor = scheme.onSurfaceVariant.copy(alpha = 0.45f)
+        if (com.bit.ui.theme.LocalDesignStyle.current == com.bit.ui.theme.DesignStyle.LIQUID_GLASS) {
+            com.bit.ui.components.BitSlider(
+                value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+                onValueChange = { raw ->
+                    val stopIdx = ((raw - valueRange.start) / stepSize).roundToInt()
+                    val snapped = (valueRange.start + stopIdx * stepSize)
+                        .coerceIn(valueRange.start, valueRange.endInclusive)
+                    if (stopIdx != lastStopIndex) {
+                        lastStopIndex = stopIdx
+                        haptics.tick()
+                    }
+                    onValueChange(snapped)
+                },
+                onValueChangeFinished = onValueFinished,
+                valueRange = valueRange,
+                steps = totalSteps,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { stateDescription = spokenUnit }
+            )
+        } else {
+            Slider(
+                value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+                onValueChange = { raw ->
+                    val stopIdx = ((raw - valueRange.start) / stepSize).roundToInt()
+                    val snapped = (valueRange.start + stopIdx * stepSize)
+                        .coerceIn(valueRange.start, valueRange.endInclusive)
+                    if (stopIdx != lastStopIndex) {
+                        lastStopIndex = stopIdx
+                        haptics.tick()
+                    }
+                    onValueChange(snapped)
+                },
+                onValueChangeFinished = onValueFinished,
+                valueRange = valueRange,
+                steps = totalSteps,
+                interactionSource = interactionSource,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { stateDescription = spokenUnit },
+                thumb = {
+                    Box(
+                        modifier = Modifier
+                            .width(4.dp)
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(scheme.primary)
                     )
+                },
+                track = { sliderState ->
+                    val fraction = if (valueRange.endInclusive > valueRange.start) {
+                        ((sliderState.value - valueRange.start) / (valueRange.endInclusive - valueRange.start))
+                            .coerceIn(0f, 1f)
+                    } else 0f
+                    val stopCount = totalSteps + 2
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(14.dp)
+                    ) {
+                        drawDiscreteTrack(
+                            fraction = fraction,
+                            stopCount = stopCount,
+                            activeColor = scheme.primary,
+                            inactiveColor = scheme.surfaceContainerHighest,
+                            activeDotColor = scheme.onPrimary.copy(alpha = 0.72f),
+                            inactiveDotColor = scheme.onSurfaceVariant.copy(alpha = 0.45f)
+                        )
+                    }
                 }
-            }
-        )
+            )
+        }
     }
 }
 

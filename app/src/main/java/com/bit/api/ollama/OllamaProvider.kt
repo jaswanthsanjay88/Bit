@@ -163,7 +163,7 @@ class OllamaProvider : LlmProvider {
             messages = apiMessages,
             stream = true,
             options = options,
-            tools = config.tools
+            tools = config.tools?.map { it.sanitized() }
         )
 
         try {

@@ -361,10 +361,9 @@ fun StoreFiltersSheet(
                     color = scheme.onSurfaceVariant
                 )
             }
-            Switch(
+            com.bit.ui.components.BitSwitch(
                 checked = showNsfw,
                 onCheckedChange = {
-                    haptics.selection()
                     viewModel.setShowNsfw(it)
                 }
             )

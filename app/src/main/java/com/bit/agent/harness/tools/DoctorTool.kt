@@ -45,12 +45,13 @@ class DoctorTool(
         .build()
 
     override val group: String = "git/GitHub"
+    override val isReadOnly: Boolean = true
 
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",
         function = ToolFunction(
             name = NAME,
-            description = "Run GitHub and git transport self-diagnostics: verify connected GitHub account token, scopes, workspace git toolchain, origin URL, and private repo branch-protection availability.",
+            description = "Verify connected GitHub account (/user), OAuth scopes, workspace git toolchain, and remote.",
             parameters = ToolParameters(
                 properties = mapOf(
                     "github" to ToolProperty(type = "boolean", description = "Run GitHub diagnostics (default: true)")

@@ -196,7 +196,11 @@ fun ContextUsageDialog(
                     )
                 }
                 Text(
-                    text = "Based on standard list rates for $modelName. (Estimated)",
+                    text = if (com.bit.api.ModelPrices.isFreeOrLocalModel(modelName)) {
+                        "Free / on-device model · $modelName. (Estimated)"
+                    } else {
+                        "Based on standard list rates for $modelName. Reasoning & thinking tokens billed as output."
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant.copy(alpha = 0.7f)
                 )

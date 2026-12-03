@@ -197,12 +197,13 @@ class GitHubApiTool(
 
     private val api = GitHubRestClient(client, tokenProvider ?: defaultGitHubTokenProvider(context), apiBaseUrl)
     override val group: String = "git/GitHub"
+    override val isReadOnly: Boolean = true
 
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",
         function = ToolFunction(
             name = NAME,
-            description = "Read-only GitHub REST GET for repository details, issues, pull requests, comments, commits, releases, branches, and users.",
+            description = "Read-only GitHub REST GET (e.g. /user to verify connected account, /user/repos, /repos/owner/repo/...).",
             parameters = ToolParameters(
                 properties = mapOf(
                     "path" to ToolProperty(
@@ -269,6 +270,7 @@ class GitHubSearchTool(
 
     private val api = GitHubRestClient(client, tokenProvider ?: defaultGitHubTokenProvider(context), apiBaseUrl)
     override val group: String = "git/GitHub"
+    override val isReadOnly: Boolean = true
 
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",
@@ -388,6 +390,7 @@ class GitHubFileTool(
 
     private val api = GitHubRestClient(client, tokenProvider ?: defaultGitHubTokenProvider(context), apiBaseUrl)
     override val group: String = "git/GitHub"
+    override val isReadOnly: Boolean = true
 
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",

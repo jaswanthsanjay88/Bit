@@ -18,9 +18,10 @@ data class AvatarColorOption(
 
 object AvatarPalette {
 
+    const val ID_WHITE = "white"
     const val ID_THEME = "theme"
     const val ID_CUSTOM = "custom"
-    const val DEFAULT_COLOR_ID = ID_THEME
+    const val DEFAULT_COLOR_ID = ID_WHITE
     const val DEFAULT_CUSTOM_ARGB = 0xFF6366F1L
 
     /** Near-black logo feature ink (`#101113`) from the BIT brand mark. */
@@ -40,8 +41,10 @@ object AvatarPalette {
         AvatarColorOption("rose", "Pink", Color(0xFFFF6FAE))
     )
 
-    fun findPreset(colorId: String): AvatarColorOption? =
-        presets.firstOrNull { it.id.equals(colorId, ignoreCase = true) }
+    fun findPreset(colorId: String): AvatarColorOption? = when {
+        colorId.equals(ID_WHITE, ignoreCase = true) -> AvatarColorOption(ID_WHITE, "White", LogoLightInk)
+        else -> presets.firstOrNull { it.id.equals(colorId, ignoreCase = true) }
+    }
 
     /**
      * Resolves the avatar flat fill color from user settings without altering hue per state.
@@ -51,9 +54,10 @@ object AvatarPalette {
         themePrimary: Color,
         customArgb: Long
     ): Color = when {
+        colorId.equals(ID_WHITE, ignoreCase = true) -> LogoLightInk
         colorId.equals(ID_THEME, ignoreCase = true) -> themePrimary
         colorId.equals(ID_CUSTOM, ignoreCase = true) -> Color(customArgb.toInt())
-        else -> findPreset(colorId)?.color ?: themePrimary
+        else -> findPreset(colorId)?.color ?: LogoLightInk
     }
 
     /**

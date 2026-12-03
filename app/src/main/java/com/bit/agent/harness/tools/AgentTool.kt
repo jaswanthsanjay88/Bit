@@ -22,6 +22,9 @@ interface AgentTool {
     /** Whether this tool belongs to the lean default exposure set per turn. */
     val isDefaultExposure: Boolean get() = false
 
+    /** Whether this tool is strictly read-only (allowed in Plan mode). MCP tools default false unless explicitly flagged. */
+    val isReadOnly: Boolean get() = false
+
     /** Generates a compact schema definition optimized for SLMs / weak models. */
     fun compactDefinition(): ToolDefinition = definition
 

@@ -164,14 +164,17 @@ sealed interface RunStreamItem {
         val text: String,
         val durationSec: Long,
         val isStreaming: Boolean,
-        val tokens: Int = 0
+        val tokens: Int = 0,
+        val startedAtMs: Long = 0L,
+        val endedAtMs: Long = 0L
     ) : RunStreamItem
 
     @Immutable
     data class Intent(
         override val id: String,
         val text: String,
-        val isLive: Boolean = false
+        val isLive: Boolean = false,
+        val timestampMs: Long = 0L
     ) : RunStreamItem
 
     @Immutable
@@ -191,7 +194,9 @@ sealed interface RunStreamItem {
         val commandExitCode: Int? = null,
         val isImageGen: Boolean = false,
         val imagePreviewPath: String? = null,
-        val fileSizeLabel: String? = null
+        val fileSizeLabel: String? = null,
+        val startedAtMs: Long = 0L,
+        val endedAtMs: Long = 0L
     ) : RunStreamItem
 
     @Immutable
@@ -234,7 +239,10 @@ sealed interface RunStreamItem {
         val outputSummary: String? = null,
         val status: ActionStatus,
         val elapsedLabel: String? = null,
-        val isNewFile: Boolean = false
+        val isNewFile: Boolean = false,
+        val durationMs: Long = 0L,
+        val startedAtMs: Long = 0L,
+        val endedAtMs: Long = 0L
     ) : RunStreamItem
 
     @Immutable
@@ -261,7 +269,10 @@ sealed interface RunStreamItem {
         val sessionId: String,
         val title: String,
         val status: SubagentRunStatus,
-        val elapsedSec: Long = 0L
+        val elapsedSec: Long = 0L,
+        val role: String = "",
+        val shapeId: String = "round",
+        val colorId: String = "cobalt"
     ) : RunStreamItem
 
     @Immutable
@@ -333,7 +344,11 @@ sealed interface RunStreamItem {
         val wasStopped: Boolean = false,
         val totalTokens: Int = 0,
         val tokensPerSec: Float = 0f,
-        val cachedTokens: Int = 0
+        val cachedTokens: Int = 0,
+        val executionTree: ExecutionTree? = null,
+        val failureHint: String? = null,
+        val stoppedCause: String? = null,
+        val stoppedStepNumber: Int? = null
     ) : RunStreamItem
 }
 

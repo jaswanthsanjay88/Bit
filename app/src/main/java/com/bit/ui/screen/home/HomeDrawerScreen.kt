@@ -1,12 +1,16 @@
 package com.bit.ui.screen.home
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -84,6 +88,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bit.data.AppMode
@@ -103,6 +108,24 @@ import com.bit.ui.motion.LocalBitMotionPolicy
 import com.bit.ui.theme.extendedColors
 import com.bit.ui.icons.TnIcons
 import com.bit.viewmodel.ChatListViewModel
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.tooling.preview.Preview
+import com.bit.ui.bitbot.AvatarPalette
+import com.bit.ui.bitbot.AvatarState
+import com.bit.ui.bitbot.BitExpression
+import com.bit.ui.bitbot.CustomizableBitAvatar
+import com.bit.ui.theme.AppearancePrefs
+import com.bit.ui.theme.BitTheme
+import com.bit.ui.theme.ColorMode
+import com.bit.ui.theme.MotionLevel
+import com.bit.ui.theme.singleLineUiStyle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -130,18 +153,19 @@ fun HomeDrawerScreen(
     val error by viewModel.error.collectAsStateWithLifecycle()
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val appSettings = remember(context) { com.bit.data.AppSettingsDataStore(context.applicationContext) }
+    val profileName by appSettings.profileName.collectAsStateWithLifecycle(initialValue = "")
+    val rateLimit by com.bit.api.free.KiloRateLimitTracker.rateLimitState.collectAsStateWithLifecycle()
     val activeRunChatIds by com.bit.agent.run.AgentRunManager.getInstance(context).activeRunChatIds.collectAsStateWithLifecycle()
     val unreadFinishedChatIds by com.bit.agent.run.AgentRunManager.getInstance(context).unreadFinishedChatIds.collectAsStateWithLifecycle()
     val activeSummaries by chatViewModel.activeRunSummaries.collectAsStateWithLifecycle()
     val runStatusByChatId = remember(activeSummaries) {
         activeSummaries.associate { it.chatId to it.status }
     }
-    val automationHistory by remember(context) {
-        com.bit.automation.AutomationManager.getInstance(context).repository.history
-    }.collectAsStateWithLifecycle(emptyList())
     val isChatRefreshed by AppStateManager.isChatRefreshed.collectAsStateWithLifecycle()
     val chatState by chatViewModel.chatUiState.collectAsStateWithLifecycle()
     val appMode by chatViewModel.appMode.collectAsStateWithLifecycle(initialValue = AppMode.BOTH)
+    val activeModelId by com.bit.worker.ActiveModelSession.currentModelId.collectAsStateWithLifecycle()
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
 
     val defaultWorkspace = workspaces.firstOrNull()
@@ -151,20 +175,56 @@ fun HomeDrawerScreen(
     }
 
     var searchQuery by remember { mutableStateOf("") }
+    var isSearchExpanded by remember { mutableStateOf(false) }
     val searchFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(searchFocusRequestTick) {
         if (searchFocusRequestTick > 0) {
+            isSearchExpanded = true
             delay(180)
             runCatching { searchFocusRequester.requestFocus() }
         }
     }
     var pinnedChatIds by remember { mutableStateOf(setOf<String>()) }
+    val pendingDeleteIds = remember { mutableStateOf(setOf<String>()) }
+    val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var showNewProjectSheet by remember { mutableStateOf(false) }
     var showConnectGitHubDialog by remember { mutableStateOf(false) }
     var showRepoPickerSheet by remember { mutableStateOf(false) }
     var isCloningRepo by remember { mutableStateOf(false) }
     var cloneStatusText by remember { mutableStateOf<String?>(null) }
+
+    val drawerPrefs = remember(context) {
+        context.getSharedPreferences("bit_drawer_prefs", android.content.Context.MODE_PRIVATE)
+    }
+    var projectsSectionExpanded by remember {
+        mutableStateOf(drawerPrefs.getBoolean("projects_section_expanded", true))
+    }
+    var expandedProjectIds by remember {
+        val saved = drawerPrefs.getStringSet("expanded_projects", emptySet()) ?: emptySet()
+        mutableStateOf(saved)
+    }
+    val visibleChats = remember(chats, pendingDeleteIds.value) {
+        if (pendingDeleteIds.value.isEmpty()) chats
+        else chats.filterNot { it.chatId in pendingDeleteIds.value }
+    }
+    val missingProjectIds by androidx.compose.runtime.produceState(
+        initialValue = emptySet<String>(),
+        projects,
+        appMode
+    ) {
+        value = if (appMode == AppMode.OFFLINE) {
+            emptySet()
+        } else {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                projects.mapNotNull { project ->
+                    val wsRoot = com.bit.workspace.WorkspacePaths.root(context, project.workspaceId)
+                    val folder = File(wsRoot, project.relativePath)
+                    if (!folder.exists() || !folder.isDirectory) project.id else null
+                }.toSet()
+            }
+        }
+    }
 
     // Lazily resolve project folder names on Dispatchers.IO only when a project sheet is opened
     val existingFolderNames by androidx.compose.runtime.produceState(
@@ -321,137 +381,387 @@ fun HomeDrawerScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Transparent)
-    ) {
-        // ── Sidebar Header: BIT logo + name, New project icon, Tonal 44 dp New chat circle ──
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = DesignTokens.Space16, end = DesignTokens.Space12, top = DesignTokens.Space12, bottom = DesignTokens.Space6),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space8)
-            ) {
-                com.bit.ui.bit.BitAvatar(
-                    size = 24.dp,
-                    bodyColor = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "BIT",
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space4)
-            ) {
-                IconButton(
-                    onClick = {
-                        haptics.action()
-                        showNewProjectSheet = true
-                    },
-                    modifier = Modifier.size(DesignTokens.ChromeButtonSize)
-                ) {
-                    Icon(
-                        imageVector = TnIcons.FolderPlus,
-                        contentDescription = "New Project",
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                // Tonal 44 dp circle New chat button
-                Surface(
-                    onClick = {
-                        haptics.action()
-                        chatViewModel.startNewConversation()
-                        onNewChatClick()
-                    },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(DesignTokens.ChromeButtonSize)
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Icon(
-                            imageVector = TnIcons.Plus,
-                            contentDescription = "New chat",
-                            modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
+    val scheduleSwipeDelete: (String) -> Unit = { chatId ->
+        pendingDeleteIds.value = pendingDeleteIds.value + chatId
+        coroutineScope.launch {
+            val res = snackbarHostState.showSnackbar(
+                message = "Chat deleted",
+                actionLabel = "Undo",
+                withDismissAction = true,
+                duration = SnackbarDuration.Short
+            )
+            pendingDeleteIds.value = pendingDeleteIds.value - chatId
+            if (res != SnackbarResult.ActionPerformed) {
+                viewModel.deleteChat(chatId)
+                if (chatId == chatState.currentChatId || chatState.currentChatId == null) {
+                    chatViewModel.startNewConversation()
                 }
             }
         }
+    }
 
-        // 40 dp borderless capsule Search Field
-        Surface(
-            shape = DesignTokens.CapsuleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = DesignTokens.Space16, vertical = DesignTokens.Space6)
-                .height(40.dp)
-        ) {
+    val rateLimitToShow = remember(rateLimit, appMode) {
+        val hasRealData = rateLimit.usedRequests > 0 || rateLimit.isHeaderBased || rateLimit.isRateLimited
+        if (appMode != AppMode.OFFLINE && hasRealData) rateLimit else null
+    }
+
+    HomeDrawerContent(
+        chats = visibleChats,
+        projects = if (appMode == AppMode.OFFLINE) emptyList() else projects,
+        missingProjectIds = missingProjectIds,
+        currentChatId = chatState.currentChatId,
+        pinnedChatIds = pinnedChatIds,
+        activeRunChatIds = activeRunChatIds,
+        unreadFinishedChatIds = unreadFinishedChatIds,
+        runStatusByChatId = runStatusByChatId,
+        appMode = appMode,
+        activeModelId = activeModelId,
+        accountTitle = profileName.ifBlank { "On this device" },
+        rateLimitInfo = rateLimitToShow,
+        searchQuery = searchQuery,
+        isSearchExpanded = isSearchExpanded,
+        searchFocusRequester = searchFocusRequester,
+        projectsSectionExpanded = projectsSectionExpanded,
+        expandedProjectIds = expandedProjectIds,
+        isLoading = isLoading,
+        error = error,
+        snackbarHostState = snackbarHostState,
+        onNewChat = {
+            haptics.action()
+            chatViewModel.startNewConversation()
+            onNewChatClick()
+        },
+        onExpandSearch = {
+            haptics.selection()
+            isSearchExpanded = true
+            coroutineScope.launch {
+                delay(100)
+                runCatching { searchFocusRequester.requestFocus() }
+            }
+        },
+        onCollapseSearch = {
+            searchQuery = ""
+            isSearchExpanded = false
+        },
+        onSearchQueryChange = { searchQuery = it },
+        onToggleProjectsSection = {
+            haptics.selection()
+            projectsSectionExpanded = !projectsSectionExpanded
+            drawerPrefs.edit().putBoolean("projects_section_expanded", projectsSectionExpanded).apply()
+        },
+        onCreateProjectClick = {
+            haptics.action()
+            showNewProjectSheet = true
+        },
+        onToggleProjectExpand = { projectId ->
+            val next = if (projectId in expandedProjectIds) expandedProjectIds - projectId else expandedProjectIds + projectId
+            expandedProjectIds = next
+            drawerPrefs.edit().putStringSet("expanded_projects", next).apply()
+        },
+        onChatSelected = { chatId ->
+            chatViewModel.prewarmChatMessages(chatId)
+            onChatSelected(chatId)
+        },
+        onPrewarmChat = { chatId -> chatViewModel.prewarmChatMessages(chatId) },
+        onTogglePin = { id ->
+            pinnedChatIds = if (id in pinnedChatIds) pinnedChatIds - id else pinnedChatIds + id
+        },
+        onSwipeDeleteChat = scheduleSwipeDelete,
+        onDeleteChatImmediate = { chatId ->
+            viewModel.deleteChat(chatId)
+            if (chatId == chatState.currentChatId || chatState.currentChatId == null) {
+                chatViewModel.startNewConversation()
+            }
+        },
+        onRenameChat = { chatId, title -> viewModel.renameChat(chatId, title) },
+        onMoveChatToProject = { chatId, projId -> viewModel.moveChatToProject(chatId, projId) },
+        onNewChatInProject = { projId ->
+            chatViewModel.startNewProjectChat(projectId = projId, workspaceId = defaultWsId)
+            onNewChatClick()
+        },
+        onRenameProject = { projId, name -> viewModel.renameProject(projId, name) },
+        onRemoveProject = { projId -> viewModel.removeProjectFromList(projId) },
+        onDeleteProjectFolder = { projId -> viewModel.deleteProjectFolder(context, projId) },
+        onRelocateProject = { projId, rel -> viewModel.updateProjectRelativePath(projId, rel) },
+        onRefresh = {
+            viewModel.loadChats()
+            viewModel.loadProjects()
+        },
+        onClearError = { viewModel.clearError() },
+        onAutomationsClick = {
+            haptics.pop()
+            onAutomationsClick()
+        },
+        onWorkspaceClick = {
+            haptics.pop()
+            onWorkspaceClick()
+        },
+        onVaultManagerClick = {
+            haptics.pop()
+            onVaultManagerClick()
+        },
+        onStoreClick = {
+            haptics.pop()
+            onStoreClick()
+        },
+        onSettingsClick = {
+            haptics.pop()
+            onSettingsClick()
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun HomeDrawerContent(
+    chats: List<ChatInfo>,
+    projects: List<ProjectEntity>,
+    missingProjectIds: Set<String> = emptySet(),
+    currentChatId: String?,
+    pinnedChatIds: Set<String> = emptySet(),
+    activeRunChatIds: Set<String> = emptySet(),
+    unreadFinishedChatIds: Set<String> = emptySet(),
+    runStatusByChatId: Map<String, com.bit.agent.run.ChatRunStatus> = emptyMap(),
+    appMode: AppMode = AppMode.BOTH,
+    activeModelId: String = "",
+    accountTitle: String = "On this device",
+    rateLimitInfo: com.bit.api.free.RateLimitInfo? = null,
+    searchQuery: String = "",
+    isSearchExpanded: Boolean = false,
+    searchFocusRequester: FocusRequester = remember { FocusRequester() },
+    projectsSectionExpanded: Boolean = true,
+    expandedProjectIds: Set<String> = emptySet(),
+    isLoading: Boolean = false,
+    error: String? = null,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    onNewChat: () -> Unit = {},
+    onExpandSearch: () -> Unit = {},
+    onCollapseSearch: () -> Unit = {},
+    onSearchQueryChange: (String) -> Unit = {},
+    onToggleProjectsSection: () -> Unit = {},
+    onCreateProjectClick: () -> Unit = {},
+    onToggleProjectExpand: (String) -> Unit = {},
+    onChatSelected: (String) -> Unit = {},
+    onPrewarmChat: (String) -> Unit = {},
+    onTogglePin: (String) -> Unit = {},
+    onSwipeDeleteChat: (String) -> Unit = {},
+    onDeleteChatImmediate: (String) -> Unit = {},
+    onRenameChat: (String, String) -> Unit = { _, _ -> },
+    onMoveChatToProject: (String, String?) -> Unit = { _, _ -> },
+    onNewChatInProject: (String) -> Unit = {},
+    onRenameProject: (String, String) -> Unit = { _, _ -> },
+    onRemoveProject: (String) -> Unit = {},
+    onDeleteProjectFolder: (String) -> Unit = {},
+    onRelocateProject: (String, String) -> Unit = { _, _ -> },
+    onRefresh: () -> Unit = {},
+    onClearError: () -> Unit = {},
+    onAutomationsClick: () -> Unit = {},
+    onWorkspaceClick: () -> Unit = {},
+    onVaultManagerClick: () -> Unit = {},
+    onStoreClick: () -> Unit = {},
+    onSettingsClick: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val drawerBg = scheme.surfaceContainerLow
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(drawerBg)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 14.dp),
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space8)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = TnIcons.Search,
-                    contentDescription = "Search",
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                Text(
+                    text = "Chats",
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = 28.sp,
+                        lineHeight = 34.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.5).sp
+                    ),
+                    color = scheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (searchQuery.isEmpty()) {
-                        Text(
-                            text = "Search chats",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-                        )
-                    }
-                    androidx.compose.foundation.text.BasicTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface
-                        ),
-                        cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(searchFocusRequester)
-                    )
-                }
-                if (searchQuery.isNotBlank()) {
-                    IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(24.dp)) {
+                if (appMode != AppMode.OFFLINE) {
+                    IconButton(
+                        onClick = onCreateProjectClick,
+                        modifier = Modifier.size(DesignTokens.MinTouchTarget)
+                    ) {
                         Icon(
-                            imageVector = TnIcons.X,
-                            contentDescription = "Clear search",
-                            modifier = Modifier.size(14.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            imageVector = TnIcons.FolderPlus,
+                            contentDescription = "New project folder",
+                            modifier = Modifier.size(20.dp),
+                            tint = scheme.onSurfaceVariant
                         )
                     }
                 }
             }
-        }
 
-        Spacer(modifier = Modifier.height(DesignTokens.Space4))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Surface(
+                    onClick = onNewChat,
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Transparent,
+                    contentColor = scheme.onSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(percent = 22),
+                            color = scheme.surfaceContainerHigh,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Icon(
+                                    imageVector = TnIcons.Plus,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = scheme.onSurface
+                                )
+                            }
+                        }
+                        Text(
+                            text = "New chat",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = scheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
 
-            // ── 3. Chat List (Grouped by Today, Yesterday, Previous 7 days, Older) ──
+                AnimatedContent(
+                    targetState = isSearchExpanded || searchQuery.isNotBlank(),
+                    transitionSpec = {
+                        ContentTransform(
+                            targetContentEnter = fadeIn(tween(if (reduceMotion) 80 else 160)),
+                            initialContentExit = fadeOut(tween(if (reduceMotion) 80 else 120))
+                        )
+                    },
+                    label = "drawer_search_row"
+                ) { expanded ->
+                    if (!expanded) {
+                        Surface(
+                            onClick = onExpandSearch,
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color.Transparent,
+                            contentColor = scheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(percent = 22),
+                                    color = scheme.surfaceContainerHigh,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                        Icon(
+                                            imageVector = TnIcons.Search,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = scheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Search",
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal),
+                                    color = scheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = DesignTokens.CapsuleShape,
+                            color = scheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                                .heightIn(min = 40.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = TnIcons.Search,
+                                    contentDescription = "Search",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = scheme.onSurfaceVariant
+                                )
+                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            text = "Search chats",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = scheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                        )
+                                    }
+                                    androidx.compose.foundation.text.BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = onSearchQueryChange,
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface),
+                                        cursorBrush = androidx.compose.ui.graphics.SolidColor(scheme.primary),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(searchFocusRequester)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onCollapseSearch,
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = TnIcons.X,
+                                        contentDescription = "Close search",
+                                        modifier = Modifier.size(15.dp),
+                                        tint = scheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -460,166 +770,275 @@ fun HomeDrawerScreen(
                 ChatList(
                     chats = chats,
                     projects = projects,
-                    workspaces = workspaces,
+                    missingProjectIds = missingProjectIds,
+                    currentChatId = currentChatId,
+                    appMode = appMode,
+                    drawerBgColor = drawerBg,
                     searchQuery = searchQuery,
                     pinnedChatIds = pinnedChatIds,
-                    onTogglePin = { id ->
-                        pinnedChatIds = if (pinnedChatIds.contains(id)) pinnedChatIds - id else pinnedChatIds + id
-                    },
+                    projectsSectionExpanded = projectsSectionExpanded,
+                    expandedProjectIds = expandedProjectIds,
+                    activeRunChatIds = activeRunChatIds,
+                    unreadFinishedChatIds = unreadFinishedChatIds,
+                    runStatusByChatId = runStatusByChatId,
+                    onToggleProjectsSection = onToggleProjectsSection,
+                    onCreateProjectClick = onCreateProjectClick,
+                    onToggleProjectExpand = onToggleProjectExpand,
+                    onTogglePin = onTogglePin,
                     isRefreshing = isLoading,
-                    onRefresh = {
-                        viewModel.loadChats()
-                        viewModel.loadProjects()
-                    },
+                    onRefresh = onRefresh,
                     onChatClick = onChatSelected,
-                    onNewChatInProject = { projId ->
-                        chatViewModel.startNewProjectChat(projectId = projId, workspaceId = defaultWsId)
-                        onNewChatClick()
-                    },
-                    onRenameProject = { projId, newName -> viewModel.renameProject(projId, newName) },
-                    onRemoveProject = { projId -> viewModel.removeProjectFromList(projId) },
-                    onDeleteProjectFolder = { projId -> viewModel.deleteProjectFolder(context, projId) },
-                    onRelocateProject = { projId, newRel -> viewModel.updateProjectRelativePath(projId, newRel) },
-                    onDeleteChat = { chatId ->
-                        viewModel.deleteChat(chatId)
-                        if (chatId == chatState.currentChatId || chatState.currentChatId == null) {
-                            chatViewModel.startNewConversation()
-                        }
-                    },
-                    onRenameChat = { chatId, newTitle ->
-                        viewModel.renameChat(chatId, newTitle)
-                    },
-                    onMoveChatToProject = { chatId, projId ->
-                        viewModel.moveChatToProject(chatId, projId)
-                    },
-                    chatViewModel = chatViewModel,
-                    sharedTransitionScope = sharedTransitionScope,
-                    animatedVisibilityScope = animatedVisibilityScope
+                    onPrewarmChat = onPrewarmChat,
+                    onNewChatInProject = onNewChatInProject,
+                    onRenameProject = onRenameProject,
+                    onRemoveProject = onRemoveProject,
+                    onDeleteProjectFolder = onDeleteProjectFolder,
+                    onRelocateProject = onRelocateProject,
+                    onSwipeDeleteChat = onSwipeDeleteChat,
+                    onDeleteChatImmediate = onDeleteChatImmediate,
+                    onRenameChat = onRenameChat,
+                    onMoveChatToProject = onMoveChatToProject
+                )
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(24.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, drawerBg)
+                            )
+                        )
                 )
 
                 error?.let { errorMessage ->
                     com.bit.ui.components.BitErrorDialog(
                         message = errorMessage,
                         title = "Chat Error",
-                        onDismiss = { viewModel.clearError() }
+                        onDismiss = onClearError
                     )
                 }
             }
 
-            // ── 4. Compact Section (Workspace, Memory, Models) & Settings Last ──
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                thickness = 1.dp,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-            )
+            val activeModelLabel = remember(activeModelId, appMode) {
+                activeModelId.substringAfterLast('/').ifBlank {
+                    if (appMode == AppMode.OFFLINE) "On-device model" else "Auto Free"
+                }
+            }
+            val modeLabel = remember(appMode) {
+                when (appMode) {
+                    AppMode.OFFLINE -> "Offline only"
+                    AppMode.CLOUD -> "Cloud only"
+                    AppMode.BOTH -> "BYOK and Agent"
+                }
+            }
 
-            // ── Phase 3 Redesign Footer: Compact icon rows (never overlaps the list) ──
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
+                    .background(drawerBg)
+                    .padding(horizontal = 20.dp)
                     .navigationBarsPadding()
-                    .padding(bottom = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(1.dp)
+                    .padding(top = 6.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                SidebarFooterRow(
-                    label = "Automations",
-                    icon = TnIcons.Clock,
-                    onClick = {
-                        haptics.pop()
-                        onAutomationsClick()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    if (appMode != AppMode.OFFLINE) {
+                        DrawerToolButton(
+                            label = "Automations",
+                            icon = TnIcons.Clock,
+                            onClick = onAutomationsClick,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DrawerToolButton(
+                            label = "Workspace",
+                            icon = TnIcons.Terminal,
+                            onClick = onWorkspaceClick,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                )
-
-                if (appMode != AppMode.OFFLINE) {
-                    SidebarFooterRow(
-                        label = "Linux Workspace",
-                        icon = TnIcons.Terminal,
-                        onClick = {
-                            haptics.pop()
-                            onWorkspaceClick()
-                        }
+                    DrawerToolButton(
+                        label = "Memory",
+                        icon = TnIcons.Brain,
+                        onClick = onVaultManagerClick,
+                        modifier = Modifier.weight(1f)
                     )
-                }
-
-                SidebarFooterRow(
-                    label = "Memory Vault",
-                    icon = TnIcons.Brain,
-                    onClick = {
-                        haptics.pop()
-                        onVaultManagerClick()
-                    }
-                )
-
-                if (appMode != AppMode.OFFLINE) {
-                    SidebarFooterRow(
+                    DrawerToolButton(
                         label = "Model Store",
                         icon = DockSymbols.StorefrontOutlined,
-                        onClick = {
-                            haptics.pop()
-                            onStoreClick()
-                        }
+                        onClick = onStoreClick,
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
-                SidebarFooterRow(
-                    label = "Settings",
-                    icon = TnIcons.Settings,
-                    onClick = {
-                        haptics.pop()
-                        onSettingsClick()
+                if (rateLimitInfo != null) {
+                    val animatedUsage by animateFloatAsState(
+                        targetValue = rateLimitInfo.progress.coerceIn(0.03f, 1f),
+                        animationSpec = if (reduceMotion) snap() else tween(260),
+                        label = "drawer_usage_progress"
+                    )
+                    val caption = if (rateLimitInfo.isRateLimited) {
+                        "Rate limited · resets in ${rateLimitInfo.resetMinutes} min"
+                    } else {
+                        "${rateLimitInfo.usedRequests} of ${rateLimitInfo.maxRequests} requests this hour"
                     }
-                )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(DesignTokens.CapsuleShape)
+                                .background(scheme.surfaceContainerHigh)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(animatedUsage)
+                                    .clip(DesignTokens.CapsuleShape)
+                                    .background(scheme.primary)
+                            )
+                        }
+                        Text(
+                            text = caption,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onSettingsClick,
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Transparent,
+                    contentColor = scheme.onSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = scheme.surfaceContainerHigh,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                CustomizableBitAvatar(
+                                    expression = BitExpression.Neutral,
+                                    avatarState = AvatarState.Idle,
+                                    staticBlinkOnly = true,
+                                    size = 30.dp,
+                                    contentDescription = "BIT companion avatar"
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                text = accountTitle,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "$modeLabel, $activeModelLabel",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Normal),
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Icon(
+                            imageVector = TnIcons.ChevronRight,
+                            contentDescription = "Open settings",
+                            modifier = Modifier.size(18.dp),
+                            tint = scheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
-    }
 
-@Composable
-private fun SidebarFooterRow(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        shape = DesignTokens.ShapeItem,
-        color = Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(44.dp)
-    ) {
-        Row(
+        SnackbarHost(
+            hostState = snackbarHostState,
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = DesignTokens.Space12),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Space12)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(22.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        )
     }
 }
 
-private fun buildGroupedChatsMap(
+@Composable
+private fun DrawerToolButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column(
+        modifier = modifier
+            .heightIn(min = DesignTokens.MinTouchTarget)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 6.dp)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = scheme.onSurfaceVariant
+        )
+        Text(
+            text = label,
+            style = singleLineUiStyle(
+                MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.Normal
+                )
+            ),
+            color = scheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+internal fun buildGroupedChatsMap(
     looseChats: List<ChatInfo>,
     allChats: List<ChatInfo>,
-    pinnedChatIds: Set<String>
+    pinnedChatIds: Set<String>,
+    includeAutomations: Boolean = true
 ): Map<String, List<ChatInfo>> {
     val groups = linkedMapOf<String, MutableList<ChatInfo>>()
-    val automationChats = allChats.filter { it.origin == "automation" }
+    val automationChats = if (includeAutomations) allChats.filter { it.origin == "automation" } else emptyList()
     val userChats = looseChats.filter { it.origin != "automation" }
 
     val pinned = userChats.filter { pinnedChatIds.contains(it.chatId) }
@@ -627,7 +1046,6 @@ private fun buildGroupedChatsMap(
         groups["Pinned"] = pinned.toMutableList()
     }
 
-    // Compute calendar boundaries ONCE instead of allocating Calendar instances per chat
     val cal = java.util.Calendar.getInstance().apply {
         set(java.util.Calendar.HOUR_OF_DAY, 0)
         set(java.util.Calendar.MINUTE, 0)
@@ -642,11 +1060,11 @@ private fun buildGroupedChatsMap(
         if (pinnedChatIds.contains(chat.chatId)) continue
         val ts = chat.lastMessageTime ?: chat.createdAt
         val groupKey = when {
-            ts <= 0L -> "Older"
+            ts <= 0L -> "Earlier"
             ts >= todayStartMs -> "Today"
             ts >= yesterdayStartMs -> "Yesterday"
             ts >= weekStartMs -> "Previous 7 days"
-            else -> "Older"
+            else -> "Earlier"
         }
         groups.getOrPut(groupKey) { mutableListOf() }.add(chat)
     }
@@ -658,7 +1076,7 @@ private fun buildGroupedChatsMap(
 }
 
 private fun getChatDateGroup(timestamp: Long): String {
-    if (timestamp <= 0L) return "Older"
+    if (timestamp <= 0L) return "Earlier"
     val now = java.util.Calendar.getInstance()
     val chatTime = java.util.Calendar.getInstance().apply { timeInMillis = timestamp }
 
@@ -674,64 +1092,62 @@ private fun getChatDateGroup(timestamp: Long): String {
         val diffDays = diffMs / (1000L * 60 * 60 * 24)
         when {
             diffDays <= 7 -> "Previous 7 days"
-            else -> "Older"
+            else -> "Earlier"
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun ChatList(
     chats: List<ChatInfo>,
     projects: List<ProjectEntity> = emptyList(),
-    workspaces: List<com.bit.models.table_schema.WorkspaceEntity> = emptyList(),
+    missingProjectIds: Set<String> = emptySet(),
+    currentChatId: String?,
+    appMode: AppMode = AppMode.BOTH,
+    drawerBgColor: Color,
     searchQuery: String,
     pinnedChatIds: Set<String>,
+    projectsSectionExpanded: Boolean,
+    expandedProjectIds: Set<String>,
+    activeRunChatIds: Set<String> = emptySet(),
+    unreadFinishedChatIds: Set<String> = emptySet(),
+    runStatusByChatId: Map<String, com.bit.agent.run.ChatRunStatus> = emptyMap(),
+    onToggleProjectsSection: () -> Unit,
+    onCreateProjectClick: () -> Unit,
+    onToggleProjectExpand: (String) -> Unit,
     onTogglePin: (String) -> Unit,
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     onChatClick: (String) -> Unit,
+    onPrewarmChat: (String) -> Unit = {},
     onNewChatInProject: (String) -> Unit = {},
     onRenameProject: (String, String) -> Unit = { _, _ -> },
     onRemoveProject: (String) -> Unit = {},
     onDeleteProjectFolder: (String) -> Unit = {},
     onRelocateProject: (String, String) -> Unit = { _, _ -> },
-    onDeleteChat: (String) -> Unit,
+    onSwipeDeleteChat: (String) -> Unit,
+    onDeleteChatImmediate: (String) -> Unit,
     onRenameChat: (String, String) -> Unit,
-    onMoveChatToProject: (String, String?) -> Unit = { _, _ -> },
-    chatViewModel: com.bit.viewmodel.ChatViewModel,
-    sharedTransitionScope: SharedTransitionScope? = null,
-    animatedVisibilityScope: AnimatedVisibilityScope? = null
+    onMoveChatToProject: (String, String?) -> Unit = { _, _ -> }
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val drawerPrefs = remember(context) {
-        context.getSharedPreferences("bit_drawer_prefs", android.content.Context.MODE_PRIVATE)
-    }
     var isManualRefreshing by remember { mutableStateOf(false) }
-    var expandedProjectIds by remember {
-        val saved = drawerPrefs.getStringSet("expanded_projects", emptySet()) ?: emptySet()
-        mutableStateOf(saved)
-    }
-    val chatState by chatViewModel.chatUiState.collectAsStateWithLifecycle()
-    val currentChatId = chatState.currentChatId
-    val activeRunChatIds by com.bit.agent.run.AgentRunManager.getInstance(context).activeRunChatIds.collectAsStateWithLifecycle()
-    val unreadFinishedChatIds by com.bit.agent.run.AgentRunManager.getInstance(context).unreadFinishedChatIds.collectAsStateWithLifecycle()
-    val activeSummaries by chatViewModel.activeRunSummaries.collectAsStateWithLifecycle()
-    val runStatusByChatId = remember(activeSummaries) {
-        activeSummaries.associate { it.chatId to it.status }
-    }
-    val automationHistory by remember(context) {
-        com.bit.automation.AutomationManager.getInstance(context).repository.history
-    }.collectAsStateWithLifecycle(emptyList())
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
 
     // 1. Only show chats with actual messages, or the currently active conversation
-    val nonEmptyChats = remember(chats, currentChatId, searchQuery) {
+    val nonEmptyChats = remember(chats, currentChatId, searchQuery, appMode) {
         chats.distinctBy { it.chatId }
-            .filter { (it.messageCount > 0 || it.chatId == currentChatId) &&
-                      (searchQuery.isBlank() || it.title?.contains(searchQuery, ignoreCase = true) == true) }
+            .filter { chat ->
+                (chat.messageCount > 0 || chat.chatId == currentChatId) &&
+                    (appMode != AppMode.OFFLINE || chat.origin != "automation") &&
+                    (searchQuery.isBlank() || chat.title?.contains(searchQuery, ignoreCase = true) == true)
+            }
     }
 
-    val projectIds = remember(projects) { projects.map { it.id }.toSet() }
+    val visibleProjects = remember(projects, appMode) {
+        if (appMode == AppMode.OFFLINE) emptyList() else projects
+    }
+    val projectIds = remember(visibleProjects) { visibleProjects.map { it.id }.toSet() }
 
     // 2. Loose chats: ONLY chats that do NOT belong to any active project
     val looseChats = remember(nonEmptyChats, projectIds) {
@@ -740,33 +1156,19 @@ private fun ChatList(
 
     // 3. Group loose chats chronologically off the main thread so large histories never stall UI frames
     val groupedChats by androidx.compose.runtime.produceState<Map<String, List<ChatInfo>>>(
-        initialValue = remember(looseChats, chats, pinnedChatIds) {
-            buildGroupedChatsMap(looseChats, chats, pinnedChatIds)
+        initialValue = remember(looseChats, nonEmptyChats, pinnedChatIds, appMode) {
+            buildGroupedChatsMap(looseChats, nonEmptyChats, pinnedChatIds, includeAutomations = appMode != AppMode.OFFLINE)
         },
         looseChats,
-        chats,
-        pinnedChatIds
+        nonEmptyChats,
+        pinnedChatIds,
+        appMode
     ) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            buildGroupedChatsMap(looseChats, chats, pinnedChatIds)
+            buildGroupedChatsMap(looseChats, nonEmptyChats, pinnedChatIds, includeAutomations = appMode != AppMode.OFFLINE)
         }
     }
 
-    // Check missing project folders asynchronously on Dispatchers.IO (never walk filesystem on UI thread!)
-    val missingProjectIds by androidx.compose.runtime.produceState(
-        initialValue = emptySet<String>(),
-        projects
-    ) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            projects.mapNotNull { project ->
-                val wsRoot = com.bit.workspace.WorkspacePaths.root(context, project.workspaceId)
-                val folder = File(wsRoot, project.relativePath)
-                if (!folder.exists() || !folder.isDirectory) project.id else null
-            }.toSet()
-        }
-    }
-
-    // Pre-index chats per project cleanly once per list update
     val chatsByProjectId = remember(chats) {
         chats.filter { it.projectId != null }.groupBy { it.projectId!! }
     }
@@ -780,9 +1182,11 @@ private fun ChatList(
         }
     }
 
-    if (nonEmptyChats.isEmpty() && projects.isEmpty()) {
-        EmptyState(searchQuery.isNotBlank())
-        return
+    if (nonEmptyChats.isEmpty() && (visibleProjects.isEmpty() || searchQuery.isNotBlank())) {
+        if (searchQuery.isNotBlank() || appMode == AppMode.OFFLINE) {
+            EmptyState(searchQuery.isNotBlank())
+            return
+        }
     }
 
     PullToRefreshBox(
@@ -798,38 +1202,69 @@ private fun ChatList(
         },
         modifier = Modifier.fillMaxSize()
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 2.dp, bottom = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                // ── Projects Section ──
-                if (searchQuery.isBlank() && projects.isNotEmpty()) {
-                    item(key = "header_projects") {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 2.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            // ── Collapsible Projects Section (hidden in Offline mode) ──
+            if (searchQuery.isBlank() && appMode != AppMode.OFFLINE) {
+                item(key = "header_projects") {
+                    val headerChevronRot by animateFloatAsState(
+                        targetValue = if (projectsSectionExpanded) 180f else 0f,
+                        animationSpec = if (reduceMotion) snap() else tween(180),
+                        label = "projects_section_chevron"
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(drawerBgColor)
+                            .clickable(onClick = onToggleProjectsSection)
+                            .padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
+                            .heightIn(min = 44.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 24.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
                                 text = "Projects",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Normal),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "${projects.size}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
+                                text = "${visibleProjects.size}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                            )
+                            Icon(
+                                imageVector = TnIcons.ChevronDown,
+                                contentDescription = if (projectsSectionExpanded) "Collapse projects" else "Expand projects",
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .graphicsLayer { rotationZ = headerChevronRot },
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = onCreateProjectClick,
+                            modifier = Modifier.size(DesignTokens.MinTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = TnIcons.FolderPlus,
+                                contentDescription = "New project",
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
+                }
 
-                    projects.forEach { project ->
+                if (projectsSectionExpanded) {
+                    visibleProjects.forEach { project ->
                         val projectChats = chatsByProjectId[project.id].orEmpty()
                         val isExpanded = expandedProjectIds.contains(project.id)
                         val isFolderMissing = project.id in missingProjectIds
@@ -840,19 +1275,9 @@ private fun ChatList(
                                 chatCount = projectChats.size,
                                 isExpanded = isExpanded,
                                 isMissing = isFolderMissing,
-                                itemCount = 0,
-                                onToggleExpand = {
-                                    val next = if (isExpanded) {
-                                        expandedProjectIds - project.id
-                                    } else {
-                                        expandedProjectIds + project.id
-                                    }
-                                    expandedProjectIds = next
-                                    drawerPrefs.edit().putStringSet("expanded_projects", next).apply()
-                                },
-                                onNewChatInProject = {
-                                    onNewChatInProject(project.id)
-                                },
+                                itemCount = projectChats.size,
+                                onToggleExpand = { onToggleProjectExpand(project.id) },
+                                onNewChatInProject = { onNewChatInProject(project.id) },
                                 onRename = { newName -> onRenameProject(project.id, newName) },
                                 onRemove = { onRemoveProject(project.id) },
                                 onDeleteFolder = { onDeleteProjectFolder(project.id) },
@@ -863,10 +1288,10 @@ private fun ChatList(
                             if (projectChats.isEmpty()) {
                                 item(key = "empty_project_${project.id}") {
                                     Text(
-                                        text = "No chats yet in this project",
+                                        text = "No chats yet",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                        modifier = Modifier.padding(start = 48.dp, top = 4.dp, bottom = 4.dp)
+                                        modifier = Modifier.padding(start = 36.dp, top = 4.dp, bottom = 4.dp)
                                     )
                                 }
                             } else {
@@ -877,113 +1302,120 @@ private fun ChatList(
                                     val isActive = chat.chatId == currentChatId
                                     ChatListItem(
                                         chat = chat,
-                                        workspaces = workspaces,
-                                        projects = projects,
-                                        projectName = project.name,
-                                        isSearching = searchQuery.isNotBlank(),
+                                        projects = visibleProjects,
+                                        allowMoveToProject = appMode != AppMode.OFFLINE,
                                         isActive = isActive,
                                         isPinned = false,
                                         activeRunChatIds = activeRunChatIds,
                                         unreadFinishedChatIds = unreadFinishedChatIds,
                                         runStatus = runStatusByChatId[chat.chatId],
-                                        onPrewarm = { chatViewModel.prewarmChatMessages(chat.chatId) },
+                                        onPrewarm = { onPrewarmChat(chat.chatId) },
                                         onTogglePin = { onTogglePin(chat.chatId) },
                                         onClick = { onChatClick(chat.chatId) },
-                                        onDelete = { onDeleteChat(chat.chatId) },
+                                        onSwipeDelete = { onSwipeDeleteChat(chat.chatId) },
+                                        onDelete = { onDeleteChatImmediate(chat.chatId) },
                                         onRename = { newTitle -> onRenameChat(chat.chatId, newTitle) },
                                         onMoveToProject = { newProjId -> onMoveChatToProject(chat.chatId, newProjId) },
-                                        modifier = Modifier.padding(start = DesignTokens.Space16),
-                                        sharedTransitionScope = sharedTransitionScope,
-                                        animatedVisibilityScope = animatedVisibilityScope
+                                        modifier = Modifier.padding(start = DesignTokens.Space16)
                                     )
                                 }
                             }
                         }
                     }
                 }
+            }
 
-                groupedChats.forEach { (groupTitle, chatsInGroup) ->
-                    item(key = "header_$groupTitle") {
-                        Text(
-                            text = groupTitle,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp)
+            groupedChats.forEach { (groupTitle, chatsInGroup) ->
+                stickyHeader(key = "header_$groupTitle") {
+                    Text(
+                        text = groupTitle,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Normal),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(drawerBgColor)
+                            .padding(horizontal = 20.dp, vertical = 6.dp)
+                    )
+                }
+                if (groupTitle == "Automations") {
+                    items(
+                        items = chatsInGroup,
+                        key = { "auto_${it.chatId}" }
+                    ) { chat ->
+                        val isActive = chat.chatId == currentChatId
+                        val isPinned = pinnedChatIds.contains(chat.chatId)
+                        ChatListItem(
+                            chat = chat,
+                            projects = visibleProjects,
+                            allowMoveToProject = appMode != AppMode.OFFLINE,
+                            isActive = isActive,
+                            isPinned = isPinned,
+                            activeRunChatIds = activeRunChatIds,
+                            unreadFinishedChatIds = unreadFinishedChatIds,
+                            runStatus = runStatusByChatId[chat.chatId],
+                            onPrewarm = { onPrewarmChat(chat.chatId) },
+                            onTogglePin = { onTogglePin(chat.chatId) },
+                            onClick = { onChatClick(chat.chatId) },
+                            onSwipeDelete = { onSwipeDeleteChat(chat.chatId) },
+                            onDelete = { onDeleteChatImmediate(chat.chatId) },
+                            onRename = { newTitle -> onRenameChat(chat.chatId, newTitle) },
+                            onMoveToProject = { newProjId -> onMoveChatToProject(chat.chatId, newProjId) }
                         )
                     }
-                    if (groupTitle == "Automations") {
-                        items(
-                            items = chatsInGroup,
-                            key = { "auto_${it.chatId}" }
-                        ) { chat ->
-                            val isActive = chat.chatId == currentChatId
-                            val isRunning = chat.chatId in activeRunChatIds
-                            val historyEntry = automationHistory.firstOrNull { it.chatId == chat.chatId }
-                            AutomationDrawerCard(
-                                chat = chat,
-                                historyEntry = historyEntry,
-                                isActive = isActive,
-                                isRunning = isRunning,
-                                onOpenChat = { onChatClick(chat.chatId) }
-                            )
-                        }
-                    } else {
-                        items(
-                            items = chatsInGroup,
-                            key = { it.chatId }
-                        ) { chat ->
-                            val isActive = chat.chatId == currentChatId
-                            val isPinned = pinnedChatIds.contains(chat.chatId)
-                            ChatListItem(
-                                chat = chat,
-                                workspaces = workspaces,
-                                projects = projects,
-                                isSearching = searchQuery.isNotBlank(),
-                                isActive = isActive,
-                                isPinned = isPinned,
-                                activeRunChatIds = activeRunChatIds,
-                                unreadFinishedChatIds = unreadFinishedChatIds,
-                                runStatus = runStatusByChatId[chat.chatId],
-                                onPrewarm = { chatViewModel.prewarmChatMessages(chat.chatId) },
-                                onTogglePin = { onTogglePin(chat.chatId) },
-                                onClick = { onChatClick(chat.chatId) },
-                                onDelete = { onDeleteChat(chat.chatId) },
-                                onRename = { newTitle -> onRenameChat(chat.chatId, newTitle) },
-                                onMoveToProject = { newProjId -> onMoveChatToProject(chat.chatId, newProjId) },
-                                sharedTransitionScope = sharedTransitionScope,
-                                animatedVisibilityScope = animatedVisibilityScope
-                            )
-                        }
+                } else {
+                    items(
+                        items = chatsInGroup,
+                        key = { it.chatId }
+                    ) { chat ->
+                        val isActive = chat.chatId == currentChatId
+                        val isPinned = pinnedChatIds.contains(chat.chatId)
+                        ChatListItem(
+                            chat = chat,
+                            projects = visibleProjects,
+                            allowMoveToProject = appMode != AppMode.OFFLINE,
+                            isActive = isActive,
+                            isPinned = isPinned,
+                            activeRunChatIds = activeRunChatIds,
+                            unreadFinishedChatIds = unreadFinishedChatIds,
+                            runStatus = runStatusByChatId[chat.chatId],
+                            onPrewarm = { onPrewarmChat(chat.chatId) },
+                            onTogglePin = { onTogglePin(chat.chatId) },
+                            onClick = { onChatClick(chat.chatId) },
+                            onSwipeDelete = { onSwipeDeleteChat(chat.chatId) },
+                            onDelete = { onDeleteChatImmediate(chat.chatId) },
+                            onRename = { newTitle -> onRenameChat(chat.chatId, newTitle) },
+                            onMoveToProject = { newProjId -> onMoveChatToProject(chat.chatId, newProjId) }
+                        )
                     }
                 }
             }
 
-            val canScrollDown by remember {
-                derivedStateOf { listState.canScrollForward }
-            }
-            AnimatedVisibility(
-                visible = canScrollDown,
-                enter = fadeIn(tween(250)),
-                exit = fadeOut(tween(250)),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                BottomBlurScrim(
-                    height = 36.dp,
-                    scrimColor = MaterialTheme.colorScheme.surface
-                )
+            if (nonEmptyChats.isEmpty()) {
+                item(key = "empty_chats_state") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No chats yet",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                        )
+                    }
+                }
             }
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatListItem(
     chat: ChatInfo,
-    workspaces: List<com.bit.models.table_schema.WorkspaceEntity> = emptyList(),
     projects: List<ProjectEntity> = emptyList(),
-    projectName: String? = null,
-    isSearching: Boolean = false,
+    allowMoveToProject: Boolean = true,
     isActive: Boolean,
     isPinned: Boolean,
     activeRunChatIds: Set<String> = emptySet(),
@@ -992,12 +1424,11 @@ private fun ChatListItem(
     onPrewarm: () -> Unit = {},
     onTogglePin: () -> Unit,
     onClick: () -> Unit,
+    onSwipeDelete: () -> Unit,
     onDelete: () -> Unit,
     onRename: (String) -> Unit,
     onMoveToProject: (String?) -> Unit = {},
-    modifier: Modifier = Modifier,
-    sharedTransitionScope: SharedTransitionScope? = null,
-    animatedVisibilityScope: AnimatedVisibilityScope? = null
+    modifier: Modifier = Modifier
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -1006,20 +1437,18 @@ private fun ChatListItem(
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
     val scheme = MaterialTheme.colorScheme
     val ext = MaterialTheme.extendedColors
-
-    val displayWorkspace = if (isSearching || (!chat.workspaceId.isNullOrBlank() && chat.workspaceId != "default")) {
-        projectName
-            ?: projects.firstOrNull { it.id == chat.projectId }?.name
-            ?: workspaces.firstOrNull { it.id == chat.workspaceId }?.name
-    } else null
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val wrapRowsAtLargeScale = density.fontScale >= 1.6f
 
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             if (value == SwipeToDismissBoxValue.EndToStart) {
                 haptics.action()
-                showDeleteConfirm = true
+                onSwipeDelete()
+                true
+            } else {
+                false
             }
-            false
         }
     )
 
@@ -1098,29 +1527,16 @@ private fun ChatListItem(
                     )
                 }
 
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = if (!chat.title.isNullOrBlank()) chat.title else "New conversation",
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontWeight = FontWeight.Normal
-                        ),
-                        color = if (isActive) scheme.onSecondaryContainer else scheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (!displayWorkspace.isNullOrBlank()) {
-                        Text(
-                            text = displayWorkspace,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isActive) scheme.onSecondaryContainer.copy(alpha = 0.78f) else scheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+                Text(
+                    text = if (!chat.title.isNullOrBlank()) chat.title else "New conversation",
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.Normal
+                    ),
+                    color = if (isActive) scheme.onSecondaryContainer else scheme.onSurface,
+                    maxLines = if (wrapRowsAtLargeScale) 2 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
 
                 when {
                     runStatus == com.bit.agent.run.ChatRunStatus.WAITING_APPROVAL -> {
@@ -1132,10 +1548,11 @@ private fun ChatListItem(
                         )
                     }
                     chat.chatId in activeRunChatIds || runStatus == com.bit.agent.run.ChatRunStatus.RUNNING -> {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = scheme.primary
+                        CustomizableBitAvatar(
+                            expression = BitExpression.Thinking,
+                            avatarState = AvatarState.Thinking,
+                            size = 16.dp,
+                            contentDescription = "Running"
                         )
                     }
                     chat.chatId in unreadFinishedChatIds -> {
@@ -1185,20 +1602,22 @@ private fun ChatListItem(
                     )
                 }
             )
-            DropdownMenuItem(
-                text = { Text("Move to project") },
-                onClick = {
-                    showMenu = false
-                    showMoveProjectDialog = true
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = TnIcons.Folder,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            )
+            if (allowMoveToProject) {
+                DropdownMenuItem(
+                    text = { Text("Move to project") },
+                    onClick = {
+                        showMenu = false
+                        showMoveProjectDialog = true
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = TnIcons.Folder,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                 onClick = {
@@ -1345,6 +1764,21 @@ private fun ChatListItem(
 
 @Composable
 private fun EmptyState(isSearching: Boolean = false) {
+    if (!isSearching) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "No chats yet",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+            )
+        }
+        return
+    }
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
@@ -1355,20 +1789,20 @@ private fun EmptyState(isSearching: Boolean = false) {
             modifier = Modifier.padding(24.dp)
         ) {
             Icon(
-                imageVector = if (isSearching) Icons.Outlined.Search else TnIcons.Messages,
+                imageVector = Icons.Outlined.Search,
                 contentDescription = null,
-                modifier = Modifier.size(48.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                modifier = Modifier.size(32.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
             )
 
             Text(
-                text = if (isSearching) "No matching chats" else "No chats yet",
+                text = "No matching chats",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
                 color = MaterialTheme.colorScheme.onSurface
             )
 
             Text(
-                text = if (isSearching) "Try a different search query" else "Start a new chat to begin",
+                text = "Try a different search query",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1438,9 +1872,9 @@ private fun ProjectDrawerRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = project.name,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal),
                     color = if (isMissing) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.6f) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (isMissing) {
@@ -1678,6 +2112,7 @@ private fun AutomationDrawerCard(
                     text = chat.title ?: historyEntry?.title ?: "Automation",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     modifier = Modifier.weight(1f)
                 )
@@ -1732,18 +2167,111 @@ private fun AutomationDrawerCard(
                     maxLines = 1
                 )
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                TextButton(
-                    onClick = onOpenChat,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text("Open chat", style = MaterialTheme.typography.labelMedium)
-                }
-            }
         }
+    }
+}
+
+private fun sampleDrawerChats(): List<ChatInfo> {
+    val now = System.currentTimeMillis()
+    return listOf(
+        ChatInfo(chatId = "c1", title = "Reveal sidebar polish and motion", createdAt = now, lastMessageTime = now - 60_000L, messageCount = 14),
+        ChatInfo(chatId = "c2", title = "Compose graphicsLayer benchmarks", createdAt = now, lastMessageTime = now - 3_600_000L, messageCount = 6),
+        ChatInfo(chatId = "c3", title = "Refactor offline GGUF loader", createdAt = now, lastMessageTime = now - 90_000_000L, messageCount = 9),
+        ChatInfo(chatId = "c4", title = "Gradle Kotlin DSL caching study", createdAt = now, lastMessageTime = now - 250_000_000L, messageCount = 4),
+        ChatInfo(chatId = "c5", title = "Android project workspace tasks", createdAt = now, lastMessageTime = now - 120_000L, messageCount = 5, projectId = "p1"),
+        ChatInfo(chatId = "c6", title = "Early prototype notes", createdAt = now, lastMessageTime = now - 900_000_000L, messageCount = 3)
+    )
+}
+
+private fun sampleDrawerProjects(): List<ProjectEntity> {
+    val now = System.currentTimeMillis()
+    return listOf(
+        ProjectEntity(id = "p1", name = "BIT Android", relativePath = "bit-android", workspaceId = "default", createdAt = now, lastOpenedAt = now),
+        ProjectEntity(id = "p2", name = "Local Inference", relativePath = "local-llm", workspaceId = "default", createdAt = now, lastOpenedAt = now)
+    )
+}
+
+@Preview(name = "Drawer Populated Dark", widthDp = 340, heightDp = 760, showBackground = true)
+@Composable
+private fun PreviewDrawerPopulatedDark() {
+    BitTheme(darkTheme = true) {
+        HomeDrawerContent(
+            chats = sampleDrawerChats(),
+            projects = sampleDrawerProjects(),
+            currentChatId = "c1",
+            activeRunChatIds = setOf("c2"),
+            unreadFinishedChatIds = setOf("c3"),
+            runStatusByChatId = mapOf("c4" to com.bit.agent.run.ChatRunStatus.WAITING_APPROVAL),
+            expandedProjectIds = setOf("p1"),
+            rateLimitInfo = com.bit.api.free.RateLimitInfo(usedRequests = 6, maxRequests = 200, resetMinutes = 18, isHeaderBased = true)
+        )
+    }
+}
+
+@Preview(name = "Drawer Populated Light", widthDp = 340, heightDp = 760, showBackground = true)
+@Composable
+private fun PreviewDrawerPopulatedLight() {
+    BitTheme(darkTheme = false) {
+        HomeDrawerContent(
+            chats = sampleDrawerChats(),
+            projects = sampleDrawerProjects(),
+            currentChatId = "c1"
+        )
+    }
+}
+
+@Preview(name = "Drawer Search Expanded", widthDp = 340, heightDp = 760, showBackground = true)
+@Composable
+private fun PreviewDrawerSearchExpanded() {
+    BitTheme(darkTheme = true) {
+        HomeDrawerContent(
+            chats = sampleDrawerChats(),
+            projects = sampleDrawerProjects(),
+            currentChatId = "c1",
+            isSearchExpanded = true,
+            searchQuery = "Reveal"
+        )
+    }
+}
+
+@Preview(name = "Drawer Offline Mode", widthDp = 340, heightDp = 760, showBackground = true)
+@Composable
+private fun PreviewDrawerOffline() {
+    BitTheme(darkTheme = true) {
+        HomeDrawerContent(
+            chats = sampleDrawerChats(),
+            projects = emptyList(),
+            currentChatId = "c1",
+            appMode = AppMode.OFFLINE,
+            activeModelId = "Qwen 3.5 0.8B"
+        )
+    }
+}
+
+@Preview(name = "Drawer Empty AMOLED", widthDp = 340, heightDp = 760, showBackground = true)
+@Composable
+private fun PreviewDrawerEmptyAmoled() {
+    BitTheme(
+        darkTheme = true,
+        amoled = true,
+        appearanceOverride = AppearancePrefs(colorMode = ColorMode.AMOLED, motionLevel = MotionLevel.REDUCED)
+    ) {
+        HomeDrawerContent(
+            chats = emptyList(),
+            projects = emptyList(),
+            currentChatId = null
+        )
+    }
+}
+
+@Preview(name = "Drawer 200% FontScale", widthDp = 340, heightDp = 760, fontScale = 2.0f, showBackground = true)
+@Composable
+private fun PreviewDrawerLargeFont() {
+    BitTheme(darkTheme = true, fontScaleOverride = 2.0f) {
+        HomeDrawerContent(
+            chats = sampleDrawerChats(),
+            projects = sampleDrawerProjects(),
+            currentChatId = "c1"
+        )
     }
 }

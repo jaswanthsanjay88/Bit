@@ -14,18 +14,12 @@ import org.junit.Test
 class PermissionModePolicyTest {
 
     @Test
-    fun testResetTurboOnRestart_resetsTurboToDefault() {
-        val initial = ApprovalMode.TURBO
-        val afterRestart = ApprovalMode.resetTurboOnRestart(initial)
+    fun testResetTurboOnRestart_preservesVerifiedTurboAndOtherModes() {
         assertEquals(
-            "TURBO must reset to DEFAULT on restart",
-            ApprovalMode.DEFAULT,
-            afterRestart
+            "Verified TURBO must stay active across restarts",
+            ApprovalMode.TURBO,
+            ApprovalMode.resetTurboOnRestart(ApprovalMode.TURBO)
         )
-    }
-
-    @Test
-    fun testResetTurboOnRestart_preservesNonTurboModes() {
         assertEquals(
             "REQUEST_REVIEW must be preserved across restart",
             ApprovalMode.REQUEST_REVIEW,

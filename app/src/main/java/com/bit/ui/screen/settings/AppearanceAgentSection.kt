@@ -65,6 +65,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -281,13 +282,28 @@ private fun AgentPinnedPreviewCard(avatarPrefs: AvatarPrefs) {
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalBitHaptics.current
     val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
-    val states = AvatarState.entries
+    val states = remember {
+        buildList {
+            AvatarState.entries.forEach { st ->
+                add(Triple(st.label, st, st.toExpression()))
+                if (st == AvatarState.Searching) {
+                    add(Triple("Web search", AvatarState.Searching, BitExpression.WebSearching))
+                }
+            }
+        }
+    }
     var selectedIdx by remember { mutableIntStateOf(0) }
-    val activeState = states[selectedIdx.coerceIn(0, states.lastIndex)]
+    val (activeLabel, activeState, activeExpression) = states[selectedIdx.coerceIn(0, states.lastIndex)]
     val sampleProgress = when (activeState) {
-        AvatarState.Thinking -> 0.55f
         AvatarState.Downloading -> 0.65f
         else -> 0f
+    }
+    var stageSizeDp by remember { mutableIntStateOf(128) }
+    val resolvedSize = when (stageSizeDp) {
+        28 -> 28.dp
+        40 -> 40.dp
+        200 -> 200.dp
+        else -> 128.dp
     }
 
     Surface(
@@ -305,7 +321,7 @@ private fun AgentPinnedPreviewCard(avatarPrefs: AvatarPrefs) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(144.dp)
+                    .size(if (stageSizeDp >= 200) 212.dp else 144.dp)
                     .clickable(
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                         indication = null
@@ -315,13 +331,57 @@ private fun AgentPinnedPreviewCard(avatarPrefs: AvatarPrefs) {
                     }
             ) {
                 CustomizableBitAvatar(
-                    expression = activeState.toExpression(),
+                    expression = activeExpression,
                     avatarState = activeState,
                     workProgress = sampleProgress,
-                    size = 128.dp,
+                    size = resolvedSize,
                     prefsOverride = avatarPrefs,
-                    contentDescription = "Agent avatar preview showing ${activeState.label}"
+                    ambientBackgroundColor = scheme.surfaceContainerLow,
+                    contentDescription = "Agent avatar preview showing $activeLabel"
                 )
+            }
+
+            // Side-by-side 28 / 40 / 200 dp size verification chips for active state
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(28, 40, 200).forEach { dpVal ->
+                    val isSel = stageSizeDp == dpVal
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isSel) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 36.dp)
+                            .clickable {
+                                haptics.selection()
+                                stageSizeDp = dpVal
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (dpVal <= 40) {
+                                CustomizableBitAvatar(
+                                    expression = activeExpression,
+                                    avatarState = activeState,
+                                    workProgress = sampleProgress,
+                                    size = dpVal.dp,
+                                    prefsOverride = avatarPrefs,
+                                    ambientBackgroundColor = if (isSel) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                                    contentDescription = null
+                                )
+                            }
+                            Text(
+                                text = "${dpVal}dp",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSel) scheme.onPrimaryContainer else scheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
 
             // Horizontally scrolling plain-text state chips (one reused live avatar above)
@@ -331,7 +391,7 @@ private fun AgentPinnedPreviewCard(avatarPrefs: AvatarPrefs) {
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                states.forEachIndexed { idx, st ->
+                states.forEachIndexed { idx, (label, _, _) ->
                     val selected = idx == selectedIdx
                     val chipBg by animateColorAsState(
                         targetValue = if (selected) scheme.primary else scheme.surfaceContainerHigh,
@@ -360,7 +420,7 @@ private fun AgentPinnedPreviewCard(avatarPrefs: AvatarPrefs) {
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = st.label,
+                            text = label,
                             style = MaterialTheme.typography.labelLarge,
                             color = chipFg,
                             maxLines = 1
@@ -488,6 +548,7 @@ private fun AgentColorPickerSection(
         )
     }
 
+    val isWhiteSelected = avatarPrefs.colorId.equals(AvatarPalette.ID_WHITE, ignoreCase = true)
     val isThemeSelected = avatarPrefs.colorId.equals(AvatarPalette.ID_THEME, ignoreCase = true)
     val isCustomSelected = avatarPrefs.colorId.equals(AvatarPalette.ID_CUSTOM, ignoreCase = true)
     val activeColor = AvatarPalette.baseColorFor(avatarPrefs.colorId, scheme.primary, avatarPrefs.customColorArgb)
@@ -525,11 +586,22 @@ private fun AgentColorPickerSection(
                     }
                 }
 
-                // Wide Theme and Custom pill tiles
+                // Wide White (Default), Theme, and Custom pill tiles
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    WideColorModePill(
+                        label = "White",
+                        swatchColor = AvatarPalette.LogoLightInk,
+                        isSelected = isWhiteSelected,
+                        leadingIcon = null,
+                        onClick = {
+                            haptics.selection()
+                            onSelectColorId(AvatarPalette.ID_WHITE)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
                     WideColorModePill(
                         label = "Theme",
                         swatchColor = scheme.primary,
@@ -666,18 +738,23 @@ private fun WideColorModePill(
                 role = Role.RadioButton
                 stateDescription = if (isSelected) "Selected" else "Not selected"
             }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(20.dp)
+                    .size(18.dp)
                     .clip(CircleShape)
-                    .background(swatchColor),
+                    .background(swatchColor)
+                    .then(
+                        if (swatchColor.luminance() > 0.8f) {
+                            Modifier.border(1.dp, scheme.outlineVariant.copy(alpha = 0.65f), CircleShape)
+                        } else Modifier
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 if (leadingIcon != null) {
@@ -747,15 +824,6 @@ private fun AgentBehaviorCard(
                     modifier = Modifier.padding(start = 16.dp),
                     color = scheme.outlineVariant.copy(alpha = 0.28f)
                 )
-                AgentSwitchRow(
-                    title = "Mood tint",
-                    checked = avatarPrefs.moodTintEnabled,
-                    onCheckedChange = onToggleMoodTint
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 16.dp),
-                    color = scheme.outlineVariant.copy(alpha = 0.28f)
-                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -783,7 +851,7 @@ private fun AgentBehaviorCard(
             }
         }
         Text(
-            text = "Leads the live stream status with your animated avatar, rotates calm waiting phrases during thinking, and adds subtle mood highlights. Auto uses Rive when bitbot.riv is present.",
+            text = "Leads the live stream status with your animated avatar and rotates calm waiting phrases during thinking. Auto uses Rive when bitbot.riv is present.",
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 8.dp)

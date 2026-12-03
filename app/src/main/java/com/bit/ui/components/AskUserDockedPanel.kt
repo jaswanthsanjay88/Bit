@@ -31,10 +31,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -76,6 +78,7 @@ import com.bit.ui.theme.LocalDesignStyle
 fun AskUserDockedPanel(
     batch: AskUserBatchRequest,
     onSubmit: (answers: Map<String, Any?>, skipped: Boolean) -> Unit,
+    onCollapse: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -221,15 +224,33 @@ fun AskUserDockedPanel(
                         }
                     }
 
-                    TextButton(
-                        onClick = {
-                            haptics.selection()
-                            onSubmit(emptyMap(), true)
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.heightIn(min = 40.dp)
-                    ) {
-                        Text("Skip", color = scheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = {
+                                haptics.selection()
+                                onSubmit(com.bit.agent.harness.tools.AskUserTool.defaultAnswersMap(batch), true)
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) {
+                            Text("Skip", color = scheme.onSurfaceVariant)
+                        }
+                        if (onCollapse != null) {
+                            IconButton(
+                                onClick = {
+                                    haptics.selection()
+                                    onCollapse()
+                                },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                                    contentDescription = "Hide question panel",
+                                    tint = scheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -259,7 +280,8 @@ fun AskUserDockedPanel(
                         when (q.type) {
                             AskUserQuestionType.SINGLE, AskUserQuestionType.CONFIRM -> {
                                 val selectedLabel = singleSelections[q.id]
-                                val usingOther = otherEnabled[q.id] == true
+                                val typedCustom = otherText[q.id].orEmpty()
+                                val usingOther = otherEnabled[q.id] == true || typedCustom.isNotBlank()
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
                                     color = scheme.surfaceContainerLowest,
@@ -278,42 +300,32 @@ fun AskUserDockedPanel(
                                                 onClick = {
                                                     haptics.selection()
                                                     otherEnabled[q.id] = false
+                                                    otherText[q.id] = ""
                                                     singleSelections[q.id] = opt.label
                                                 }
                                             )
-                                            if (idx < q.options.lastIndex || q.allowOther) {
+                                            if (idx < q.options.lastIndex) {
                                                 HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
                                             }
                                         }
-                                        if (q.allowOther) {
-                                            QuestionChoiceRow(
-                                                label = "Other…",
-                                                description = null,
-                                                selected = usingOther,
-                                                isRecommended = false,
-                                                onClick = {
-                                                    haptics.selection()
-                                                    otherEnabled[q.id] = true
-                                                }
-                                            )
-                                        }
                                     }
                                 }
-                                AnimatedVisibility(visible = usingOther && q.allowOther) {
-                                    OutlinedTextField(
-                                        value = otherText[q.id].orEmpty(),
-                                        onValueChange = { otherText[q.id] = it },
-                                        placeholder = { Text("Type your answer…") },
-                                        singleLine = false,
-                                        maxLines = 3,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
+                                OutlinedTextField(
+                                    value = typedCustom,
+                                    onValueChange = { next ->
+                                        otherText[q.id] = next
+                                        otherEnabled[q.id] = next.isNotBlank()
+                                    },
+                                    placeholder = { Text("Or type your own answer…") },
+                                    singleLine = false,
+                                    maxLines = 3,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
 
                             AskUserQuestionType.MULTI -> {
                                 val selectedSet = multiSelections[q.id].orEmpty()
-                                val usingOther = otherEnabled[q.id] == true
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
                                     color = scheme.surfaceContainerLowest,
@@ -335,33 +347,24 @@ fun AskUserDockedPanel(
                                                     multiSelections[q.id] = next
                                                 }
                                             )
-                                            if (idx < q.options.lastIndex || q.allowOther) {
+                                            if (idx < q.options.lastIndex) {
                                                 HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
                                             }
                                         }
-                                        if (q.allowOther) {
-                                            QuestionChoiceRow(
-                                                label = "Other…",
-                                                description = null,
-                                                selected = usingOther,
-                                                isRecommended = false,
-                                                onClick = {
-                                                    haptics.selection()
-                                                    otherEnabled[q.id] = !usingOther
-                                                }
-                                            )
-                                        }
                                     }
                                 }
-                                AnimatedVisibility(visible = usingOther && q.allowOther) {
-                                    OutlinedTextField(
-                                        value = otherText[q.id].orEmpty(),
-                                        onValueChange = { otherText[q.id] = it },
-                                        placeholder = { Text("Add another detail…") },
-                                        maxLines = 3,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
+                                OutlinedTextField(
+                                    value = otherText[q.id].orEmpty(),
+                                    onValueChange = { next ->
+                                        otherText[q.id] = next
+                                        otherEnabled[q.id] = next.isNotBlank()
+                                    },
+                                    placeholder = { Text("Or type custom choices / extra details…") },
+                                    singleLine = false,
+                                    maxLines = 3,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
 
                             AskUserQuestionType.TEXT -> {

@@ -94,6 +94,53 @@ class ChatManager {
             }
         }
 
+    suspend fun getChatMessagesPageBefore(
+        chatId: String,
+        beforeTimestampMs: Long? = null,
+        beforeMsgId: String? = null,
+        limit: Int = 30
+    ): Result<com.bit.models.vault.MessagePage> = withContext(Dispatchers.IO) {
+        withUmsReady {
+            chatRepo.getMessagesPageBefore(
+                chatId = chatId,
+                beforeTimestampMs = beforeTimestampMs,
+                beforeMsgId = beforeMsgId,
+                limit = limit
+            )
+        }
+    }
+
+    suspend fun savePendingQuestion(chatId: String, payloadJson: String?): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            withUmsReady {
+                chatRepo.savePendingQuestion(chatId, payloadJson)
+            }
+        }
+
+    suspend fun getPendingQuestion(chatId: String): Result<String?> =
+        withContext(Dispatchers.IO) {
+            withUmsReady {
+                chatRepo.getPendingQuestion(chatId)
+            }
+        }
+
+    suspend fun updateChatRunMode(chatId: String, runMode: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            withUmsReady {
+                chatRepo.updateChatRunMode(chatId, runMode)
+            }
+        }
+
+    suspend fun updateChatAutomationMeta(
+        chatId: String,
+        automationId: String?,
+        scheduleSummary: String?
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        withUmsReady {
+            chatRepo.updateChatAutomationMeta(chatId, automationId, scheduleSummary)
+        }
+    }
+
     suspend fun addUserMessage(chatId: String, content: String, parentId: String? = null): Result<Messages> =
         withContext(Dispatchers.IO) {
             withUmsReady {

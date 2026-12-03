@@ -455,7 +455,7 @@ private fun StyleStrengthSlider(
                 color = MaterialTheme.colorScheme.primary
             )
         }
-        Slider(
+        com.bit.ui.components.BitSlider(
             value = strength,
             onValueChange = onStrengthChange,
             valueRange = 0f..1f
@@ -790,7 +790,7 @@ private fun MaskDrawingSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Slider(
+            com.bit.ui.components.BitSlider(
                 value = brushSize,
                 onValueChange = { brushSize = it },
                 valueRange = 10f..100f,

@@ -748,7 +748,11 @@ class StrReplaceEditorTool(private val context: Context? = null) : AgentTool {
                     "new_str" to ToolProperty(type = "string", description = "Replacement or inserted string"),
                     "insert_line" to ToolProperty(type = "integer", description = "Line number after which to insert for 'insert'"),
                     "expected_version" to ToolProperty(type = "string", description = "Optional version token from previous 'view' to ensure no concurrent modification"),
-                    "view_range" to ToolProperty(type = "array", description = "Optional [start_line, end_line] for 'view'")
+                    "view_range" to ToolProperty(
+                        type = "array",
+                        description = "Optional [start_line, end_line] for 'view'",
+                        items = ToolProperty(type = "integer", description = "1-based line number")
+                    )
                 ),
                 required = listOf("command", "path")
             )
@@ -1043,7 +1047,17 @@ class TodoWriteTool(
                 properties = mapOf(
                     "todos" to ToolProperty(
                         type = "array",
-                        description = "The COMPLETE task list of { id: string, content: string, status: 'pending'|'in_progress'|'completed' }"
+                        description = "The COMPLETE task list of { id: string, content: string, status: 'pending'|'in_progress'|'completed' }",
+                        items = ToolProperty(
+                            type = "object",
+                            description = "Todo task item",
+                            properties = mapOf(
+                                "id" to ToolProperty(type = "string", description = "Task identifier"),
+                                "content" to ToolProperty(type = "string", description = "Task description"),
+                                "status" to ToolProperty(type = "string", description = "pending, in_progress, or completed")
+                            ),
+                            required = listOf("id", "content", "status")
+                        )
                     )
                 ),
                 required = listOf("todos")

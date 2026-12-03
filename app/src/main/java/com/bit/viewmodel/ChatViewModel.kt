@@ -53,18 +53,25 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -207,6 +214,8 @@ class ChatViewModel @Inject constructor(
         com.bit.agent.run.ChatSessionRegistry.activeSummaries
 
     private val chatJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private val stoppingChatJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private val workspaceLockOwners = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val chatActivityJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private var activeChatLoadJob: Job? = null
 
@@ -439,9 +448,21 @@ class ChatViewModel @Inject constructor(
         activeSessionFlow.flatMapLatest { it.activeQuestionBatch }
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     @OptIn(ExperimentalCoroutinesApi::class)
+    val isQuestionPanelCollapsed: StateFlow<Boolean> =
+        activeSessionFlow.flatMapLatest { it.isQuestionPanelCollapsed }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    @OptIn(ExperimentalCoroutinesApi::class)
     val completedQuestionSummaries: StateFlow<List<com.bit.agent.harness.tools.AskUserCompletedSummary>> =
         activeSessionFlow.flatMapLatest { it.completedQuestionSummaries }
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    fun collapseQuestionPanel(targetChatId: String? = null) {
+        com.bit.agent.run.ChatSessionRegistry.sessionFor(targetChatId ?: _currentChatId.value).collapseQuestionPanel()
+    }
+
+    fun expandQuestionPanel(targetChatId: String? = null) {
+        com.bit.agent.run.ChatSessionRegistry.sessionFor(targetChatId ?: _currentChatId.value).expandQuestionPanel()
+    }
     private var pendingApprovalDeferred: kotlinx.coroutines.CompletableDeferred<Boolean>?
         get() = activeSession.pendingApprovalDeferred
         set(value) {
@@ -456,9 +477,17 @@ class ChatViewModel @Inject constructor(
     private val _currentChatKind = MutableStateFlow("AGENT")
     val currentChatKind: StateFlow<String> = _currentChatKind.asStateFlow()
 
-    val isAgentChat: StateFlow<Boolean> = MutableStateFlow(true)
+    val isOfflineMode: StateFlow<Boolean> = appSettings.appMode
+        .map { it == com.bit.data.AppMode.OFFLINE }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    val isAgentMode: StateFlow<Boolean> = MutableStateFlow(true)
+    val isAgentChat: StateFlow<Boolean> = appSettings.appMode
+        .map { it != com.bit.data.AppMode.OFFLINE }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val isAgentMode: StateFlow<Boolean> = appSettings.appMode
+        .map { it != com.bit.data.AppMode.OFFLINE }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     private val _openInProjectSuggestion = MutableStateFlow<OpenInProjectSuggestion?>(null)
     val openInProjectSuggestion: StateFlow<OpenInProjectSuggestion?> = _openInProjectSuggestion.asStateFlow()
@@ -572,26 +601,28 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    /** Delivers the user's typed answer to a legacy/notification ask_user prompt. */
+    /** Delivers the user's typed answer to a legacy/notification ask_user prompt (never auto-skips on empty). */
     fun answerAgentQuestion(answer: String, targetChatId: String? = null) {
+        val clean = answer.trim()
+        if (clean.isBlank()) return
         val cid = targetChatId ?: _currentChatId.value
         val session = com.bit.agent.run.ChatSessionRegistry.sessionFor(cid)
         val batch = session.activeQuestionBatch.value
         if (batch != null) {
             val firstId = batch.questions.firstOrNull()?.id ?: "q1"
-            val map = if (answer.isNotBlank()) mapOf(firstId to answer.trim()) else emptyMap()
-            submitQuestionBatch(map, skipped = answer.isBlank(), targetChatId = targetChatId)
+            submitQuestionBatch(mapOf(firstId to clean), skipped = false, targetChatId = targetChatId)
             return
         }
         val qDeferred = session.pendingQuestionDeferred
         val current = session.pendingApproval.value
         if (qDeferred != null && current != null) {
             val payload = com.bit.agent.harness.tools.AskUserTool.formatResponseJson(
-                if (answer.isNotBlank()) mapOf("q1" to answer.trim()) else emptyMap(),
-                skipped = answer.isBlank()
+                mapOf("q1" to clean),
+                skipped = false
             )
             emitStepEvent(StepEvent.Resumed(current.activeStep.id, toolLabel(current.toolName)), targetSession = session)
             session.setQuestionRequest(session.activeRunId.value.orEmpty(), null, null, null)
+            viewModelScope.launch(Dispatchers.IO) { cid?.let { runCatching { chatManager.savePendingQuestion(it, null) } } }
             qDeferred.complete(payload)
             com.bit.agent.runtime.AgentRuntimeCoordinator.clearPendingAlert()
             return
@@ -609,7 +640,7 @@ class ChatViewModel @Inject constructor(
             harnessCurrent.toolName.equals("ask_user", ignoreCase = true)
         ) {
             emitStepEvent(StepEvent.Resumed(harnessCurrent.activeStep.id, toolLabel(harnessCurrent.toolName)), targetSession = session)
-            harnessEngine.answerPendingQuestion(harnessCurrent.activeStep.id, answer)
+            harnessEngine.answerPendingQuestion(harnessCurrent.activeStep.id, clean)
         }
     }
 
@@ -622,11 +653,14 @@ class ChatViewModel @Inject constructor(
         val cid = targetChatId ?: _currentChatId.value
         val session = com.bit.agent.run.ChatSessionRegistry.sessionFor(cid)
         val batch = session.activeQuestionBatch.value
-        val payloadJson = com.bit.agent.harness.tools.AskUserTool.formatResponseJson(answers, skipped)
+        val effectiveAnswers = if (skipped && answers.isEmpty() && batch != null) {
+            com.bit.agent.harness.tools.AskUserTool.defaultAnswersMap(batch)
+        } else answers
+        val payloadJson = com.bit.agent.harness.tools.AskUserTool.formatResponseJson(effectiveAnswers, skipped)
 
         if (batch != null) {
             val pairs = batch.questions.map { q ->
-                val rawAns = answers[q.id]
+                val rawAns = effectiveAnswers[q.id]
                 val formatted = when (rawAns) {
                     is List<*> -> rawAns.filterNotNull().joinToString(", ")
                     is Boolean -> if (rawAns) "Yes" else "No"
@@ -646,6 +680,12 @@ class ChatViewModel @Inject constructor(
             )
         }
 
+        if (cid != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { chatManager.savePendingQuestion(cid, null) }
+            }
+        }
+
         val current = session.pendingApproval.value
         val qDeferred = session.pendingQuestionDeferred
         if (qDeferred != null) {
@@ -663,6 +703,29 @@ class ChatViewModel @Inject constructor(
             emitStepEvent(StepEvent.Resumed(harnessCurrent.activeStep.id, toolLabel(harnessCurrent.toolName)), targetSession = session)
             session.setQuestionRequest(session.activeRunId.value.orEmpty(), null, null, null)
             harnessEngine.answerPendingQuestion(harnessCurrent.activeStep.id, payloadJson)
+            return
+        }
+
+        // Restored after process death: clear pending state and resume the turn with user's answers
+        session.setQuestionRequest(session.activeRunId.value.orEmpty(), null, null, null)
+        com.bit.agent.runtime.AgentRuntimeCoordinator.clearPendingAlert()
+        if (batch != null) {
+            val answerSummary = batch.questions.joinToString("\n") { q ->
+                val ans = effectiveAnswers[q.id]?.let {
+                    when (it) {
+                        is List<*> -> it.filterNotNull().joinToString(", ")
+                        is Boolean -> if (it) "Yes" else "No"
+                        else -> it.toString()
+                    }
+                } ?: "Skipped"
+                "- ${q.question}: $ans"
+            }
+            val resumeMsg = if (skipped) {
+                "Proceed with these default choices for your questions:\n$answerSummary"
+            } else {
+                "Here are my answers to your clarifying questions:\n$answerSummary"
+            }
+            sendChat(resumeMsg)
         }
     }
 
@@ -821,10 +884,15 @@ class ChatViewModel @Inject constructor(
                     _selectedBranches[pId] = message.msgId
                 }
             }
-            val pool = if (_allMessages.isNotEmpty()) _allMessages else _messages
-            val visible = resolveActivePath(pool, _selectedBranches)
-            _messages.clear()
-            _messages.addAll(visible)
+            // Fast-path append: avoid clearing/rebuilding the entire SnapshotStateList on normal message append
+            if (existingIndex == -1 && message.parentId.isNullOrBlank()) {
+                _messages.add(message)
+            } else {
+                val pool = if (_allMessages.isNotEmpty()) _allMessages else _messages
+                val visible = resolveActivePath(pool, _selectedBranches)
+                _messages.clear()
+                _messages.addAll(visible)
+            }
             visibleEpoch.value++
         }
     }
@@ -862,31 +930,321 @@ class ChatViewModel @Inject constructor(
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     // Speech to Text (STT) state and controllers
+    data class LiveDictationUi(
+        val prefix: String = "",
+        val committed: String = "",
+        val partial: String = "",
+        val partialStartIndex: Int = -1,
+        val errorMessage: String? = null,
+        val isListening: Boolean = false,
+        val isTranscribing: Boolean = false
+    )
+
     private val audioCaptureService = AudioCaptureService(context)
-    val isSttRecording: StateFlow<Boolean> = audioCaptureService.isRecordingState
-    val sttAmplitude: StateFlow<Float> = audioCaptureService.audioLevel
+    private val _liveSttRecording = MutableStateFlow(false)
+    private val _liveSttAmplitude = MutableStateFlow(0f)
     private val _isSttTranscribing = MutableStateFlow(false)
+    private val _liveDictationState = MutableStateFlow(LiveDictationUi())
+
+    val isSttRecording: StateFlow<Boolean> = kotlinx.coroutines.flow.combine(
+        audioCaptureService.isRecordingState,
+        _liveSttRecording
+    ) { recAudio, recPlatform -> recAudio || recPlatform }
+        .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5000), false)
+
+    val sttAmplitude: StateFlow<Float> = kotlinx.coroutines.flow.combine(
+        audioCaptureService.audioLevel,
+        _liveSttAmplitude
+    ) { audioAmp, platformAmp -> maxOf(audioAmp, platformAmp) }
+        .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5000), 0f)
+
     val isSttTranscribing: StateFlow<Boolean> = _isSttTranscribing
+    val liveDictationState: StateFlow<LiveDictationUi> = _liveDictationState.asStateFlow()
 
     private var sttAudioData = java.io.ByteArrayOutputStream()
     private var sttCollectJob: Job? = null
+    private var sttPartialJob: Job? = null
+    private var platformSpeechRecognizer: android.speech.SpeechRecognizer? = null
 
-    fun startSttRecording() {
+    private fun joinDictationText(base: String, addition: String): String {
+        val add = addition.trimStart()
+        if (add.isBlank()) return base
+        if (base.isBlank()) return add
+        return if (base.last().isWhitespace()) base + add else "$base $add"
+    }
+
+    private fun computePcmRms(chunk: ByteArray): Float {
+        if (chunk.size < 2) return 0f
+        var sumSq = 0.0
+        var count = 0
+        var i = 0
+        while (i + 1 < chunk.size) {
+            val lo = chunk[i].toInt() and 0xFF
+            val hi = chunk[i + 1].toInt()
+            val sample = ((hi shl 8) or lo).toShort() / 32768.0
+            sumSq += sample * sample
+            count++
+            i += 2
+        }
+        return if (count == 0) 0f else kotlin.math.sqrt(sumSq / count).toFloat()
+    }
+
+    private fun teardownPlatformSpeechRecognizer() {
+        val rec = platformSpeechRecognizer ?: return
+        platformSpeechRecognizer = null
+        viewModelScope.launch(Dispatchers.Main) {
+            runCatching { rec.cancel() }
+            runCatching { rec.destroy() }
+        }
+    }
+
+    fun dismissDictationError() {
+        _liveDictationState.value = _liveDictationState.value.copy(errorMessage = null)
+    }
+
+    fun syncDictationManualEdit(editedDraft: String) {
+        val st = _liveDictationState.value
+        if (st.isListening || st.partial.isNotBlank() || st.committed.isNotBlank()) {
+            _liveDictationState.value = st.copy(
+                prefix = editedDraft,
+                committed = "",
+                partial = "",
+                partialStartIndex = -1
+            )
+        }
+    }
+
+    fun startSttRecording(
+        initialDraft: String = _composerDraft.value,
+        offlineOnly: Boolean = false
+    ) {
         if (!audioCaptureService.hasRecordPermission()) {
+            _liveDictationState.value = LiveDictationUi(errorMessage = "Microphone permission required")
             reportError("Microphone permission required")
             return
         }
-        
-        if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(appContext)) {
-            reportError("STT model not downloaded. Download CSukuangfj/sherpa-onnx-whisper-tiny.en in Settings.")
+
+        cancelSttRecording()
+
+        val basePrefix = initialDraft.trimEnd()
+        val canUsePlatform = !offlineOnly && android.speech.SpeechRecognizer.isRecognitionAvailable(appContext)
+        val hasSherpa = com.bit.stt.SherpaSTTEngine.hasModelFiles(appContext)
+
+        if (!canUsePlatform && !hasSherpa) {
+            val msg = if (offlineOnly) {
+                "Offline speech model not downloaded. Open Voice settings to download."
+            } else {
+                "Couldn't hear that. Try again."
+            }
+            _liveDictationState.value = LiveDictationUi(prefix = basePrefix, errorMessage = msg)
             return
         }
-        
+
+        _liveDictationState.value = LiveDictationUi(
+            prefix = basePrefix,
+            isListening = true
+        )
+
+        if (canUsePlatform) {
+            startPlatformSpeechDictation()
+        } else {
+            startSherpaStreamingDictation()
+        }
+    }
+
+    private fun startPlatformSpeechDictation() {
+        _liveSttRecording.value = true
+        _liveSttAmplitude.value = 0f
+        viewModelScope.launch(Dispatchers.Main) {
+            try {
+                val recognizer = android.speech.SpeechRecognizer.createSpeechRecognizer(appContext)
+                platformSpeechRecognizer = recognizer
+                recognizer.setRecognitionListener(object : android.speech.RecognitionListener {
+                    override fun onReadyForSpeech(params: android.os.Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
+                    override fun onRmsChanged(rmsdB: Float) {
+                        _liveSttAmplitude.value = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                    }
+                    override fun onEndOfSpeech() {
+                        _liveSttAmplitude.value = 0f
+                    }
+                    override fun onPartialResults(partialResults: android.os.Bundle?) {
+                        val hypothesis = partialResults
+                            ?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                            .orEmpty()
+                        if (hypothesis.isBlank()) return
+                        val cur = _liveDictationState.value
+                        val settled = joinDictationText(cur.prefix, cur.committed)
+                        val combined = joinDictationText(settled, hypothesis)
+                        val startIdx = (combined.length - hypothesis.length).coerceAtLeast(0)
+                        _liveDictationState.value = cur.copy(
+                            partial = hypothesis,
+                            partialStartIndex = startIdx,
+                            errorMessage = null
+                        )
+                        setComposerDraft(combined)
+                    }
+                    override fun onResults(results: android.os.Bundle?) {
+                        val finalText = results
+                            ?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                            ?: _liveDictationState.value.partial.trim()
+                        val cur = _liveDictationState.value
+                        if (finalText.isBlank() && cur.committed.isBlank()) {
+                            _liveDictationState.value = LiveDictationUi(
+                                prefix = cur.prefix,
+                                errorMessage = "Couldn't hear that. Try again.",
+                                isListening = false
+                            )
+                        } else {
+                            val ramblerCleaned = com.bit.stt.PixelBoardRambler.cleanLocal(finalText, pixelBoardSettings.value)
+                            val nextCommitted = joinDictationText(cur.committed, ramblerCleaned)
+                            val fullDraft = joinDictationText(cur.prefix, nextCommitted)
+                            _liveDictationState.value = LiveDictationUi(
+                                prefix = cur.prefix,
+                                committed = nextCommitted,
+                                partial = "",
+                                partialStartIndex = -1,
+                                isListening = false
+                            )
+                            setComposerDraft(fullDraft)
+                            maybeRefineDictationWithLlm(cur.prefix, nextCommitted)
+                        }
+                        _liveSttRecording.value = false
+                        _liveSttAmplitude.value = 0f
+                        _isSttTranscribing.value = false
+                        teardownPlatformSpeechRecognizer()
+                    }
+                    override fun onError(error: Int) {
+                        val cur = _liveDictationState.value
+                        if (cur.partial.isNotBlank()) {
+                            val nextCommitted = joinDictationText(cur.committed, cur.partial)
+                            val fullDraft = joinDictationText(cur.prefix, nextCommitted)
+                            _liveDictationState.value = LiveDictationUi(
+                                prefix = cur.prefix,
+                                committed = nextCommitted,
+                                isListening = false
+                            )
+                            setComposerDraft(fullDraft)
+                        } else if (com.bit.stt.SherpaSTTEngine.hasModelFiles(appContext) &&
+                            error == android.speech.SpeechRecognizer.ERROR_NETWORK ||
+                            error == android.speech.SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                        ) {
+                            teardownPlatformSpeechRecognizer()
+                            _liveSttRecording.value = false
+                            if (com.bit.stt.SherpaSTTEngine.hasModelFiles(appContext)) {
+                                startSherpaStreamingDictation()
+                                return
+                            }
+                            _liveDictationState.value = LiveDictationUi(
+                                prefix = cur.prefix,
+                                errorMessage = "Couldn't hear that. Try again."
+                            )
+                        } else {
+                            val msg = if (error == android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                                "Microphone permission required"
+                            } else {
+                                "Couldn't hear that. Try again."
+                            }
+                            _liveDictationState.value = LiveDictationUi(
+                                prefix = cur.prefix,
+                                errorMessage = msg,
+                                isListening = false
+                            )
+                        }
+                        _liveSttRecording.value = false
+                        _liveSttAmplitude.value = 0f
+                        _isSttTranscribing.value = false
+                        teardownPlatformSpeechRecognizer()
+                    }
+                })
+
+                val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(
+                        android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                        android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                    )
+                    putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(
+                        android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                        2000L
+                    )
+                    putExtra(
+                        android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                        2000L
+                    )
+                }
+                recognizer.startListening(intent)
+            } catch (e: Exception) {
+                Log.e("ChatViewModel", "Platform SpeechRecognizer failed: ${e.message}", e)
+                _liveSttRecording.value = false
+                if (com.bit.stt.SherpaSTTEngine.hasModelFiles(appContext)) {
+                    startSherpaStreamingDictation()
+                } else {
+                    _liveDictationState.value = _liveDictationState.value.copy(
+                        isListening = false,
+                        errorMessage = "Couldn't hear that. Try again."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startSherpaStreamingDictation() {
         sttAudioData.reset()
         sttCollectJob = viewModelScope.launch(Dispatchers.IO) {
+            com.bit.stt.SherpaSTTEngine.enterLiveSession(appContext)
+            var sawSpeech = false
+            val startMs = System.currentTimeMillis()
+            var lastSpeechMs = startMs
+            var lastPartialDecodeMs = startMs
+            var autoStopTriggered = false
+
             try {
                 audioCaptureService.startCapture().collect { chunk ->
                     sttAudioData.write(chunk)
+                    val now = System.currentTimeMillis()
+                    val rms = computePcmRms(chunk)
+                    if (rms >= 0.022f) {
+                        sawSpeech = true
+                        lastSpeechMs = now
+                    }
+
+                    // Stream live partial transcripts every ~1.2s once speech begins
+                    if (sawSpeech && now - lastPartialDecodeMs >= 1200L && sttPartialJob?.isActive != true) {
+                        lastPartialDecodeMs = now
+                        val snapshot = sttAudioData.toByteArray()
+                        sttPartialJob = viewModelScope.launch(Dispatchers.Default) {
+                            val partialHypothesis = com.bit.stt.SherpaSTTEngine.transcribe(appContext, snapshot).trim()
+                            if (partialHypothesis.isNotBlank() && isSttRecording.value) {
+                                val cur = _liveDictationState.value
+                                val settled = joinDictationText(cur.prefix, cur.committed)
+                                val combined = joinDictationText(settled, partialHypothesis)
+                                val startIdx = (combined.length - partialHypothesis.length).coerceAtLeast(0)
+                                _liveDictationState.value = cur.copy(
+                                    partial = partialHypothesis,
+                                    partialStartIndex = startIdx,
+                                    errorMessage = null
+                                )
+                                setComposerDraft(combined)
+                            }
+                        }
+                    }
+
+                    // Silence auto-stop (~2s after last detected speech, or 6s initial silence timeout)
+                    val silenceExpired = (sawSpeech && now - lastSpeechMs >= 2000L) ||
+                        (!sawSpeech && now - startMs >= 6000L)
+                    if (silenceExpired && !autoStopTriggered) {
+                        autoStopTriggered = true
+                        viewModelScope.launch(Dispatchers.Main) {
+                            stopSttRecording { /* Live draft already synchronized in composer */ }
+                        }
+                    }
                 }
             } catch (e: Exception) {
                 Log.e("ChatViewModel", "STT record collection error: ${e.message}")
@@ -897,43 +1255,131 @@ class ChatViewModel @Inject constructor(
     fun cancelSttRecording() {
         sttCollectJob?.cancel()
         sttCollectJob = null
+        sttPartialJob?.cancel()
+        sttPartialJob = null
+        teardownPlatformSpeechRecognizer()
         audioCaptureService.stopCapture()
         sttAudioData.reset()
+        com.bit.stt.SherpaSTTEngine.exitLiveSession()
+        _liveSttRecording.value = false
+        _liveSttAmplitude.value = 0f
         _isSttTranscribing.value = false
+        val st = _liveDictationState.value
+        _liveDictationState.value = LiveDictationUi(prefix = st.prefix)
     }
 
     fun stopSttRecording(onTranscribed: (String) -> Unit) {
+        if (platformSpeechRecognizer != null) {
+            _isSttTranscribing.value = true
+            viewModelScope.launch(Dispatchers.Main) {
+                runCatching { platformSpeechRecognizer?.stopListening() }
+                // Safety fallback if OS callback doesn't fire within 1.5s
+                kotlinx.coroutines.delay(1500L)
+                if (_liveSttRecording.value) {
+                    val cur = _liveDictationState.value
+                    val text = joinDictationText(cur.committed, cur.partial).trim()
+                    if (text.isNotBlank()) {
+                        val full = joinDictationText(cur.prefix, text)
+                        setComposerDraft(full)
+                        _liveDictationState.value = LiveDictationUi(prefix = cur.prefix, committed = text)
+                        onTranscribed(text)
+                    } else {
+                        _liveDictationState.value = LiveDictationUi(
+                            prefix = cur.prefix,
+                            errorMessage = "Couldn't hear that. Try again."
+                        )
+                    }
+                    _liveSttRecording.value = false
+                    _liveSttAmplitude.value = 0f
+                    _isSttTranscribing.value = false
+                    teardownPlatformSpeechRecognizer()
+                }
+            }
+            return
+        }
+
         sttCollectJob?.cancel()
         sttCollectJob = null
+        sttPartialJob?.cancel()
+        sttPartialJob = null
         audioCaptureService.stopCapture()
-        
+
         val audioBytes = sttAudioData.toByteArray()
         sttAudioData.reset()
-        
-        if (audioBytes.isEmpty()) return
-        
+
+        val cur = _liveDictationState.value
+        if (audioBytes.isEmpty()) {
+            com.bit.stt.SherpaSTTEngine.exitLiveSession()
+            if (cur.partial.isBlank() && cur.committed.isBlank()) {
+                _liveDictationState.value = LiveDictationUi(
+                    prefix = cur.prefix,
+                    errorMessage = "Couldn't hear that. Try again."
+                )
+            } else {
+                _liveDictationState.value = cur.copy(isListening = false, isTranscribing = false)
+            }
+            return
+        }
+
         viewModelScope.launch {
             _isSttTranscribing.value = true
-            _isGenerating.value = true
+            _liveDictationState.value = cur.copy(isListening = false, isTranscribing = true)
             try {
                 if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(appContext)) {
-                    reportError("STT model not downloaded. Download CSukuangfj/sherpa-onnx-whisper-tiny.en in Settings.")
+                    _liveDictationState.value = cur.copy(
+                        isListening = false,
+                        isTranscribing = false,
+                        errorMessage = "Offline speech model not downloaded."
+                    )
                     return@launch
                 }
-                val transcribedText = com.bit.stt.SherpaSTTEngine.transcribe(appContext, audioBytes)
-                if (transcribedText.isNotBlank()) {
-                    onTranscribed(transcribedText)
+                val transcribedText = com.bit.stt.SherpaSTTEngine.transcribe(appContext, audioBytes).trim()
+                val latest = _liveDictationState.value
+                val finalWords = transcribedText.ifBlank { latest.partial.trim() }
+                if (finalWords.isNotBlank()) {
+                    val ramblerCleaned = com.bit.stt.PixelBoardRambler.cleanLocal(finalWords, pixelBoardSettings.value)
+                    val fullCommitted = joinDictationText(latest.committed, ramblerCleaned)
+                    val fullDraft = joinDictationText(latest.prefix, fullCommitted)
+                    _liveDictationState.value = LiveDictationUi(
+                        prefix = latest.prefix,
+                        committed = fullCommitted,
+                        partial = "",
+                        partialStartIndex = -1,
+                        isListening = false,
+                        isTranscribing = false
+                    )
+                    setComposerDraft(fullDraft)
+                    maybeRefineDictationWithLlm(latest.prefix, fullCommitted)
+                    onTranscribed(ramblerCleaned)
                 } else {
-                    reportError("No speech recognized")
+                    _liveDictationState.value = LiveDictationUi(
+                        prefix = latest.prefix,
+                        errorMessage = "Couldn't hear that. Try again.",
+                        isListening = false,
+                        isTranscribing = false
+                    )
                 }
             } catch (e: Exception) {
-                reportError(e.message ?: "Transcription failed")
+                _liveDictationState.value = _liveDictationState.value.copy(
+                    isListening = false,
+                    isTranscribing = false,
+                    errorMessage = "Couldn't hear that. Try again."
+                )
             } finally {
-                _isGenerating.value = false
+                com.bit.stt.SherpaSTTEngine.exitLiveSession()
                 _isSttTranscribing.value = false
             }
         }
     }
+
+    data class ActiveAutomationMeta(
+        val taskId: String?,
+        val title: String,
+        val schedule: String
+    )
+
+    private val _activeAutomationMeta = MutableStateFlow<ActiveAutomationMeta?>(null)
+    val activeAutomationMeta: StateFlow<ActiveAutomationMeta?> = _activeAutomationMeta.asStateFlow()
 
     private val _currentChatTitle = MutableStateFlow<String?>(null)
     val currentChatTitle: StateFlow<String?> = _currentChatTitle
@@ -947,6 +1393,73 @@ class ChatViewModel @Inject constructor(
 
     private val _currentProjectId = MutableStateFlow<String?>(null)
     val currentProjectId: StateFlow<String?> = _currentProjectId
+
+    private val _workspaceMentionFiles = MutableStateFlow<List<String>>(emptyList())
+    val workspaceMentionFiles: StateFlow<List<String>> = _workspaceMentionFiles.asStateFlow()
+
+    private val _workspaceAgentSkills = MutableStateFlow<List<com.bit.models.Skill>>(emptyList())
+    val workspaceAgentSkills: StateFlow<List<com.bit.models.Skill>> = _workspaceAgentSkills.asStateFlow()
+
+    private val _uiCommandEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val uiCommandEvents: SharedFlow<String> = _uiCommandEvents.asSharedFlow()
+
+    data class SideAnswerState(
+        val question: String,
+        val answer: String = "",
+        val isLoading: Boolean = false
+    )
+
+    private val _sideAnswerState = MutableStateFlow<SideAnswerState?>(null)
+    val sideAnswerState: StateFlow<SideAnswerState?> = _sideAnswerState.asStateFlow()
+
+    fun dismissSideAnswer() {
+        _sideAnswerState.value = null
+    }
+
+    private val uiPrefs by lazy {
+        appContext.getSharedPreferences("bit_ui_prefs", android.content.Context.MODE_PRIVATE)
+    }
+
+    private val _autoCompactThresholdPct = MutableStateFlow(
+        uiPrefs.getInt("auto_compact_pct", 85)
+    )
+    val autoCompactThresholdPct: StateFlow<Int> = _autoCompactThresholdPct.asStateFlow()
+
+    fun setAutoCompactThresholdPct(pct: Int) {
+        val clamped = if (pct <= 0) 0 else pct.coerceIn(30, 95)
+        _autoCompactThresholdPct.value = clamped
+        uiPrefs.edit().putInt("auto_compact_pct", clamped).apply()
+        viewModelScope.launch { updateContextUsageState() }
+    }
+
+    fun refreshWorkspaceContext() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val wsId = _currentWorkspaceId.value?.takeIf { it.isNotBlank() } ?: "default"
+            val binding = resolveChatBindingFor(_currentChatId.value, _currentProjectId.value, wsId)
+            val root = resolveProjectRootFile(binding.project, binding.workspaceId ?: wsId)
+                ?: com.bit.workspace.WorkspacePaths.root(appContext, wsId).takeIf { it.isDirectory }
+            if (root == null || !root.isDirectory) {
+                _workspaceMentionFiles.value = emptyList()
+                _workspaceAgentSkills.value = emptyList()
+                return@launch
+            }
+            val files = runCatching {
+                val ignored = setOf(".git", "node_modules", "build", ".gradle", ".idea", "references", ".cxx")
+                root.walkTopDown()
+                    .onEnter { dir -> dir.name !in ignored }
+                    .filter { it.isFile }
+                    .map { it.relativeTo(root).invariantSeparatorsPath }
+                    .sorted()
+                    .take(250)
+                    .toList()
+            }.getOrDefault(emptyList())
+            val wsSkills = runCatching {
+                com.bit.skills.SkillManager.getInstance(appContext).scanWorkspaceSkills(root)
+            }.getOrDefault(emptyList())
+            _workspaceMentionFiles.value = files
+            _workspaceAgentSkills.value = wsSkills
+        }
+    }
 
     private data class ResolvedChatBinding(
         val projectId: String?,
@@ -1281,17 +1794,88 @@ class ChatViewModel @Inject constructor(
         get() = _currentMetrics.value
         set(value) { _currentMetrics.value = value }
 
-    // ── Context Window Tracking ──
+    // ── Context Window & Session Usage Tracking (AndroidHarness parity) ──
+    private data class ChatSessionUsageAccum(
+        val totalInput: Long = 0L,
+        val totalOutput: Long = 0L,
+        val totalCached: Long = 0L,
+        val totalCacheWrite: Long = 0L,
+        val requests: Long = 0L,
+        val estimatedCost: Double = 0.0
+    ) {
+        fun toUiMetrics(largestToolResults: List<Pair<String, Int>>): com.bit.ui.components.SessionUsageMetrics {
+            val hitRate = if (totalInput > 0L) (totalCached.toDouble() / totalInput.toDouble()).coerceIn(0.0, 1.0) else 0.0
+            return com.bit.ui.components.SessionUsageMetrics(
+                totalInput = totalInput,
+                totalOutput = totalOutput,
+                totalCached = totalCached,
+                totalCacheWrite = totalCacheWrite,
+                requests = requests,
+                avgCacheHitRate = hitRate,
+                estimatedCost = estimatedCost,
+                largestToolResults = largestToolResults
+            )
+        }
+    }
+
+    private val chatSessionUsageMap = java.util.concurrent.ConcurrentHashMap<String, ChatSessionUsageAccum>()
+    private val _sessionUsageMetrics = MutableStateFlow(com.bit.ui.components.SessionUsageMetrics())
+    val sessionUsageMetrics: StateFlow<com.bit.ui.components.SessionUsageMetrics> = _sessionUsageMetrics.asStateFlow()
+
+    private fun sessionUsageKey(chatId: String?): String = chatId ?: com.bit.agent.run.ChatSessionRegistry.DRAFT_CHAT_ID
+
+    private fun publishSessionUsageFor(chatId: String?) {
+        val key = sessionUsageKey(chatId)
+        val accum = chatSessionUsageMap[key] ?: ChatSessionUsageAccum()
+        _sessionUsageMetrics.value = accum.toUiMetrics(_contextUsageState.value.largestToolResults)
+    }
+
+    private fun recordTurnSessionUsage(
+        chatId: String?,
+        modelId: String,
+        inputTokens: Long,
+        outputTokens: Long,
+        cachedTokens: Long,
+        requests: Long,
+        isLocal: Boolean
+    ) {
+        val key = sessionUsageKey(chatId)
+        val turnCost = com.bit.api.ModelPrices.estimateAt(
+            model = modelId,
+            totalInputTokens = inputTokens,
+            outputTokens = outputTokens,
+            cachedTokens = cachedTokens,
+            atMillis = System.currentTimeMillis(),
+            isLocal = isLocal
+        )
+        val updated = chatSessionUsageMap.compute(key) { _, prev ->
+            val cur = prev ?: ChatSessionUsageAccum()
+            cur.copy(
+                totalInput = cur.totalInput + inputTokens.coerceAtLeast(0L),
+                totalOutput = cur.totalOutput + outputTokens.coerceAtLeast(0L),
+                totalCached = cur.totalCached + cachedTokens.coerceAtLeast(0L),
+                requests = cur.requests + requests.coerceAtLeast(0L),
+                estimatedCost = cur.estimatedCost + turnCost
+            )
+        } ?: ChatSessionUsageAccum()
+        if (chatId == _currentChatId.value) {
+            _sessionUsageMetrics.value = updated.toUiMetrics(_contextUsageState.value.largestToolResults)
+        }
+    }
+
     private val _contextUsageState = MutableStateFlow(ContextUsageState())
     val contextUsageState: StateFlow<ContextUsageState> = _contextUsageState.asStateFlow()
 
     suspend fun updateContextUsageState() {
         val modelId = currentModelId ?: ""
         val modelType = ActiveModelSession.currentModelType.value
+        val messagesSnapshot = _messages.toList()
+        val streamingSnapshot = _streamingAssistantMessage.value
+        val agentModeActive = isAgentMode.value
 
-        val resolvedModelName = runCatching {
-            AppContainer.getModelRepository().getModelById(modelId)?.modelName
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: modelId
+        val resolvedModelName = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching { AppContainer.getModelRepository().getModelById(modelId)?.modelName }.getOrNull()
+        }?.takeIf { it.isNotBlank() } ?: modelId
 
         val budget = if (modelType == ProviderType.API) {
             getRemoteInferenceConfig()?.contextSize?.takeIf { it > 0 }
@@ -1305,24 +1889,23 @@ class ChatViewModel @Inject constructor(
               ?: com.bit.models.ModelContextDefaults.resolve(resolvedModelName, ProviderType.GGUF)
         }
 
-        // Core system prompt (instructions, persona, date/time, user memory rules)
-        val sysPrompt = runCatching {
-            getCurrentModelSystemPrompt(userQuery = "", hasTools = false)
-        }.getOrDefault("")
-        val sysTokens = HeuristicTextTokenCounter.count(sysPrompt).toInt().coerceAtLeast(30)
+        val estimate = kotlinx.coroutines.withContext(Dispatchers.Default) {
+            val isOfflineOnly = com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE
+            val hasTools = !isOfflineOnly && agentModeActive &&
+                (PluginManager.hasEnabledTools() || !harnessEngine.toolRegistry?.tools().isNullOrEmpty())
+            val sysPrompt = runCatching {
+                getCurrentModelSystemPrompt(userQuery = "", hasTools = hasTools)
+            }.getOrDefault("")
+            val activeTools = if (hasTools) harnessEngine.toolRegistry?.tools().orEmpty() else emptyList()
+            com.bit.agent.harness.context.ContextEstimator.estimate(
+                systemPrompt = sysPrompt,
+                tools = activeTools,
+                messages = messagesSnapshot,
+                streamingText = streamingSnapshot
+            )
+        }
 
-        // Tool definitions & skill prompts when Agent Mode or tools are active
-        val toolTokens = if (isAgentMode.value && PluginManager.hasEnabledTools()) {
-            val defs = PluginManager.getEnabledToolDefinitions()
-            val rawTokens = defs.size * 25 + 100
-            rawTokens.coerceIn(150, (budget * 0.15).toInt().coerceAtLeast(350))
-        } else 0
-
-        val msgTokens = _messages.sumOf { 
-            HeuristicTextTokenCounter.count(it.content.content).toInt() + 8 
-        } + HeuristicTextTokenCounter.count(_streamingAssistantMessage.value).toInt()
-
-        val rawUsed = sysTokens + toolTokens + msgTokens
+        val rawUsed = estimate.totalTokens
         val totalUsed = if (currentMetrics != null && currentMetrics!!.contextTokensUsed > 0) {
             maxOf(rawUsed, currentMetrics!!.contextTokensUsed)
         } else {
@@ -1334,18 +1917,22 @@ class ChatViewModel @Inject constructor(
         } else {
             0
         }
-        val over = totalUsed.toFloat() / budget.coerceAtLeast(1) >= 0.85f
+        val compactPct = _autoCompactThresholdPct.value
+        val over = compactPct > 0 && (totalUsed.toFloat() / budget.coerceAtLeast(1) >= compactPct / 100f)
 
         _contextUsagePercent.value = (totalUsed.toFloat() / budget.coerceAtLeast(1)).coerceIn(0f, 1f)
         _contextUsageState.value = ContextUsageState(
-            systemPromptTokens = sysTokens,
-            toolTokens = toolTokens,
-            messageTokens = msgTokens,
+            systemPromptTokens = estimate.systemTokens,
+            toolTokens = estimate.toolTokens,
+            messageTokens = estimate.messageTokens,
+            metaTokens = estimate.metaTokens,
             totalUsedTokens = totalUsed,
             tokenBudget = budget,
             usagePercent = pct,
-            isOverThreshold = over
+            isOverThreshold = over,
+            largestToolResults = estimate.largestToolResults
         )
+        publishSessionUsageFor(_currentChatId.value)
     }
     private var currentImageMetrics: ImageGenerationMetrics? = null
     private var currentGeneratedImage: Bitmap? = null
@@ -1406,8 +1993,25 @@ class ChatViewModel @Inject constructor(
     private val _dualPlanningEnabled = MutableStateFlow(false)
     val dualPlanningEnabled: StateFlow<Boolean> = _dualPlanningEnabled.asStateFlow()
 
+    fun currentRunModeForChat(chatId: String? = _currentChatId.value): com.bit.ui.run.RunMode {
+        val sessionMode = com.bit.agent.run.ChatSessionRegistry.sessionFor(chatId).runMode.value
+        return if (chatId == _currentChatId.value && _planModeEnabled.value) {
+            com.bit.ui.run.RunMode.Plan
+        } else {
+            sessionMode
+        }
+    }
+
     fun setPlanMode(enabled: Boolean) {
         _planModeEnabled.value = enabled
+        val cid = _currentChatId.value
+        val nextMode = if (enabled) com.bit.ui.run.RunMode.Plan else com.bit.ui.run.RunMode.Build
+        com.bit.agent.run.ChatSessionRegistry.sessionFor(cid).runMode.value = nextMode
+        if (cid != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { chatManager.updateChatRunMode(cid, nextMode.name) }
+            }
+        }
         if (enabled && _dualPlanningEnabled.value) {
             _dualPlanningEnabled.value = false
         }
@@ -1447,9 +2051,15 @@ class ChatViewModel @Inject constructor(
         _activePlanUiState.value = _activePlanUiState.value?.copy(isPlanReady = false)
     }
 
-    fun publishPlanFromAssistantReply(planId: String, title: String, markdownBody: String) {
+    fun publishPlanFromAssistantReply(
+        planId: String,
+        title: String,
+        markdownBody: String,
+        targetChatId: String? = _currentChatId.value
+    ) {
         if (markdownBody.isBlank()) return
-        val existing = _activePlanUiState.value
+        val session = com.bit.agent.run.ChatSessionRegistry.sessionFor(targetChatId)
+        val existing = session.activePlan.value ?: if (targetChatId == _currentChatId.value) _activePlanUiState.value else null
         if (existing != null && existing.id == planId && existing.markdownBody == markdownBody) return
         val isRevision = existing != null
         val prevVersions = if (isRevision && existing != null) {
@@ -1462,7 +2072,7 @@ class ChatViewModel @Inject constructor(
         } else {
             kotlinx.collections.immutable.persistentListOf()
         }
-        _activePlanUiState.value = com.bit.ui.run.PlanUiState(
+        val created = com.bit.ui.run.PlanUiState(
             id = planId,
             title = title.ifBlank { "Execution Plan" },
             markdownBody = markdownBody,
@@ -1471,6 +2081,10 @@ class ChatViewModel @Inject constructor(
             isUpdated = isRevision,
             previousVersions = prevVersions
         )
+        session.activePlan.value = created
+        if (targetChatId == _currentChatId.value) {
+            _activePlanUiState.value = created
+        }
     }
 
     fun requestRevisePlan() {
@@ -1565,41 +2179,325 @@ class ChatViewModel @Inject constructor(
     private val _contextUsagePercent = MutableStateFlow(0f)
     val contextUsagePercent: StateFlow<Float> = _contextUsagePercent.asStateFlow()
 
-    // ── Attached Chat Document RAG ──
+    // ── Attached Chat Documents & Images (AndroidHarness-style inline/workspace + Vault RAG) ──
     private val _attachedFileName = MutableStateFlow<String?>(null)
     val attachedFileName: StateFlow<String?> = _attachedFileName.asStateFlow()
     private val _attachedDocContent = MutableStateFlow<String?>(null)
     val attachedDocContent: StateFlow<String?> = _attachedDocContent.asStateFlow()
     val isRagProcessing: StateFlow<Boolean> = globalRagOrchestrator.isProcessing
 
-    fun attachDocument(uri: android.net.Uri) {
-        viewModelScope.launch {
+    private val _pendingFileAttachments = MutableStateFlow<List<com.bit.util.FileAttachments.FileAttachment>>(emptyList())
+    val pendingFileAttachments: StateFlow<List<com.bit.util.FileAttachments.FileAttachment>> = _pendingFileAttachments.asStateFlow()
+
+    private val _pendingImageAttachments = MutableStateFlow<List<com.bit.util.FileAttachments.ImageAttachment>>(emptyList())
+    val pendingImageAttachments: StateFlow<List<com.bit.util.FileAttachments.ImageAttachment>> = _pendingImageAttachments.asStateFlow()
+
+    private val _isAttachmentImporting = MutableStateFlow(false)
+    val isAttachmentImporting: StateFlow<Boolean> = _isAttachmentImporting.asStateFlow()
+
+    private suspend fun isOfflineOnlyModeNow(): Boolean {
+        return com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE ||
+            runCatching { appSettings.appMode.first() == com.bit.data.AppMode.OFFLINE }.getOrDefault(false)
+    }
+
+    private suspend fun resolveAttachmentWorkspaceRoot(): File? {
+        val binding = resolveActiveChatBinding()
+        val explicit = resolveProjectRootFile(binding.project, binding.workspaceId)
+        if (explicit != null) return explicit
+        val wsRepo = (appContext.applicationContext as? com.bit.NVApplication)?.workspaceRepository
+        val wsId = binding.workspaceId?.takeIf { it.isNotBlank() }
+            ?: runCatching { wsRepo?.getOrCreateWorkspace("default")?.id }.getOrNull()
+        return com.bit.workspace.WorkspacePaths.root(appContext, wsId)
+    }
+
+    private fun queryUriSize(uri: android.net.Uri): Long? = runCatching {
+        appContext.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+            if (idx >= 0 && cursor.moveToFirst() && !cursor.isNull(idx)) cursor.getLong(idx) else null
+        }
+    }.getOrNull()
+
+    private fun copyUriToWorkspaceAttachments(
+        uri: android.net.Uri,
+        name: String,
+        wsRoot: File,
+        importId: String
+    ): Pair<String, Long> {
+        val attachDir = File(wsRoot, com.bit.util.FileAttachments.WORKSPACE_ATTACHMENTS_DIR).apply { mkdirs() }
+        val safeName = name.replace(Regex("[^A-Za-z0-9._\\- ()]"), "_").take(80).ifBlank { "file" }
+        val stamp = java.text.SimpleDateFormat("MMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val unique = "$stamp-${importId.take(8)}-$safeName"
+        val destFile = File(attachDir, unique)
+        var copied = 0L
+        try {
+            val input = appContext.contentResolver.openInputStream(uri) ?: error("Cannot read attachment")
+            input.use { src ->
+                destFile.outputStream().use { dst ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        val n = src.read(buf)
+                        if (n < 0) break
+                        copied += n
+                        dst.write(buf, 0, n)
+                    }
+                }
+            }
+            return "${com.bit.util.FileAttachments.WORKSPACE_ATTACHMENTS_DIR}/$unique" to copied
+        } catch (e: Exception) {
+            runCatching { destFile.delete() }
+            throw e
+        }
+    }
+
+    private fun deleteWorkspaceAttachmentCopy(relPath: String?) {
+        if (relPath.isNullOrBlank()) return
+        val wsRoot = getActiveProjectRoot() ?: com.bit.workspace.WorkspacePaths.root(appContext)
+        runCatching {
+            val f = File(wsRoot, relPath)
+            if (f.canonicalPath.startsWith(wsRoot.canonicalPath) && f.isFile) f.delete()
+        }
+    }
+
+    fun attachImage(uri: android.net.Uri) {
+        val importId = java.util.UUID.randomUUID().toString()
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAttachmentImporting.value = true
             try {
-                val fileName = com.bit.util.DocumentParser.getFileName(appContext, uri)
-                val parsed = com.bit.util.DocumentParser.parseDocument(uri, appContext)
-                if (parsed.isFailure) {
-                    reportError("Failed to parse document: ${parsed.exceptionOrNull()?.message}")
+                val resolver = appContext.contentResolver
+                val name = com.bit.util.DocumentParser.getFileName(appContext, uri).ifBlank { "image.jpg" }
+                val mime = resolver.getType(uri)?.takeUnless { it.contains('*') } ?: "image/jpeg"
+                val size = queryUriSize(uri)
+                if (size != null && size > com.bit.util.FileAttachments.IMAGE_BYTE_LIMIT) {
+                    reportError("Image exceeds the 64 MB attachment limit.")
                     return@launch
                 }
-                val text = parsed.getOrNull() ?: ""
-                _attachedDocContent.value = text
-                _attachedFileName.value = fileName
+                val isOffline = isOfflineOnlyModeNow()
+                val stored = com.bit.data.ImageStore.getInstance(appContext).import(uri, keepOriginal = true)
+                    ?: run {
+                        reportError("Could not load that image.")
+                        return@launch
+                    }
+                val workspacePath = if (!isOffline) {
+                    val wsRoot = resolveAttachmentWorkspaceRoot()
+                    val nameWithExt = if (name.contains('.')) name else {
+                        val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "jpg"
+                        "$name.$ext"
+                    }
+                    wsRoot?.let {
+                        runCatching { copyUriToWorkspaceAttachments(uri, nameWithExt, it, importId).first }.getOrNull()
+                    }
+                } else null
 
-                // Direct attach using parsed content - persists to vault, Room DB, and RAG graph
-                globalRagOrchestrator.attachDocumentContent(fileName, text, sourceUri = uri).onSuccess {
-                    Log.d(TAG, "Document successfully attached and indexed in vault: $fileName")
-                }.onFailure { e ->
-                    Log.w(TAG, "Document attached in memory, vector index failed: ${e.message}")
-                }
+                val attachment = com.bit.util.FileAttachments.ImageAttachment(
+                    id = importId,
+                    name = name,
+                    mime = stored.mime,
+                    storedFileName = stored.file.name,
+                    storedFilePath = stored.file.absolutePath,
+                    workspacePath = workspacePath,
+                    width = stored.width,
+                    height = stored.height,
+                    bytes = stored.originalBytes ?: stored.file.length()
+                )
+                _pendingImageAttachments.update { it + attachment }
             } catch (e: Exception) {
-                reportError("Failed to attach document: ${e.message}")
+                reportError("Failed to attach image: ${e.message}")
+            } finally {
+                _isAttachmentImporting.value = false
             }
         }
     }
 
+    fun removePendingImage(id: String) {
+        val current = _pendingImageAttachments.value
+        val target = current.firstOrNull { it.id == id } ?: return
+        _pendingImageAttachments.value = current.filterNot { it.id == id }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.bit.data.ImageStore.getInstance(appContext).delete(target.storedFileName)
+            deleteWorkspaceAttachmentCopy(target.workspacePath)
+        }
+    }
+
+    fun attachDocument(uri: android.net.Uri) {
+        val importId = java.util.UUID.randomUUID().toString()
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAttachmentImporting.value = true
+            try {
+                val resolver = appContext.contentResolver
+                val fileName = com.bit.util.DocumentParser.getFileName(appContext, uri).ifBlank { "attachment" }
+                val mime = resolver.getType(uri)?.takeUnless { it.contains('*') } ?: "application/octet-stream"
+                if (mime.startsWith("image/", ignoreCase = true)) {
+                    attachImage(uri)
+                    return@launch
+                }
+
+                val isOffline = isOfflineOnlyModeNow()
+                val size = queryUriSize(uri)
+                val isPdf = com.bit.util.FileAttachments.isPdf(fileName, mime)
+                val isOffice = com.bit.util.FileAttachments.isOfficeDocument(fileName, mime)
+                val isText = com.bit.util.FileAttachments.isTextLike(fileName, mime)
+
+                var extractedText: String? = null
+                var pageCount: Int? = null
+                var parseFailureMsg: String? = null
+
+                if (isPdf) {
+                    if (size == null || size <= com.bit.util.DocumentParser.MAX_DOCUMENT_SIZE_BYTES) {
+                        val bytes = runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                        if (bytes != null && bytes.size <= com.bit.util.DocumentParser.MAX_DOCUMENT_SIZE_BYTES) {
+                            val pdfResult = com.bit.util.PdfTextExtractor.extract(bytes, appContext, maxChars = Int.MAX_VALUE)
+                            if (pdfResult != null && pdfResult.text.isNotBlank()) {
+                                extractedText = pdfResult.text
+                                pageCount = pdfResult.pageCount
+                            } else {
+                                parseFailureMsg = "Could not extract readable text from '$fileName' (may be scanned images)."
+                            }
+                        } else if (bytes != null) {
+                            parseFailureMsg = "PDF exceeds 15 MB inline limit."
+                        }
+                    } else {
+                        parseFailureMsg = "PDF exceeds 15 MB inline limit."
+                    }
+                } else if (isOffice || isText) {
+                    val parsed = com.bit.util.DocumentParser.parseDocument(uri, appContext, mime)
+                    if (parsed.isSuccess) {
+                        val text = parsed.getOrNull()?.trim()
+                        if (!text.isNullOrBlank()) {
+                            extractedText = text
+                        } else {
+                            parseFailureMsg = "Document '$fileName' contains no extractable text."
+                        }
+                    } else {
+                        parseFailureMsg = parsed.exceptionOrNull()?.message
+                    }
+                }
+
+                // Always keep BIT's Vault + RAG indexing when readable text was extracted (non-blocking).
+                if (!extractedText.isNullOrBlank()) {
+                    val textForVault = extractedText
+                    viewModelScope.launch(Dispatchers.IO) {
+                        globalRagOrchestrator.attachDocumentContent(fileName, textForVault, sourceUri = uri).onFailure { e ->
+                            Log.w(TAG, "Document Vault/RAG index failed for $fileName: ${e.message}")
+                        }
+                    }
+                }
+
+                val sizeBase = com.bit.util.FileAttachments.humanBytes(size ?: extractedText?.length?.toLong() ?: 0L)
+                val sizeLabel = if (pageCount != null) {
+                    "$sizeBase, $pageCount ${if (pageCount == 1) "page" else "pages"}"
+                } else {
+                    sizeBase
+                }
+
+                if (extractedText != null && extractedText.length <= com.bit.util.FileAttachments.INLINE_CHAR_LIMIT) {
+                    val item = com.bit.util.FileAttachments.FileAttachment(
+                        id = importId,
+                        name = fileName,
+                        mime = mime,
+                        sizeLabel = sizeLabel,
+                        inlineText = extractedText,
+                        workspacePath = null,
+                        sourceUri = uri,
+                        pageCount = pageCount
+                    )
+                    _pendingFileAttachments.update { it + item }
+                    return@launch
+                }
+
+                // Binary files, scanned PDFs, or huge documents (>32k chars) stream into `.bit/attachments/`
+                // when workspace/agent mode is active (matching AndroidHarness).
+                if (!isOffline) {
+                    val wsRoot = resolveAttachmentWorkspaceRoot()
+                    if (wsRoot != null) {
+                        val (wsPath, copiedBytes) = copyUriToWorkspaceAttachments(uri, fileName, wsRoot, importId)
+                        val actualSizeLabel = if (pageCount != null) {
+                            "${com.bit.util.FileAttachments.humanBytes(size ?: copiedBytes)}, $pageCount ${if (pageCount == 1) "page" else "pages"}"
+                        } else {
+                            com.bit.util.FileAttachments.humanBytes(size ?: copiedBytes)
+                        }
+                        val item = com.bit.util.FileAttachments.FileAttachment(
+                            id = importId,
+                            name = fileName,
+                            mime = mime,
+                            sizeLabel = actualSizeLabel,
+                            inlineText = null,
+                            workspacePath = wsPath,
+                            sourceUri = uri,
+                            pageCount = pageCount
+                        )
+                        _pendingFileAttachments.update { it + item }
+                        return@launch
+                    }
+                }
+
+                // Offline-only fallback for oversized (>32k) parsed text: keep truncated RAG attachment.
+                if (extractedText != null) {
+                    _attachedDocContent.value = extractedText
+                    _attachedFileName.value = fileName
+                    val item = com.bit.util.FileAttachments.FileAttachment(
+                        id = importId,
+                        name = fileName,
+                        mime = mime,
+                        sizeLabel = sizeLabel,
+                        inlineText = extractedText.take(com.bit.util.FileAttachments.INLINE_CHAR_LIMIT),
+                        workspacePath = null,
+                        sourceUri = uri,
+                        pageCount = pageCount
+                    )
+                    _pendingFileAttachments.update { it + item }
+                    return@launch
+                }
+
+                reportError(
+                    parseFailureMsg
+                        ?: "File '$fileName' requires BYOK & Agent workspace mode; only readable PDF, Office docs, and text files work in Offline-only chat."
+                )
+            } catch (e: Exception) {
+                reportError("Failed to attach file: ${e.message}")
+            } finally {
+                _isAttachmentImporting.value = false
+            }
+        }
+    }
+
+    fun removePendingFile(id: String) {
+        val current = _pendingFileAttachments.value
+        val target = current.firstOrNull { it.id == id } ?: return
+        _pendingFileAttachments.value = current.filterNot { it.id == id }
+        if (_attachedFileName.value == target.name) {
+            _attachedFileName.value = null
+            _attachedDocContent.value = null
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            deleteWorkspaceAttachmentCopy(target.workspacePath)
+        }
+    }
+
     fun clearAttachedDocument() {
+        val filesToClean = _pendingFileAttachments.value
         _attachedFileName.value = null
         _attachedDocContent.value = null
+        _pendingFileAttachments.value = emptyList()
+        if (filesToClean.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                filesToClean.forEach { deleteWorkspaceAttachmentCopy(it.workspacePath) }
+            }
+        }
+    }
+
+    fun clearPendingAttachments() {
+        clearAttachedDocument()
+        val imgsToClean = _pendingImageAttachments.value
+        _pendingImageAttachments.value = emptyList()
+        if (imgsToClean.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val store = com.bit.data.ImageStore.getInstance(appContext)
+                imgsToClean.forEach {
+                    store.delete(it.storedFileName)
+                    deleteWorkspaceAttachmentCopy(it.workspacePath)
+                }
+            }
+        }
     }
 
     // ── Grouped State Flows (for optimized recomposition) ──
@@ -1675,6 +2573,16 @@ class ChatViewModel @Inject constructor(
                 projectId = _currentProjectId.value,
                 isIncognito = cid != null && cid in _incognitoChatIds.value
             )
+        }
+        viewModelScope.launch {
+            combine(_currentWorkspaceId, _currentProjectId) { ws, proj -> ws to proj }
+                .distinctUntilChanged()
+                .collect { refreshWorkspaceContext() }
+        }
+        viewModelScope.launch {
+            appSettings.appMode.collect { mode ->
+                com.bit.api.LlmProviderResolver.currentAppMode = mode
+            }
         }
         viewModelScope.launch {
             memoryService.changes.collect { record ->
@@ -1841,6 +2749,14 @@ class ChatViewModel @Inject constructor(
 
     // ==================== Chat Management ====================
 
+    private val _hasMoreOlderMessages = MutableStateFlow(false)
+    val hasMoreOlderMessages: StateFlow<Boolean> = _hasMoreOlderMessages.asStateFlow()
+
+    private val _isLoadingOlderMessages = MutableStateFlow(false)
+    val isLoadingOlderMessages: StateFlow<Boolean> = _isLoadingOlderMessages.asStateFlow()
+
+    private val prewarmedPageCache = android.util.LruCache<String, com.bit.models.vault.MessagePage>(8)
+
     fun startNewConversation() {
         // Switching to a fresh draft NEVER cancels active background runs in other chats.
         val draftSession = com.bit.agent.run.ChatSessionRegistry.sessionFor(null)
@@ -1875,6 +2791,8 @@ class ChatViewModel @Inject constructor(
         _currentRagContext.value = null
         _currentRagResults.value = emptyList()
         _promptEditState.value = null
+        chatSessionUsageMap.remove(com.bit.agent.run.ChatSessionRegistry.DRAFT_CHAT_ID)
+        _sessionUsageMetrics.value = com.bit.ui.components.SessionUsageMetrics()
         AppStateManager.setHasMessages(false)
         AppStateManager.setGenerationComplete()
         AppStateManager.chatRefreshed()
@@ -1894,19 +2812,24 @@ class ChatViewModel @Inject constructor(
         _currentRagResults.value = emptyList()
         _toolChainSteps.value = emptyList()
         _selectedBranches.clear()
+        publishSessionUsageFor(chatId)
 
         val targetSession = com.bit.agent.run.ChatSessionRegistry.sessionFor(chatId)
         activeGeneratingChatId = if (targetSession.isGenerating.value || runManager.isChatRunning(chatId)) chatId else null
 
         activeChatLoadJob = viewModelScope.launch {
+            _hasMoreOlderMessages.value = false
+            _isLoadingOlderMessages.value = false
             try {
-                val loadedMessages = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    chatManager.getChatMessages(chatId).getOrNull()
+                val cachedPage = prewarmedPageCache.get(chatId)
+                val page = cachedPage ?: kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    chatManager.getChatMessagesPageBefore(chatId = chatId, limit = 30).getOrNull()
                 }
                 if (_currentChatId.value != chatId) return@launch
-                if (loadedMessages != null) {
-                    syncLoadedMessagesForChat(chatId, loadedMessages)
-                    AppStateManager.setHasMessages(loadedMessages.isNotEmpty())
+                if (page != null) {
+                    _hasMoreOlderMessages.value = page.hasMoreOlder
+                    syncLoadedMessagesForChat(chatId, page.messages)
+                    AppStateManager.setHasMessages(page.messages.isNotEmpty())
                     AppStateManager.setGenerationComplete()
                 } else {
                     targetSession.error.value = "Failed to load chat"
@@ -1925,7 +2848,40 @@ class ChatViewModel @Inject constructor(
                     _currentWorkspaceId.value = currentChat.workspaceId
                     _currentProjectId.value = currentChat.projectId
                     _currentChatKind.value = "AGENT"
+                    val isAutoChat = currentChat.origin == "automation" || !currentChat.automationId.isNullOrBlank()
+                    _activeAutomationMeta.value = if (isAutoChat) {
+                        val rawTitle = currentChat.title?.substringBeforeLast(",")?.trim()
+                            ?.ifBlank { currentChat.title }
+                            ?: "Automation"
+                        ActiveAutomationMeta(
+                            taskId = currentChat.automationId,
+                            title = rawTitle,
+                            schedule = currentChat.automationSchedule?.takeIf { it.isNotBlank() } ?: "scheduled"
+                        )
+                    } else null
                     targetSession.todos.value = todos
+                    val persistedRunMode = if (currentChat.runMode.equals("Plan", ignoreCase = true)) {
+                        com.bit.ui.run.RunMode.Plan
+                    } else {
+                        com.bit.ui.run.RunMode.Build
+                    }
+                    targetSession.runMode.value = persistedRunMode
+                    _planModeEnabled.value = persistedRunMode == com.bit.ui.run.RunMode.Plan
+                    _activePlanUiState.value = targetSession.activePlan.value
+                    val savedQuestionRaw = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        chatManager.getPendingQuestion(chatId).getOrNull()
+                    }
+                    if (!savedQuestionRaw.isNullOrBlank() && targetSession.activeQuestionBatch.value == null) {
+                        runCatching {
+                            val obj = org.json.JSONObject(savedQuestionRaw)
+                            val callId = obj.optString("callId").ifBlank { "restored_q" }
+                            val rawArgs = obj.optString("argsJson")
+                            if (rawArgs.isNotBlank()) {
+                                val batch = com.bit.agent.harness.tools.AskUserTool.parseBatch(rawArgs, callId)
+                                targetSession.restorePendingQuestion(batch, rawArgs)
+                            }
+                        }
+                    }
                 } else {
                     _currentChatTitle.value = null
                     _currentChatKind.value = "AGENT"
@@ -1944,12 +2900,51 @@ class ChatViewModel @Inject constructor(
 
     private val prewarmedChatIds = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
 
+    fun loadOlderMessagesPage() {
+        val chatId = _currentChatId.value ?: return
+        if (_isLoadingOlderMessages.value || !_hasMoreOlderMessages.value) return
+        val oldest = _allMessages.firstOrNull() ?: return
+        _isLoadingOlderMessages.value = true
+        viewModelScope.launch {
+            try {
+                val page = withContext(Dispatchers.IO) {
+                    chatManager.getChatMessagesPageBefore(
+                        chatId = chatId,
+                        beforeTimestampMs = oldest.timestamp,
+                        beforeMsgId = oldest.msgId,
+                        limit = 30
+                    ).getOrNull()
+                } ?: return@launch
+                if (_currentChatId.value != chatId) return@launch
+                _hasMoreOlderMessages.value = page.hasMoreOlder
+                if (page.messages.isNotEmpty()) {
+                    val existingIds = _allMessages.mapNotNull { it.msgId.takeIf(String::isNotBlank) }.toHashSet()
+                    val prepended = sanitizeLoadedMessages(page.messages).filter {
+                        it.msgId.isBlank() || it.msgId !in existingIds
+                    }
+                    if (prepended.isNotEmpty()) {
+                        val combined = prepended + _allMessages
+                        _allMessages.clear()
+                        _allMessages.addAll(combined)
+                        val visible = resolveActivePath(_allMessages, _selectedBranches)
+                        _messages.clear()
+                        _messages.addAll(visible)
+                        visibleEpoch.value++
+                    }
+                }
+            } finally {
+                _isLoadingOlderMessages.value = false
+            }
+        }
+    }
+
     fun prewarmChatMessages(chatId: String) {
         if (chatId.isBlank() || chatId == _currentChatId.value) return
         if (!prewarmedChatIds.add(chatId)) return
         viewModelScope.launch(Dispatchers.IO) {
-            val msgs = chatManager.getChatMessages(chatId).getOrNull().orEmpty()
-            val tailTexts = msgs
+            val page = chatManager.getChatMessagesPageBefore(chatId = chatId, limit = 30).getOrNull() ?: return@launch
+            prewarmedPageCache.put(chatId, page)
+            val tailTexts = page.messages
                 .asReversed()
                 .filter { it.role == Role.Assistant && it.content.content.isNotBlank() }
                 .take(6)
@@ -2017,7 +3012,8 @@ class ChatViewModel @Inject constructor(
                 mcpManager = mcpManager,
                 toolRegistry = harnessEngine.toolRegistry,
                 skillManager = skillManager,
-                isProjectOpen = isProjectOpen
+                isProjectOpen = isProjectOpen,
+                context = appContext
             )
 
             _turnUi.value = com.bit.agent.harness.event.TurnUi(
@@ -2255,6 +3251,528 @@ class ChatViewModel @Inject constructor(
         sendChat(com.bit.agent.run.RunRecovery.CONTINUE_OUTPUT_PROMPT, isContinuation = true)
     }
 
+    private fun askSideQuestion(question: String) {
+        if (!isAnyTextModelLoaded) {
+            _uiCommandEvents.tryEmit("toast:Load or select a model first")
+            return
+        }
+        _sideAnswerState.value = SideAnswerState(question = question, answer = "", isLoading = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            val answer = runCatching {
+                val recentHistory = _messages.takeLast(6).map { msg ->
+                    val role = if (msg.role == Role.User) "user" else "assistant"
+                    JSONObject().put("role", role).put("content", msg.content.content.take(1500))
+                }
+                val msgs = listOf(
+                    JSONObject()
+                        .put("role", "system")
+                        .put("content", "Answer the user's side question concisely without altering task state or calling tools.")
+                ) + recentHistory + listOf(
+                    JSONObject().put("role", "user").put("content", question)
+                )
+                generatePlainText(msgs, 1024).trim()
+            }.getOrElse { err ->
+                "Unable to answer side question: ${err.message ?: "unknown error"}"
+            }
+            if (!_isGenerating.value) {
+                _streamingAssistantMessage.value = ""
+            }
+            _sideAnswerState.value = SideAnswerState(
+                question = question,
+                answer = answer.ifBlank { "(No response)" },
+                isLoading = false
+            )
+        }
+    }
+
+    val liveModeSettings: StateFlow<com.bit.data.LiveModeSettings> = appSettings.liveModeSettings
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.bit.data.LiveModeSettings())
+
+    val pixelBoardSettings: StateFlow<com.bit.data.PixelBoardSettings> = appSettings.pixelBoardSettings
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.bit.data.PixelBoardSettings())
+
+    private val _isRamblerPolishing = MutableStateFlow(false)
+    val isRamblerPolishing: StateFlow<Boolean> = _isRamblerPolishing.asStateFlow()
+
+    private fun maybeRefineDictationWithLlm(prefix: String, spokenText: String) {
+        val pb = pixelBoardSettings.value
+        if (!pb.ramblerEnabled || pb.cleanupMode != com.bit.data.PixelBoardRamblerMode.SMART_LLM) return
+        if (!isAnyTextModelLoaded || _isGenerating.value || spokenText.length < 18) return
+        val beforeRefineDraft = joinDictationText(prefix, spokenText)
+        viewModelScope.launch(Dispatchers.IO) {
+            val polished = rewriteWithPixelBoardRambler(spokenText, pb)
+            withContext(Dispatchers.Main.immediate) {
+                if (polished.isNotBlank() && _composerDraft.value == beforeRefineDraft) {
+                    setComposerDraft(joinDictationText(prefix, polished))
+                }
+            }
+        }
+    }
+
+    fun polishTypedDraftWithRambler(
+        toneOverride: com.bit.data.PixelBoardWritingTone? = null
+    ) {
+        val raw = _composerDraft.value.trim()
+        if (raw.isEmpty()) return
+        val pb = pixelBoardSettings.value.let { cur ->
+            if (toneOverride != null) cur.copy(ramblerEnabled = true, writingTone = toneOverride) else cur
+        }
+        val locallyCleaned = com.bit.stt.PixelBoardRambler.cleanLocal(
+            raw,
+            pb.copy(
+                ramblerEnabled = true,
+                cleanupMode = if (pb.cleanupMode == com.bit.data.PixelBoardRamblerMode.OFF) {
+                    com.bit.data.PixelBoardRamblerMode.FAST_RULES
+                } else pb.cleanupMode
+            )
+        )
+        setComposerDraft(locallyCleaned)
+        if (pb.cleanupMode != com.bit.data.PixelBoardRamblerMode.SMART_LLM && toneOverride == null) {
+            return
+        }
+        if (!isAnyTextModelLoaded || _isGenerating.value) return
+        viewModelScope.launch {
+            _isRamblerPolishing.value = true
+            try {
+                val expectedDraft = locallyCleaned
+                val aiPolished = withContext(Dispatchers.IO) {
+                    rewriteWithPixelBoardRambler(raw, pb)
+                }
+                if (aiPolished.isNotBlank() && _composerDraft.value.trim() == expectedDraft) {
+                    setComposerDraft(aiPolished)
+                }
+            } finally {
+                _isRamblerPolishing.value = false
+            }
+        }
+    }
+
+    private suspend fun rewriteWithPixelBoardRambler(
+        rawText: String,
+        settings: com.bit.data.PixelBoardSettings
+    ): String {
+        val cleaned = com.bit.stt.PixelBoardRambler.cleanLocal(rawText, settings)
+        val descriptor = resolveLiveModelDescriptor(null) ?: return cleaned
+        if (descriptor.isLocalGguf) return cleaned
+        val endpoint = descriptor.endpoint ?: return cleaned
+        return runCatching {
+            val provider = LlmProviderResolver.resolveProvider(endpoint, descriptor.apiModel ?: descriptor.modelId)
+            val config = com.bit.api.ProviderConfig(
+                apiKey = LlmProviderResolver.cleanApiKey(descriptor.authHeader),
+                modelId = descriptor.apiModel ?: descriptor.modelId,
+                systemPrompt = com.bit.stt.PixelBoardRambler.buildLlmPrompt(settings.writingTone),
+                baseUrl = LlmProviderResolver.cleanBaseUrl(endpoint),
+                thinkingEnabled = false,
+                temperature = 0.2f,
+                maxTokens = 512
+            )
+            val sb = StringBuilder()
+            provider.generateResponse(
+                listOf(com.bit.api.ChatMessage(text = rawText, participant = com.bit.api.Participant.USER)),
+                config
+            ).collect { ev ->
+                if (ev is com.bit.api.StreamEvent.TextChunk) sb.append(ev.text)
+            }
+            sb.toString().trim().removeSurrounding("\"").ifBlank { cleaned }
+        }.getOrDefault(cleaned)
+    }
+
+    private val liveSaveLock = kotlinx.coroutines.sync.Mutex()
+    private data class LiveCardRecord(val messageId: String, val from: Int, val until: Int)
+    private val liveCardRecords = java.util.concurrent.ConcurrentHashMap<String, LiveCardRecord>()
+
+    fun getLiveChatTranscriptSnapshot(): String? =
+        com.bit.agent.live.LiveMode.buildChatTranscriptSnapshot(_messages.toList())
+
+    suspend fun resolveLiveModelDescriptor(overrideModelId: String?): com.bit.agent.live.LiveModelDescriptor? =
+        withContext(Dispatchers.IO) {
+            val chosenId = overrideModelId?.takeIf { it.isNotBlank() }
+                ?: ActiveModelSession.currentModelId.value.takeIf { it.isNotBlank() }
+                ?: return@withContext null
+            val modelRow = runCatching { AppContainer.getModelRepository().getModelById(chosenId) }.getOrNull()
+            if (modelRow != null && modelRow.providerType == ProviderType.API) {
+                val cfg = getRemoteInferenceConfig(chosenId) ?: return@withContext null
+                return@withContext com.bit.agent.live.LiveModelDescriptor(
+                    modelId = chosenId,
+                    displayName = modelRow.modelName.ifBlank { cfg.model },
+                    isLocalGguf = false,
+                    endpoint = cfg.endpoint,
+                    apiModel = cfg.model,
+                    authHeader = cfg.authHeader,
+                    temperature = cfg.temperature,
+                    topP = cfg.topP
+                )
+            }
+            if (chosenId == ActiveModelSession.currentModelId.value &&
+                ActiveModelSession.currentModelType.value == ProviderType.API &&
+                !ActiveModelSession.isImageModel.value
+            ) {
+                val cfg = getRemoteInferenceConfig(chosenId) ?: return@withContext null
+                return@withContext com.bit.agent.live.LiveModelDescriptor(
+                    modelId = chosenId,
+                    displayName = modelRow?.modelName?.takeIf { it.isNotBlank() } ?: cfg.model,
+                    isLocalGguf = false,
+                    endpoint = cfg.endpoint,
+                    apiModel = cfg.model,
+                    authHeader = cfg.authHeader,
+                    temperature = cfg.temperature,
+                    topP = cfg.topP
+                )
+            }
+            if (LlmModelWorker.isGgufModelLoaded.value && !ActiveModelSession.isImageModel.value) {
+                return@withContext com.bit.agent.live.LiveModelDescriptor(
+                    modelId = ActiveModelSession.currentModelId.value.ifBlank { chosenId },
+                    displayName = modelRow?.modelName?.takeIf { it.isNotBlank() } ?: chosenId,
+                    isLocalGguf = true
+                )
+            }
+            val cfgFallback = getRemoteInferenceConfig(chosenId)
+            if (cfgFallback != null) {
+                com.bit.agent.live.LiveModelDescriptor(
+                    modelId = chosenId,
+                    displayName = modelRow?.modelName?.takeIf { it.isNotBlank() } ?: cfgFallback.model,
+                    isLocalGguf = false,
+                    endpoint = cfgFallback.endpoint,
+                    apiModel = cfgFallback.model,
+                    authHeader = cfgFallback.authHeader,
+                    temperature = cfgFallback.temperature,
+                    topP = cfgFallback.topP
+                )
+            } else {
+                null
+            }
+        }
+
+    fun streamLiveTurn(
+        descriptor: com.bit.agent.live.LiveModelDescriptor,
+        access: com.bit.data.LiveModeAccess,
+        transcriptSnapshot: String?,
+        conversationHistory: List<Pair<String, String>>,
+        interceptStartTask: suspend (String) -> Pair<Boolean, String>
+    ): kotlinx.coroutines.flow.Flow<com.bit.agent.live.LiveTurnEvent> = kotlinx.coroutines.flow.flow {
+        val systemPrompt = com.bit.agent.live.LiveMode.systemPrompt(access)
+        val requestPairs = com.bit.agent.live.LiveMode.requestMessages(transcriptSnapshot, conversationHistory)
+
+        if (descriptor.isLocalGguf) {
+            if (_isGenerating.value || activeSession.isGenerating.value) {
+                emit(com.bit.agent.live.LiveTurnEvent.Failed("The local model is busy on a chat task right now."))
+                return@flow
+            }
+            val messagesJson = JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", systemPrompt))
+                requestPairs.forEach { (role, text) ->
+                    put(JSONObject().put("role", role).put("content", text))
+                }
+            }
+            val sb = StringBuilder()
+            val utf8Buffer = Utf8TokenBuffer()
+            val thinkParser = StreamingThinkTagParser(assumeThinking = false)
+            LlmModelWorker.ggufGenerateMultiTurnStreaming(
+                messagesJson.toString(),
+                com.bit.agent.live.LiveMode.MAX_OUTPUT_TOKENS
+            ).collect { event ->
+                when (event) {
+                    is GenerationEvent.Token -> {
+                        val validText = utf8Buffer.append(event.text)
+                        if (validText.isNotEmpty()) {
+                            val deltaBuf = StringBuilder()
+                            thinkParser.feed(
+                                content = validText,
+                                thinkingEnabled = false,
+                                onText = { chunk ->
+                                    sb.append(chunk)
+                                    deltaBuf.append(chunk)
+                                },
+                                onThought = {}
+                            )
+                            val delta = deltaBuf.toString()
+                            if (delta.isNotEmpty()) {
+                                emit(com.bit.agent.live.LiveTurnEvent.TextDelta(delta))
+                            }
+                        }
+                    }
+                    is GenerationEvent.Error -> throw IllegalStateException(event.message)
+                    else -> Unit
+                }
+            }
+            val remDelta = StringBuilder()
+            val rem = utf8Buffer.flush()
+            if (rem.isNotEmpty()) {
+                thinkParser.feed(rem, thinkingEnabled = false, onText = {
+                    sb.append(it)
+                    remDelta.append(it)
+                }, onThought = {})
+            }
+            thinkParser.flush(onText = {
+                sb.append(it)
+                remDelta.append(it)
+            }, onThought = {})
+            val tailChunk = remDelta.toString()
+            if (tailChunk.isNotEmpty()) {
+                emit(com.bit.agent.live.LiveTurnEvent.TextDelta(tailChunk))
+            }
+            val replyText = sb.toString().trim()
+            if (replyText.isNotEmpty()) {
+                emit(com.bit.agent.live.LiveTurnEvent.RoundCommitted(replyText))
+                emit(com.bit.agent.live.LiveTurnEvent.Finished(null))
+            } else {
+                emit(com.bit.agent.live.LiveTurnEvent.Finished("Model returned an empty reply."))
+            }
+            return@flow
+        }
+
+        val endpoint = descriptor.endpoint
+            ?: throw IllegalStateException("Remote API model is missing endpoint configuration")
+        val provider = LlmProviderResolver.resolveProvider(endpoint, descriptor.apiModel ?: descriptor.modelId)
+        val apiKey = LlmProviderResolver.cleanApiKey(descriptor.authHeader)
+        val baseUrl = LlmProviderResolver.cleanBaseUrl(endpoint)
+
+        val readOnlyRegistryTools = if (access == com.bit.data.LiveModeAccess.TALK) {
+            emptyList()
+        } else {
+            harnessEngine.toolRegistry?.tools().orEmpty().filter { tool ->
+                val n = tool.definition.function.name.lowercase().trim()
+                tool.isReadOnly || com.bit.agent.harness.coding.ModeToolPolicy.isToolAllowed(
+                    n,
+                    com.bit.agent.harness.coding.AgentExecutionMode.ASK
+                )
+            }
+        }
+        val safePluginNames = setOf("web_search", "search_web", "web_fetch", "fetch_webpage", "get_weather", "time_info")
+        val jsonSerializer = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val pluginToolDefs = if (access == com.bit.data.LiveModeAccess.TALK) {
+            emptyList()
+        } else {
+            PluginManager.getEnabledToolDefinitions().mapNotNull { def ->
+                val built = def.build()
+                val norm = normalizeToolName(built.name)
+                if (norm in safePluginNames) {
+                    runCatching {
+                        jsonSerializer.decodeFromString<com.bit.api.ToolDefinition>(built.toOpenAIFormat().toString())
+                    }.getOrNull()
+                } else null
+            }
+        }
+
+        val toolDefs = (readOnlyRegistryTools.map { it.definition } + pluginToolDefs +
+            listOfNotNull(
+                com.bit.agent.live.LiveMode.startTaskSchema()
+                    .takeIf { access == com.bit.data.LiveModeAccess.START_TASKS }
+            )).distinctBy { it.function.name }
+
+        val chatMessages = requestPairs.map { (role, text) ->
+            com.bit.api.ChatMessage(
+                text = text,
+                participant = if (role == "user") com.bit.api.Participant.USER else com.bit.api.Participant.MODEL
+            )
+        }.toMutableList()
+
+        val config = com.bit.api.ProviderConfig(
+            apiKey = apiKey,
+            modelId = descriptor.apiModel ?: descriptor.modelId,
+            systemPrompt = systemPrompt,
+            baseUrl = baseUrl,
+            tools = toolDefs.takeIf { it.isNotEmpty() },
+            thinkingEnabled = false,
+            temperature = descriptor.temperature,
+            topP = descriptor.topP,
+            maxTokens = com.bit.agent.live.LiveMode.MAX_OUTPUT_TOKENS
+        )
+
+        var finalReply = ""
+        val maxRounds = 6
+        for (round in 0 until maxRounds) {
+            val roundText = StringBuilder()
+            val roundCalls = mutableListOf<com.bit.api.StreamEvent.ToolCallRequest>()
+            provider.generateResponse(chatMessages.toList(), config).collect { event ->
+                when (event) {
+                    is com.bit.api.StreamEvent.TextChunk -> {
+                        if (event.text.isNotEmpty()) {
+                            roundText.append(event.text)
+                            emit(com.bit.agent.live.LiveTurnEvent.TextDelta(event.text))
+                        }
+                    }
+                    is com.bit.api.StreamEvent.ToolCallRequest -> roundCalls.add(event)
+                    is com.bit.api.StreamEvent.ToolCallsRequest -> roundCalls.addAll(event.calls)
+                    is com.bit.api.StreamEvent.Error -> throw IllegalStateException(event.message)
+                    else -> Unit
+                }
+            }
+
+            if (roundCalls.isEmpty()) {
+                finalReply = roundText.toString().trim()
+                if (finalReply.isNotEmpty()) {
+                    emit(com.bit.agent.live.LiveTurnEvent.RoundCommitted(finalReply))
+                }
+                break
+            }
+
+            for (call in roundCalls) {
+                val normalizedName = normalizeToolName(call.name)
+                emit(com.bit.agent.live.LiveTurnEvent.ToolStarted(normalizedName))
+                val toolOutput = if (normalizedName == com.bit.agent.live.LiveMode.START_TASK_TOOL) {
+                    if (access != com.bit.data.LiveModeAccess.START_TASKS) {
+                        "Starting tasks is turned off in Live Mode settings. Tell the user to send the plan from the chat."
+                    } else {
+                        val brief = com.bit.agent.live.LiveMode.briefFrom(call.arguments)
+                        if (brief == null) {
+                            "brief is required: describe the task for the main agent."
+                        } else {
+                            interceptStartTask(brief).second
+                        }
+                    }
+                } else if (access == com.bit.data.LiveModeAccess.TALK) {
+                    "$normalizedName is not available in Talk only Live Mode. Answer from what you already know."
+                } else {
+                    val regTool = harnessEngine.toolRegistry?.get(normalizedName)?.takeIf {
+                        it.isReadOnly || com.bit.agent.harness.coding.ModeToolPolicy.isToolAllowed(
+                            normalizedName,
+                            com.bit.agent.harness.coding.AgentExecutionMode.ASK
+                        )
+                    }
+                    val isSafePlugin = normalizedName in safePluginNames &&
+                        PluginManager.getEnabledToolNames().any { normalizeToolName(it) == normalizedName }
+                    when {
+                        regTool != null -> {
+                            val obs = runCatching { regTool.execute(call.arguments) }
+                                .getOrElse { err -> null }
+                            obs?.payload ?: obs?.summary ?: "Tool failed."
+                        }
+                        isSafePlugin -> {
+                            val argsObj = runCatching { JSONObject(call.arguments) }.getOrElse { JSONObject() }
+                            val tc = ToolCall(name = normalizedName, arguments = argsObj)
+                            val res = runCatching {
+                                PluginManager.executeToolForMultiTurn(tc, context = appContext, callId = call.id)
+                            }.getOrNull()
+                            res?.resultJson ?: "Tool unavailable."
+                        }
+                        else -> "$normalizedName is not available in Live Mode. Only read-only tools are permitted; answer from what you already know."
+                    }
+                }
+                emit(com.bit.agent.live.LiveTurnEvent.ToolFinished)
+                val tcData = com.bit.api.ToolCallData(
+                    toolName = call.name,
+                    arguments = call.arguments,
+                    result = toolOutput.take(8000),
+                    signature = call.signature,
+                    toolCallId = call.id
+                )
+                chatMessages.add(
+                    com.bit.api.ChatMessage(
+                        id = "${com.bit.api.Constants.TOOL_MSG_PREFIX}${java.util.UUID.randomUUID()}",
+                        text = "",
+                        participant = com.bit.api.Participant.MODEL,
+                        toolCall = tcData
+                    )
+                )
+                chatMessages.add(
+                    com.bit.api.ChatMessage(
+                        id = "${com.bit.api.Constants.RESULT_MSG_PREFIX}${java.util.UUID.randomUUID()}",
+                        text = "",
+                        participant = com.bit.api.Participant.USER,
+                        toolCall = tcData
+                    )
+                )
+            }
+        }
+        emit(
+            com.bit.agent.live.LiveTurnEvent.Finished(
+                if (finalReply.isEmpty()) "No reply generated." else null
+            )
+        )
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun saveLiveTranscript(
+        liveSessionId: String,
+        exchanges: List<com.bit.agent.live.LiveExchange>
+    ): Boolean {
+        if (exchanges.isEmpty()) return true
+        return kotlinx.coroutines.withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+            liveSaveLock.withLock {
+                var cid = _currentChatId.value
+                if (cid.isNullOrBlank()) {
+                    val created = chatManager.createNewChat(
+                        kind = _currentChatKind.value,
+                        workspaceId = _currentWorkspaceId.value,
+                        projectId = _currentProjectId.value
+                    )
+                    cid = created.getOrNull() ?: return@withLock false
+                    withContext(Dispatchers.Main.immediate) {
+                        _currentChatId.value = cid
+                    }
+                }
+                val record = liveCardRecords[liveSessionId]
+                    ?: LiveCardRecord(com.bit.agent.live.LiveTranscript.messageId(liveSessionId), 0, 0)
+                if (exchanges.size < record.until) return@withLock true
+
+                val existingMessages = chatManager.getChatMessages(cid).getOrDefault(emptyList())
+                val isNewest = existingMessages.isEmpty() ||
+                    existingMessages.none { it.msgId == record.messageId } ||
+                    existingMessages.lastOrNull()?.msgId == record.messageId
+                val target = if (isNewest) {
+                    record
+                } else {
+                    LiveCardRecord(
+                        com.bit.agent.live.LiveTranscript.messageId(java.util.UUID.randomUUID().toString()),
+                        record.until,
+                        record.until
+                    )
+                }
+                val slice = exchanges.drop(target.from)
+                if (slice.isEmpty()) return@withLock true
+
+                val formatted = com.bit.agent.live.LiveTranscript.format(slice)
+                val msg = Messages(
+                    msgId = target.messageId,
+                    role = Role.User,
+                    content = MessageContent(
+                        contentType = ContentType.Text,
+                        content = formatted
+                    ),
+                    modelId = currentModelId
+                )
+                chatManager.upsertMessage(cid, msg)
+                liveCardRecords[liveSessionId] = target.copy(until = exchanges.size)
+
+                val firstTitle = com.bit.agent.live.LiveTranscript.titleSource(formatted)
+                    .trim().replace("\n", " ").take(45).trim()
+                if (existingMessages.isEmpty() && firstTitle.isNotBlank()) {
+                    chatManager.updateChatTitle(cid, firstTitle)
+                    withContext(Dispatchers.Main.immediate) {
+                        if (_currentChatId.value == cid) _currentChatTitle.value = firstTitle
+                    }
+                }
+
+                withContext(Dispatchers.Main.immediate) {
+                    addMessageToStateForChat(cid, msg)
+                    AppStateManager.setHasMessages(true)
+                    AppStateManager.chatRefreshed()
+                }
+                true
+            }
+        }
+    }
+
+    suspend fun handOffLiveTask(
+        liveSessionId: String,
+        exchanges: List<com.bit.agent.live.LiveExchange>,
+        brief: String
+    ): Boolean {
+        val cleanBrief = brief.trim()
+        if (cleanBrief.isBlank()) return false
+        val running = _isGenerating.value || activeSession.isGenerating.value
+        val prompt = if (running && exchanges.isNotEmpty()) {
+            cleanBrief + "\n\n" + com.bit.agent.live.LiveTranscript.format(exchanges)
+        } else {
+            if (exchanges.isNotEmpty()) saveLiveTranscript(liveSessionId, exchanges)
+            cleanBrief
+        }
+        withContext(Dispatchers.Main.immediate) {
+            sendChat(prompt)
+        }
+        return true
+    }
+
     fun compactOlderContext() = foldOlderMessages()
 
     fun sendChat(prompt: String, isContinuation: Boolean = false) {
@@ -2277,15 +3795,83 @@ class ChatViewModel @Inject constructor(
                 compactOlderContext()
                 return
             }
+            com.bit.skills.SlashCommandResolver.Kind.COST,
+            com.bit.skills.SlashCommandResolver.Kind.CONTEXT -> {
+                viewModelScope.launch { updateContextUsageState() }
+                _uiCommandEvents.tryEmit("open_context")
+                return
+            }
+            com.bit.skills.SlashCommandResolver.Kind.SKILLS -> {
+                _uiCommandEvents.tryEmit("open_skills")
+                return
+            }
+            com.bit.skills.SlashCommandResolver.Kind.AUTO_COMPACT -> {
+                val arg = slashRes.argument.trim().lowercase()
+                when {
+                    arg == "off" || arg == "0" || arg == "disable" -> {
+                        setAutoCompactThresholdPct(0)
+                        _uiCommandEvents.tryEmit("toast:Auto-compact disabled")
+                    }
+                    arg == "on" || arg == "enable" -> {
+                        setAutoCompactThresholdPct(85)
+                        _uiCommandEvents.tryEmit("toast:Auto-compact set to 85%")
+                    }
+                    arg.removeSuffix("%").toIntOrNull() != null -> {
+                        val parsed = arg.removeSuffix("%").toInt()
+                        setAutoCompactThresholdPct(parsed)
+                        _uiCommandEvents.tryEmit("toast:Auto-compact set to ${_autoCompactThresholdPct.value}%")
+                    }
+                    else -> {
+                        val next = if (_autoCompactThresholdPct.value > 0) 0 else 85
+                        setAutoCompactThresholdPct(next)
+                        val label = if (next > 0) "$next%" else "off"
+                        _uiCommandEvents.tryEmit("toast:Auto-compact $label")
+                    }
+                }
+                return
+            }
+            com.bit.skills.SlashCommandResolver.Kind.BTW -> {
+                val question = slashRes.argument.trim()
+                if (question.isBlank()) {
+                    _uiCommandEvents.tryEmit("toast:Usage: /btw <question>")
+                } else {
+                    askSideQuestion(question)
+                }
+                return
+            }
             else -> Unit
         }
         val isExplicitGoal = Regex("""(?:^|\s)/goal(?:\s|:|$|\b)""", RegexOption.IGNORE_CASE).containsMatchIn(trimmedPrompt)
-        val effectivePrompt = if (isExplicitGoal) {
+        val pendingFilesSnap = if (isContinuation) emptyList() else _pendingFileAttachments.value
+        val pendingImagesSnap = if (isContinuation) emptyList() else _pendingImageAttachments.value
+        val hasAttachmentsForSend = pendingFilesSnap.isNotEmpty() || pendingImagesSnap.isNotEmpty()
+
+        val effectivePromptBase = if (isExplicitGoal) {
             trimmedPrompt.replace(Regex("""(?:^|\s)/goal(?:\s|:|$|\b)""", RegexOption.IGNORE_CASE), " ").trim().removePrefix(":").trim()
         } else {
             trimmedPrompt
         }
-        if (effectivePrompt.isBlank()) return
+        if (effectivePromptBase.isBlank() && !hasAttachmentsForSend) return
+
+        val filesSuffix = if (pendingFilesSnap.isNotEmpty()) com.bit.util.FileAttachments.buildMessageSuffix(pendingFilesSnap) else ""
+        val imagesNotes = if (pendingImagesSnap.isNotEmpty()) com.bit.util.FileAttachments.buildImageWorkspaceNotes(pendingImagesSnap) else ""
+        val effectivePrompt = buildString {
+            append(effectivePromptBase)
+            if (filesSuffix.isNotBlank()) {
+                if (isNotEmpty()) append("\n\n")
+                append(filesSuffix)
+            }
+            if (imagesNotes.isNotBlank()) {
+                if (isNotEmpty()) append("\n\n")
+                append(imagesNotes)
+            }
+        }
+
+        // Consume pending attachments atomically once accepted for sending
+        if (!isContinuation && hasAttachmentsForSend) {
+            _pendingFileAttachments.value = emptyList()
+            _pendingImageAttachments.value = emptyList()
+        }
         val cidForCheck = _currentChatId.value ?: "default"
         if (!isContinuation) {
             // Suppress duplicate submissions of the same prompt (double IME/button fire,
@@ -2366,6 +3952,18 @@ class ChatViewModel @Inject constructor(
             }
         }
 
+        val priorActiveJob = initialChatId?.let { chatJobs.remove(it) }
+        if (priorActiveJob != null) {
+            priorActiveJob.cancel()
+            stoppingChatJobs[initialChatId] = priorActiveJob
+            priorActiveJob.invokeOnCompletion { stoppingChatJobs.remove(initialChatId, priorActiveJob) }
+            viewModelScope.launch(Dispatchers.IO) {
+                if (chatJobs.isEmpty()) {
+                    runCatching { com.bit.network.HttpClient.activeStreamHandle?.cancel() }
+                }
+            }
+        }
+
         val turnId = java.util.UUID.randomUUID().toString()
         val initialTitle = _currentChatTitle.value ?: effectivePrompt.trim().replace("\n", " ").take(45).trim()
         val capturedKind = _currentChatKind.value
@@ -2374,10 +3972,12 @@ class ChatViewModel @Inject constructor(
         val capturedIsNewChat = isNewConversation
 
         activeGeneratingChatId = initialChatId
-        com.bit.service.BitAgentService.start(appContext)
         initialSession.startRun(turnId, title = initialTitle)
         initialSession.composerDraft.value = ""
         _currentGenerationType.value = ModelType.TEXT_GENERATION
+
+        val turnImageRefNames = pendingImagesSnap.map { it.storedFileName }
+        val turnImagePaths = pendingImagesSnap.map { it.storedFilePath }
 
         var launchedUserMsg: Messages? = null
         var launchedUserAdded = false
@@ -2389,11 +3989,22 @@ class ChatViewModel @Inject constructor(
             val existingText = lastAssistant?.content?.content ?: ""
             initialSession.seedRawAnswer(turnId, existingText.replace(Regex("""\n\nStopped:.*$"""), "").trim())
         } else {
-            initialSession.streamingUserMessage.value = prompt
+            val storedImageMarker = if (turnImageRefNames.isNotEmpty()) {
+                "${com.bit.data.ImageStore.IMAGE_STORE_PREFIX}${turnImageRefNames.joinToString("|")}"
+            } else {
+                null
+            }
+            val msgContent = MessageContent(
+                contentType = if (storedImageMarker != null) ContentType.TextWithImage else ContentType.Text,
+                content = effectivePrompt,
+                imageData = storedImageMarker,
+                imageRefNames = turnImageRefNames
+            )
+            initialSession.streamingUserMessage.value = effectivePrompt
             val msg = Messages(
                 msgId = "",
                 role = Role.User,
-                content = MessageContent(contentType = ContentType.Text, content = prompt),
+                content = msgContent,
                 modelId = currentModelId,
             )
             launchedUserMsg = msg
@@ -2410,16 +4021,22 @@ class ChatViewModel @Inject constructor(
         var job: Job? = null
         job = viewModelScope.launch(Dispatchers.Default) {
             try {
-                // Let Compose render the StreamingView before native engine saturates CPU
+                // Let Compose render the frame cleanly before starting service IPC or generation
                 kotlinx.coroutines.yield()
+                withContext(Dispatchers.Main) {
+                    com.bit.service.BitAgentService.start(appContext)
+                }
 
                 val isNewChat = capturedIsNewChat
+                val isOfflineOnly = com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE ||
+                    runCatching { appSettings.appMode.first() == com.bit.data.AppMode.OFFLINE }.getOrDefault(false)
                 val activeProviderType = ActiveModelSession.currentModelType.value
-                val hasTools = PluginManager.hasEnabledTools()
-                        && (PluginManager.isToolCallingModelLoaded.value || activeProviderType == ProviderType.API)
+                val hasTools = !isOfflineOnly &&
+                        (PluginManager.hasEnabledTools() || !harnessEngine.toolRegistry?.tools().isNullOrEmpty()) &&
+                        (PluginManager.isToolCallingModelLoaded.value || activeProviderType == ProviderType.API)
                 LlmModelWorker.setThinkingEnabledGguf(_thinkingModeEnabled.value)
 
-                if (activeProviderType == ProviderType.API) {
+                if (activeProviderType == ProviderType.API && !isOfflineOnly) {
                     try {
                         val remoteCfg = getRemoteInferenceConfig()
                         if (remoteCfg != null) {
@@ -2463,7 +4080,12 @@ class ChatViewModel @Inject constructor(
                         }
                     }
                     val newId = createdId ?: return@launch
+                    val capturedRunMode = initialSession.runMode.value
                     val migrated = com.bit.agent.run.ChatSessionRegistry.migrateDraftToChat(newId)
+                    migrated.runMode.value = capturedRunMode
+                    withContext(Dispatchers.IO) {
+                        runCatching { chatManager.updateChatRunMode(newId, capturedRunMode.name) }
+                    }
                     migrated.startRun(turnId, title = initialTitle)
                     migrated.streamingUserMessage.value = initialSession.streamingUserMessage.value
                     initialSession.forceResetIdle()
@@ -2489,7 +4111,18 @@ class ChatViewModel @Inject constructor(
 
                 resolvedChatId = chatId
                 resolvedSession = com.bit.agent.run.ChatSessionRegistry.sessionFor(chatId)
-                job?.let { chatJobs[chatId] = it }
+                job?.let { currentJob ->
+                    val existing = chatJobs.put(chatId, currentJob)
+                    if (existing != null && existing !== currentJob) {
+                        existing.cancel()
+                        kotlinx.coroutines.withTimeoutOrNull(2_000L) { existing.join() }
+                    }
+                }
+                val stoppingPrev = stoppingChatJobs.remove(chatId)
+                if (stoppingPrev != null && stoppingPrev.isActive) {
+                    stoppingPrev.cancel()
+                    kotlinx.coroutines.withTimeoutOrNull(2_000L) { stoppingPrev.join() }
+                }
 
                 if (willHaveSteps) {
                     resolvedSession.thinkingUi.value = ThinkingUi(turnId = turnId, startedAtMs = System.currentTimeMillis())
@@ -2511,7 +4144,12 @@ class ChatViewModel @Inject constructor(
                 }
 
                 val userMsgResult = withContext(Dispatchers.IO) {
-                    chatManager.addUserMessage(chatId, prompt)
+                    val prebuilt = launchedUserMsg
+                    if (prebuilt != null && prebuilt.content.imageData != null) {
+                        chatManager.addMessage(chatId, prebuilt.copy(msgId = java.util.UUID.randomUUID().toString()))
+                    } else {
+                        chatManager.addUserMessage(chatId, effectivePrompt)
+                    }
                 }
                 userMsgResult.onSuccess { userMsg ->
                     launchedUserMsg = userMsg
@@ -2610,7 +4248,7 @@ class ChatViewModel @Inject constructor(
                 )
                 withContext(com.bit.agent.harness.tools.WorkspaceToolContext.runScopeThreadLocal.asContextElement(runScope)) {
                     executeUnifiedGeneration(
-                        prompt = prompt,
+                        prompt = effectivePrompt,
                         ragContext = ragContext,
                         maxTokens = maxTokens,
                         isNewChat = isNewChat,
@@ -2618,7 +4256,8 @@ class ChatViewModel @Inject constructor(
                         targetChatId = chatId,
                         targetSession = resolvedSession,
                         runId = turnId,
-                        runUserMessage = launchedUserMsg
+                        runUserMessage = launchedUserMsg,
+                        attachedImages = turnImagePaths
                     )
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -2684,7 +4323,14 @@ class ChatViewModel @Inject constructor(
                 }
             }
         }
-        resolvedChatId?.let { chatJobs[it] = job }
+        resolvedChatId?.let { cid ->
+            job?.let { j ->
+                if (j.isActive) {
+                    chatJobs.putIfAbsent(cid, j)
+                    j.invokeOnCompletion { chatJobs.remove(cid, j) }
+                }
+            }
+        }
         generationJob = job
     }
 
@@ -2763,9 +4409,13 @@ class ChatViewModel @Inject constructor(
             ""
         }
 
+        val workspaceSkills = _workspaceAgentSkills.value
         val matchedSkills = slashMatches.mapNotNull { m ->
             val token = m.groupValues[1].lowercase()
-            skillManager.getSkillBySlug(token) ?: skillManager.findSkill(token)
+            workspaceSkills.firstOrNull {
+                com.bit.skills.SkillManager.getSkillSlug(it).equals(token, ignoreCase = true) ||
+                    it.name.equals(token, ignoreCase = true)
+            } ?: skillManager.getSkillBySlug(token) ?: skillManager.findSkill(token)
         }.distinctBy { it.id }.filter { it.enabled }
 
         if (matchedSkills.isEmpty()) return ""
@@ -2774,10 +4424,17 @@ class ChatViewModel @Inject constructor(
 
         return matchedSkills.joinToString("\n\n") { skill ->
             val slug = com.bit.skills.SkillManager.getSkillSlug(skill)
-            val prootSkillPath = "/skills/$slug"
-            val diskDir = listOf(slug, skill.id.removePrefix("skill-")).firstNotNullOfOrNull { s ->
-                skillsRoot.resolve(s).takeIf { it.isDirectory }
-                    ?: skillsRoot.listFiles()?.firstOrNull { it.isDirectory && it.name.equals(s, ignoreCase = true) }
+            val isWorkspaceSkill = skill.id.startsWith("workspace-")
+            val diskDir = skill.scriptPath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }?.takeIf { it.isDirectory }
+                ?: listOf(slug, skill.id.removePrefix("skill-")).firstNotNullOfOrNull { s ->
+                    skillsRoot.resolve(s).takeIf { it.isDirectory }
+                        ?: skillsRoot.listFiles()?.firstOrNull { it.isDirectory && it.name.equals(s, ignoreCase = true) }
+                }
+            val prootSkillPath = if (isWorkspaceSkill && projectRoot != null && diskDir != null) {
+                runCatching { "/workspace/${diskDir.canonicalFile.relativeTo(projectRoot.canonicalFile).invariantSeparatorsPath}" }
+                    .getOrDefault("/workspace/.agent/skills/$slug")
+            } else {
+                "/skills/$slug"
             }
             val diskSkillMd = diskDir?.resolve("SKILL.md")?.takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
             val rawBody = diskSkillMd ?: skill.instructions
@@ -2819,18 +4476,75 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    private fun resolveMentionedFilesContext(rawPrompt: String): String {
+        val refs = com.bit.skills.CommandTemplate.fileReferences(rawPrompt)
+        if (refs.isEmpty()) return ""
+        val projectRoot = getActiveProjectRoot() ?: return ""
+        val canonicalRoot = runCatching { projectRoot.canonicalFile }.getOrElse { projectRoot }
+        val blocks = mutableListOf<String>()
+        var remainingBudget = 36_000
+        for (rel in refs) {
+            if (remainingBudget <= 0) break
+            val candidate = runCatching { canonicalRoot.resolve(rel).canonicalFile }.getOrNull() ?: continue
+            if (!candidate.path.startsWith(canonicalRoot.path) || !candidate.isFile) continue
+            val content = runCatching {
+                candidate.readText().take(minOf(16_000, remainingBudget))
+            }.getOrNull() ?: continue
+            remainingBudget -= content.length
+            blocks += "<referenced_file path=\"$rel\">\n$content\n</referenced_file>"
+        }
+        return blocks.joinToString("\n\n")
+    }
+
     /**
      * Send a message with images (VLM). Requires a VLM projector to be loaded.
      * @param prompt User's text prompt
      * @param imageData List of raw image file bytes (JPEG/PNG)
      */
     fun sendChatWithImages(prompt: String, imageData: List<ByteArray>) {
-        val resizedImageData = imageData.map { resizeImage(it, 768) }
-
         if (!isAnyTextModelLoaded) {
             reportError("Please load a text model first")
             return
         }
+
+        val activeProviderType = ActiveModelSession.currentModelType.value
+        val isOfflineOnly = com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE
+        val imageStore = com.bit.data.ImageStore.getInstance(appContext)
+        val importedAttachments = imageData.mapIndexedNotNull { idx, bytes ->
+            val stored = imageStore.importBytes(bytes, mimeHint = "image/jpeg", keepOriginal = true) ?: return@mapIndexedNotNull null
+            val wsPath = if (!isOfflineOnly) {
+                val wsRoot = getActiveProjectRoot() ?: com.bit.workspace.WorkspacePaths.root(appContext)
+                val stamp = java.text.SimpleDateFormat("MMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+                val dir = File(wsRoot, com.bit.util.FileAttachments.WORKSPACE_ATTACHMENTS_DIR).apply { mkdirs() }
+                val dest = File(dir, "$stamp-img$idx-${stored.file.name}")
+                runCatching {
+                    dest.writeBytes(bytes)
+                    "${com.bit.util.FileAttachments.WORKSPACE_ATTACHMENTS_DIR}/${dest.name}"
+                }.getOrNull()
+            } else null
+            com.bit.util.FileAttachments.ImageAttachment(
+                id = java.util.UUID.randomUUID().toString(),
+                name = "image_${idx + 1}.jpg",
+                mime = stored.mime,
+                storedFileName = stored.file.name,
+                storedFilePath = stored.file.absolutePath,
+                workspacePath = wsPath,
+                width = stored.width,
+                height = stored.height,
+                bytes = bytes.size.toLong()
+            )
+        }
+
+        // In API / Agent mode (and non-VLM text-only mode with ML Kit OCR fallback), route through unified sendChat + AgentLoop
+        if (activeProviderType == ProviderType.API || (!LlmModelWorker.isVlmLoaded.value && !isOfflineOnly)) {
+            if (importedAttachments.isNotEmpty()) {
+                _pendingImageAttachments.update { it + importedAttachments }
+            }
+            sendChat(prompt.ifBlank { "Describe or inspect the attached image." })
+            return
+        }
+
+        val resizedImageData = imageData.map { resizeImage(it, 768) }
 
         if (_isGenerating.value) {
             if (currentSteeringMode.value == com.bit.data.SteeringMode.AFTER_TASK) {
@@ -2850,7 +4564,10 @@ class ChatViewModel @Inject constructor(
         currentMetrics = null
         _error.value = null
 
-        val base64Image = if (resizedImageData.isNotEmpty()) {
+        val refNames = importedAttachments.map { it.storedFileName }
+        val storedImageMarker = if (refNames.isNotEmpty()) {
+            "${com.bit.data.ImageStore.IMAGE_STORE_PREFIX}${refNames.joinToString("|")}"
+        } else if (resizedImageData.isNotEmpty()) {
             android.util.Base64.encodeToString(resizedImageData.first(), android.util.Base64.NO_WRAP)
         } else {
             null
@@ -2859,9 +4576,10 @@ class ChatViewModel @Inject constructor(
             msgId = java.util.UUID.randomUUID().toString(),
             role = Role.User,
             content = MessageContent(
-                contentType = if (base64Image != null) ContentType.TextWithImage else ContentType.Text,
+                contentType = if (storedImageMarker != null) ContentType.TextWithImage else ContentType.Text,
                 content = prompt,
-                imageData = base64Image
+                imageData = storedImageMarker,
+                imageRefNames = refNames
             ),
             modelId = currentModelId,
         )
@@ -2941,6 +4659,23 @@ class ChatViewModel @Inject constructor(
                 }
 
                 if (!isVisionReady) {
+                    val imgFiles = importedAttachments.map { File(it.storedFilePath) }.ifEmpty { emptyList() }
+                    val ocrBlocks = imgFiles.mapNotNull { f ->
+                        val txt = com.bit.data.ImageText.getInstance(appContext).of(f.name) ?: return@mapNotNull null
+                        com.bit.data.ImageText.block(f.name, txt)
+                    }
+                    if (ocrBlocks.isNotEmpty() && isAnyTextModelLoaded) {
+                        val combined = buildString {
+                            if (prompt.isNotBlank()) {
+                                append(prompt)
+                                append("\n\n")
+                            }
+                            append(ocrBlocks.joinToString("\n\n"))
+                        }
+                        _streamingUserMessage.value = combined
+                        sendChat(combined)
+                        return@launch
+                    }
                     reportError("Please load a vision-capable model with its projector (mmproj) first")
                     return@launch
                 }
@@ -2966,9 +4701,11 @@ class ChatViewModel @Inject constructor(
                     clearAttachedDocument()
                 }
 
+                val isOfflineOnly = com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE ||
+                    runCatching { appSettings.appMode.first() == com.bit.data.AppMode.OFFLINE }.getOrDefault(false)
                 var effectivePrompt = if (prompt.isBlank()) "Describe this image in detail." else prompt
                 val trimmedImgPrompt = prompt.trim()
-                val activeSkillsContext = resolveActiveSkillsPrompt(trimmedImgPrompt)
+                val activeSkillsContext = if (isOfflineOnly) "" else resolveActiveSkillsPrompt(trimmedImgPrompt)
                 if (activeSkillsContext.isNotBlank()) {
                     effectivePrompt = "$activeSkillsContext\n\n$effectivePrompt"
                 }
@@ -2980,7 +4717,15 @@ class ChatViewModel @Inject constructor(
 
                 val isNewChat = isNewConversation
                 if (activeProviderType == ProviderType.API) {
-                    simpleRemoteFlowWithImages(augmentedPrompt, base64Image, isNewChat)
+                    if (isOfflineOnly) {
+                        val msg = "Offline chatbot only runs local on-device models. Switch to BYOK & Agent in Settings -> Operating mode to use cloud models."
+                        reportError(msg)
+                        return@launch
+                    }
+                    val fallbackB64 = resizedImageData.firstOrNull()?.let {
+                        android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP)
+                    }
+                    simpleRemoteFlowWithImages(augmentedPrompt, fallbackB64, isNewChat)
                     return@launch
                 }
 
@@ -3292,7 +5037,7 @@ class ChatViewModel @Inject constructor(
                 toolArguments = cleanArgs,
                 expectedOutcome = "Approval outcome"
             )
-            targetSession.setApproval(
+            val accepted = targetSession.setApproval(
                 runId = effectiveRunId,
                 approval = com.bit.agent.harness.state.AgentHarnessState.AwaitingApproval(
                     activeStep = step,
@@ -3302,6 +5047,10 @@ class ChatViewModel @Inject constructor(
                 ),
                 deferred = deferred
             )
+            if (!accepted) {
+                updateActivityStatus("Thinking...", targetSession, effectiveRunId.ifBlank { null })
+                return@SharedToolExecutor false
+            }
             val alertSid = chatId ?: targetSession.chatId
             val toolPhrase = com.bit.agent.approval.ToolPhraseRegistry.describe(
                 toolName = toolName,
@@ -3331,8 +5080,15 @@ class ChatViewModel @Inject constructor(
                 )
             }
             updateActivityStatus("Waiting for your approval", targetSession, effectiveRunId.ifBlank { null })
-            val approved = deferred.await()
-            updateActivityStatus("Thinking...", targetSession, effectiveRunId.ifBlank { null })
+            val approved = try {
+                deferred.await()
+            } finally {
+                if (targetSession.pendingApprovalDeferred === deferred) {
+                    targetSession.setApproval(effectiveRunId, null, null)
+                }
+                com.bit.agent.runtime.AgentRuntimeCoordinator.clearPendingAlert()
+                updateActivityStatus("Thinking...", targetSession, effectiveRunId.ifBlank { null })
+            }
             approved
         },
         questionGate = { toolName, args ->
@@ -3353,13 +5109,28 @@ class ChatViewModel @Inject constructor(
                 toolArguments = args,
                 approvalState = com.bit.agent.harness.model.ToolApprovalState.Pending
             )
-            targetSession.setQuestionRequest(
+            val accepted = targetSession.setQuestionRequest(
                 runId = effectiveRunId,
                 approval = approval,
                 batch = batch,
-                deferred = deferred
+                deferred = deferred,
+                rawArgsJson = args
             )
+            if (!accepted) {
+                updateActivityStatus("Thinking...", targetSession, effectiveRunId.ifBlank { null })
+                return@SharedToolExecutor com.bit.agent.harness.tools.AskUserTool.formatResponseJson(emptyMap(), skipped = true)
+            }
             val alertSid = chatId ?: targetSession.chatId
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val persistJson = org.json.JSONObject()
+                        .put("callId", stepId)
+                        .put("runId", effectiveRunId)
+                        .put("argsJson", args)
+                        .toString()
+                    chatManager.savePendingQuestion(alertSid, persistJson)
+                }
+            }
             val resolvedChatTitle = runCatching { chatManager.getChatInfo(alertSid)?.title }.getOrNull()
                 ?.takeIf { it.isNotBlank() }
                 ?: _currentChatTitle.value?.takeIf { it.isNotBlank() }
@@ -3380,11 +5151,19 @@ class ChatViewModel @Inject constructor(
                 )
             }
             updateActivityStatus("Waiting for you", targetSession, effectiveRunId.ifBlank { null })
-            val payload = deferred.await()
-            updateActivityStatus("Thinking...", targetSession, effectiveRunId.ifBlank { null })
+            val payload = try {
+                deferred.await()
+            } finally {
+                if (targetSession.pendingQuestionDeferred === deferred) {
+                    targetSession.setQuestionRequest(effectiveRunId, null, null, null)
+                }
+                com.bit.agent.runtime.AgentRuntimeCoordinator.clearPendingAlert()
+                updateActivityStatus("Thinking...", targetSession, effectiveRunId.ifBlank { null })
+            }
             payload
         },
         approvalMode = { approvalMode.value },
+        runMode = { currentSessionRunMode(chatId ?: targetSession.chatId) },
         chatKind = { _currentChatKind.value },
         sessionId = { chatId ?: targetSession.chatId },
         workspaceRoot = workspaceRootProvider,
@@ -3394,8 +5173,14 @@ class ChatViewModel @Inject constructor(
         isToolSensitive = { name, args ->
             val tool = harnessEngine.toolRegistry?.tools()?.firstOrNull { it.definition.function.name == name }
             tool?.needsApproval(args) == true
+        },
+        isToolMarkedReadOnly = { name ->
+            harnessEngine.toolRegistry?.get(name)?.isReadOnly == true
         }
     )
+
+    private fun currentSessionRunMode(chatId: String?): com.bit.ui.run.RunMode =
+        com.bit.agent.run.ChatSessionRegistry.sessionFor(chatId).runMode.value
 
     val sharedToolExecutor: com.bit.agent.loop.SharedToolExecutor by lazy {
         createToolExecutor()
@@ -3405,6 +5190,12 @@ class ChatViewModel @Inject constructor(
      * PR 0: Factory method for extracted standalone AgentLoop.
      * Takes provider, tool registry, approval gate, and step cap with no Android/ViewModel dependencies.
      */
+    val toolAccessMode: StateFlow<com.bit.data.ToolAccessMode> = appSettings.toolAccessMode
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.bit.data.ToolAccessMode.AUTO)
+
+    val maxToolCallsPerRunSetting: StateFlow<Int> = appSettings.maxToolCallsPerRun
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 80)
+
     fun createAgentLoop(
         provider: com.bit.api.LlmProvider,
         stepCap: Int? = null,
@@ -3413,9 +5204,10 @@ class ChatViewModel @Inject constructor(
         isAutoMode: Boolean = false,
         toolExecutor: com.bit.agent.loop.SharedToolExecutor = sharedToolExecutor,
         workspaceRoot: File? = getActiveProjectRoot(),
-        targetChatId: String? = _currentChatId.value
+        targetChatId: String? = _currentChatId.value,
+        includeTools: Boolean = true
     ): com.bit.agent.loop.AgentLoop {
-        val baseTools = harnessEngine.toolRegistry?.tools() ?: emptyList()
+        val baseTools = if (includeTools) harnessEngine.toolRegistry?.tools() ?: emptyList() else emptyList()
         val tools = baseTools.map { tool ->
             if (tool is com.bit.agent.harness.tools.TodoWriteTool) {
                 com.bit.agent.harness.tools.TodoWriteTool(
@@ -3427,9 +5219,7 @@ class ChatViewModel @Inject constructor(
                 )
             } else tool
         }
-        val maxCallsSetting = runCatching {
-            kotlinx.coroutines.runBlocking { appSettings.maxToolCallsPerRun.first() }
-        }.getOrDefault(80)
+        val maxCallsSetting = maxToolCallsPerRunSetting.value
 
         return com.bit.agent.loop.AgentLoop(
             provider = provider,
@@ -3441,20 +5231,28 @@ class ChatViewModel @Inject constructor(
             baseConfig = baseConfig,
             contextBudgetTokens = contextBudgetTokens,
             approvalMode = approvalMode.value,
-            sessionId = _currentChatId.value ?: "default",
+            sessionId = targetChatId ?: _currentChatId.value ?: "default",
             currentTodosProvider = { _currentTodos.value },
             chatKindProvider = { _currentChatKind.value },
             maxToolCallsPerRun = maxCallsSetting,
             isAutoMode = isAutoMode,
-            pendingSteerMessageProvider = { pendingSteerMessage.getAndSet(null) }
+            pendingSteerMessageProvider = { pendingSteerMessage.getAndSet(null) },
+            runModeProvider = { currentRunModeForChat(targetChatId) },
+            toolAccessModeProvider = { toolAccessMode.value },
+            imageTextProvider = { path -> com.bit.data.ImageText.getInstance(appContext).of(path) }
         )
     }
 
     private fun buildChatMessageHistory(activeUserPrompt: String, isContinuation: Boolean = false): List<ChatMessage> {
         val list = mutableListOf<ChatMessage>()
-        val historyList = _messages.filter { it.content.contentType == ContentType.Text }
+        val historyList = _messages.filter {
+            it.content.contentType == ContentType.Text ||
+                it.content.contentType == ContentType.TextWithImage ||
+                it.content.contentType == ContentType.Image
+        }
         val lastUserMsg = historyList.lastOrNull { it.role == Role.User }
         val continuationNotes = mutableListOf<String>()
+        val imageStore = com.bit.data.ImageStore.getInstance(appContext)
         for (m in historyList) {
             if (m === lastUserMsg && m.content.content == activeUserPrompt) continue
             val rawText = m.content.content
@@ -3499,8 +5297,32 @@ class ChatViewModel @Inject constructor(
                 }
             }
 
-            if (text.isNotBlank()) {
-                list.add(ChatMessage(text = text, participant = participant))
+            val resolvedPaths = if (m.role == Role.User) {
+                m.content.resolvedImageStoreNames().mapNotNull { name ->
+                    imageStore.savedImageFile(name)?.absolutePath
+                }
+            } else {
+                emptyList()
+            }
+            val legacyBase64 = if (m.role == Role.User &&
+                resolvedPaths.isEmpty() &&
+                !m.content.imageData.isNullOrBlank() &&
+                !m.content.imageData.startsWith(com.bit.data.ImageStore.IMAGE_STORE_PREFIX)
+            ) {
+                listOf(m.content.imageData)
+            } else {
+                emptyList()
+            }
+
+            if (text.isNotBlank() || resolvedPaths.isNotEmpty() || legacyBase64.isNotEmpty()) {
+                list.add(
+                    ChatMessage(
+                        text = text,
+                        images = resolvedPaths,
+                        base64Images = legacyBase64,
+                        participant = participant
+                    )
+                )
             }
         }
         if (isContinuation) {
@@ -3547,6 +5369,32 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    private fun supportsVisionForModel(modelId: String, providerType: ProviderType?): Boolean {
+        if (providerType == ProviderType.VLM || LlmModelWorker.isVlmLoaded.value) return true
+        if (providerType != ProviderType.API) return false
+        com.bit.api.free.FreeModelCatalog.find(modelId)?.let { return it.supportsImages }
+        val lower = modelId.lowercase()
+        return lower.contains("-vl") ||
+            lower.contains("vision") ||
+            lower.contains("gpt-4o") ||
+            lower.contains("gpt-4.1") ||
+            lower.contains("gpt-4.5") ||
+            lower.contains("gpt-5") ||
+            Regex("""(?:^|/)o[134](?:-|$)""").containsMatchIn(lower) ||
+            lower.contains("claude-3") ||
+            lower.contains("claude-4") ||
+            lower.contains("claude-sonnet") ||
+            lower.contains("claude-opus") ||
+            lower.contains("claude-haiku") ||
+            lower.contains("gemini") ||
+            lower.contains("pixtral") ||
+            lower.contains("llava") ||
+            lower.contains("gemma-3") ||
+            lower.contains("llama-4") ||
+            lower.contains("glm-4v") ||
+            lower.contains("kimi")
+    }
+
     private suspend fun executeUnifiedGeneration(
         prompt: String,
         ragContext: String?,
@@ -3556,7 +5404,8 @@ class ChatViewModel @Inject constructor(
         targetChatId: String? = _currentChatId.value,
         targetSession: com.bit.agent.run.ChatSessionState = com.bit.agent.run.ChatSessionRegistry.sessionFor(targetChatId),
         runId: String? = targetSession.streamingTurnId.value,
-        runUserMessage: Messages? = currentUserMessage
+        runUserMessage: Messages? = currentUserMessage,
+        attachedImages: List<String> = emptyList()
     ) {
         val runChatId = targetChatId
         val runSession = targetSession
@@ -3609,21 +5458,43 @@ class ChatViewModel @Inject constructor(
             finalPostpend = finalPostpend.replace(key, value)
         }
 
+        val isOfflineOnly = com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE ||
+            runCatching { appSettings.appMode.first() == com.bit.data.AppMode.OFFLINE }.getOrDefault(false)
+        if (!isOfflineOnly) {
+            val emptyEnabledMcpServers = mcpManager.servers.value.filter { srv ->
+                srv.commonOptions.enable &&
+                    srv.commonOptions.tools.isEmpty() &&
+                    mcpManager.syncingStatus.value[srv.id] !is com.bit.mcp.McpStatus.NeedsAuthorization
+            }
+            if (emptyEnabledMcpServers.isNotEmpty()) {
+                kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                    emptyEnabledMcpServers.forEach { srv ->
+                        runCatching { mcpManager.syncServer(srv.id) }
+                    }
+                }
+                harnessEngine.toolRegistry?.refresh()
+            }
+        }
         AppStateManager.activeUserPrompt = prompt
         val trimmed = prompt.trim()
-        val planSkillBody = (skillManager.getSkillBySlug("plan") ?: skillManager.findSkill("plan"))?.instructions
-        val slashExpanded = com.bit.skills.SlashCommandResolver.resolve(trimmed, planSkillBody)
-        var finalPrompt = when (slashExpanded.kind) {
-            com.bit.skills.SlashCommandResolver.Kind.ENV,
-            com.bit.skills.SlashCommandResolver.Kind.INIT,
-            com.bit.skills.SlashCommandResolver.Kind.DOCTOR,
-            com.bit.skills.SlashCommandResolver.Kind.REVIEW,
-            com.bit.skills.SlashCommandResolver.Kind.PLAN -> slashExpanded.rewrittenPrompt ?: prompt
-            else -> prompt
-        }
-        val activeSkillsContext = resolveActiveSkillsPrompt(trimmed)
-        if (activeSkillsContext.isNotBlank()) {
-            finalPrompt = "$activeSkillsContext\n\n$finalPrompt"
+        var finalPrompt = if (isOfflineOnly) {
+            prompt
+        } else {
+            val planSkillBody = (skillManager.getSkillBySlug("plan") ?: skillManager.findSkill("plan"))?.instructions
+            val slashExpanded = com.bit.skills.SlashCommandResolver.resolve(trimmed, planSkillBody)
+            val expanded = when (slashExpanded.kind) {
+                com.bit.skills.SlashCommandResolver.Kind.ENV,
+                com.bit.skills.SlashCommandResolver.Kind.INIT,
+                com.bit.skills.SlashCommandResolver.Kind.DOCTOR,
+                com.bit.skills.SlashCommandResolver.Kind.REVIEW,
+                com.bit.skills.SlashCommandResolver.Kind.PLAN -> slashExpanded.rewrittenPrompt ?: prompt
+                else -> prompt
+            }
+            val activeSkillsContext = resolveActiveSkillsPrompt(trimmed)
+            val mentionedFilesContext = resolveMentionedFilesContext(trimmed)
+            listOf(activeSkillsContext, mentionedFilesContext, expanded)
+                .filter { it.isNotBlank() }
+                .joinToString("\n\n")
         }
         val fullPrompt = ragContext?.let { "$it\n\n$finalPrompt" } ?: finalPrompt
 
@@ -3649,13 +5520,17 @@ class ChatViewModel @Inject constructor(
         }
 
         val isSlm = ActiveModelSession.isSlmTier.value
-        val hasToolIntent = hasLiveOrToolIntent(prompt)
-        val isGatedOutForTools = if (activeProviderType == ProviderType.API) {
+        val hasToolIntent = !isOfflineOnly && hasLiveOrToolIntent(prompt)
+        val isGatedOutForTools = if (isOfflineOnly) {
+            true
+        } else if (activeProviderType == ProviderType.API) {
             false
         } else {
             isSlm && !hasToolIntent
         }
-        val hasTools = PluginManager.hasEnabledTools()
+        val registryHasTools = !harnessEngine.toolRegistry?.tools().isNullOrEmpty()
+        val hasTools = !isOfflineOnly
+                && (PluginManager.hasEnabledTools() || registryHasTools)
                 && (PluginManager.isToolCallingModelLoaded.value || activeProviderType == ProviderType.API)
                 && !isGatedOutForTools
 
@@ -3688,8 +5563,19 @@ class ChatViewModel @Inject constructor(
 
         // PR 0: Instantiate extracted AgentLoop to verify linkage without behavior change
         val remoteCfg = if (activeProviderType == ProviderType.API) getRemoteInferenceConfig() else null
+        val supportsToolsForRemoteModel = remoteCfg?.let { cfg ->
+            val resolvedForCheck = com.bit.api.free.FreeModelCatalog.resolveModelForRun(
+                requestedModelId = cfg.model,
+                requiresTools = true,
+                endpoint = cfg.endpoint
+            )
+            com.bit.api.free.FreeModelCatalog.ALL_FREE_MODELS
+                .firstOrNull { it.id.equals(resolvedForCheck, ignoreCase = true) }
+                ?.supportsTools != false
+        } ?: true
+        val effectiveHasTools = hasTools && supportsToolsForRemoteModel
         val pinnedRunModelId = remoteCfg?.let { cfg ->
-            com.bit.api.free.FreeModelCatalog.resolveModelForRun(cfg.model, hasTools)
+            com.bit.api.free.FreeModelCatalog.resolveModelForRun(cfg.model, effectiveHasTools, cfg.endpoint)
         } ?: activeModelId
 
         val baseConfig = remoteCfg?.let { cfg ->
@@ -3706,6 +5592,7 @@ class ChatViewModel @Inject constructor(
                 thinkingBudgetTokens = if (cfg.thinkingBudget > 0) {
                     cfg.thinkingBudget.coerceAtMost(capability.reasoningCapTokens)
                 } else cfg.thinkingBudget,
+                includeImages = supportsVisionForModel(pinnedRunModelId, activeProviderType),
                 temperature = effectiveTemp,
                 topP = effectiveTopP,
                 maxTokens = if (cfg.maxTokens > 0) cfg.maxTokens else capability.maxOutputTokens
@@ -3741,13 +5628,15 @@ class ChatViewModel @Inject constructor(
                 isAutoMode = isAutoMode,
                 toolExecutor = runToolExecutor,
                 workspaceRoot = runProjRootAtStart,
-                targetChatId = runChatId
+                targetChatId = runChatId,
+                includeTools = effectiveHasTools
             )
         }
 
         val turnId = effectiveRunId
         var thinkId: String? = null
         var currentGenerationRound = 0
+        var runMetrics: com.bit.models.engine_schema.DecodingMetrics? = null
         val labelThrottler = com.bit.agent.harness.event.LabelThrottler(minGapMs = 1000L)
         var writingStarted = false
 
@@ -3826,6 +5715,12 @@ class ChatViewModel @Inject constructor(
         }
 
         if (activeProviderType == ProviderType.API) {
+            if (isOfflineOnly) {
+                val msg = "Offline chatbot only runs local on-device models. Switch to BYOK & Agent in Settings -> Operating mode to use cloud models."
+                runSession.error.value = msg
+                if (_currentChatId.value == runChatId) reportError(msg)
+                return
+            }
             val loop = agentLoop ?: run {
                 runSession.error.value = "Remote API model is missing valid endpoint configuration"
                 if (_currentChatId.value == runChatId) reportError("Remote API model is missing valid endpoint configuration")
@@ -3847,17 +5742,23 @@ class ChatViewModel @Inject constructor(
                 }
             }
             val latestBinding = resolveChatBindingFor(runChatId)
-            val fullSystemPrompt = getCurrentModelSystemPrompt(userQuery = prompt, hasTools = hasTools)
+            val effectiveRunMode = runSession.runMode.value
+            val fullSystemPrompt = getCurrentModelSystemPrompt(
+                userQuery = prompt,
+                hasTools = effectiveHasTools,
+                runMode = effectiveRunMode
+            )
             val projRoot = resolveProjectRootFile(latestBinding.project, latestBinding.workspaceId)
             StreamDebugLog.log(
                 "WORKSPACE_BIND",
                 "chat=${runChatId ?: "none"} root=${projRoot?.name ?: "none"} bound=${projRoot != null}"
             )
             val availableTools = harnessEngine.toolRegistry?.tools() ?: emptyList()
-            val toolNames = if (hasTools) {
+            val toolNames = if (effectiveHasTools) {
                 val isOpenProj = com.bit.agent.loop.AgentLoop.hasOpenProject(projRoot)
                 val cat = com.bit.agent.harness.engine.CapabilityIntentRouter.routeCategory(prompt, isOpenProj)
-                com.bit.agent.harness.engine.CapabilityIntentRouter.filterTools(availableTools, cat, isOpenProj, prompt)
+                val accessMode = runCatching { appSettings.toolAccessMode.first() }.getOrDefault(com.bit.data.ToolAccessMode.AUTO)
+                com.bit.agent.harness.engine.CapabilityIntentRouter.filterTools(availableTools, cat, isOpenProj, prompt, accessMode)
                     .map { it.function.name }
             } else emptyList()
             val activeTodosList = runSession.todos.value.map { "- [${if (it.isCompleted) "x" else " "}] ${it.content}${if (it.status == "in_progress") " (in_progress)" else ""}" }
@@ -3883,7 +5784,9 @@ class ChatViewModel @Inject constructor(
                 networkState = if (com.bit.network.NetworkMonitor.isConnected.value) "CONNECTED" else "OFFLINE",
                 availableToolNames = toolNames,
                 activeTodos = activeTodosList,
-                projectTerminalPath = projTerminalPath
+                projectTerminalPath = projTerminalPath,
+                githubStatus = if (!isOfflineOnly) currentGitHubStatusSummary() else null,
+                mcpServersDetail = if (!isOfflineOnly) currentMcpEnvSummaryList() else emptyList()
             )
             val turnPrompt = if (isContinuationTurn) {
                 "Resume the task immediately from the next required step. Do not repeat your earlier introduction, high-level plan, or summary. Proceed directly with the next tool call or final synthesis."
@@ -3895,11 +5798,24 @@ class ChatViewModel @Inject constructor(
             val history = com.bit.api.util.HistoryMessageRepairer.normalizeCrossModelHistory(rawHistory, pinnedRunModelId)
             var currentStepStartMonotonic = android.os.SystemClock.elapsedRealtime()
             var toolProgressJob: kotlinx.coroutines.Job? = null
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val wsKey = "${latestBinding.projectId}::${latestBinding.workspaceId}"
+            val lockHolderChat = workspaceLockOwners[wsKey]
+            if (lockHolderChat != null && lockHolderChat != runChatId) {
+                StreamDebugLog.log("WORKSPACE_LOCK_WAIT", "chat=$runChatId holder=$lockHolderChat key=$wsKey")
+                updateActivityStatus("Waiting for active run in workspace…", runSession, effectiveRunId)
+            }
             val loopResult = com.bit.agent.project.ProjectExecutionCoordinator.withExecutionLock(latestBinding.projectId, latestBinding.workspaceId) {
-                loop.run(
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val ownerLabel = runChatId ?: effectiveRunId
+                val prevLockOwner = workspaceLockOwners.put(wsKey, ownerLabel)
+                try {
+                    loop.run(
                 prompt = fullPromptForTurn,
                 history = history,
                 systemPrompt = fullSystemPrompt,
+                runMode = effectiveRunMode,
+                attachedImages = attachedImages,
                 onRequestSent = { round, model ->
                     toolProgressJob?.cancel()
                     if (runSession.matchesRun(effectiveRunId)) {
@@ -3937,6 +5853,7 @@ class ChatViewModel @Inject constructor(
                         reasoningTokens = usage.reasoningTokens,
                         totalTokens = usage.totalTokens
                     )
+                    runMetrics = m
                     if (_currentChatId.value == runChatId) {
                         currentMetrics = m
                         _currentMetrics.value = m
@@ -4183,25 +6100,64 @@ class ChatViewModel @Inject constructor(
                     }
                     viewModelScope.launch { updateContextUsageState() }
                 }
-            )
-        }
+                    )
+                } finally {
+                    if (prevLockOwner != null) {
+                        workspaceLockOwners[wsKey] = prevLockOwner
+                    } else {
+                        workspaceLockOwners.remove(wsKey, ownerLabel)
+                    }
+                }
+            }
             toolProgressJob?.cancel()
             toolProgressJob = null
 
-            if (loopResult.cachedTokens > 0 || currentMetrics == null) {
-                val tps = if (activeTokenStreamingMs > 50L && streamingTokensCount > 0) {
-                    (streamingTokensCount * 1000f) / activeTokenStreamingMs
-                } else currentMetrics?.tokensPerSecond ?: 0f
-                val m = (currentMetrics ?: com.bit.models.engine_schema.DecodingMetrics()).copy(
-                    cachedTokens = if (loopResult.cachedTokens > 0) loopResult.cachedTokens else currentMetrics?.cachedTokens ?: 0,
-                    tokensEvaluated = if (loopResult.promptTokens > 0) loopResult.promptTokens else currentMetrics?.tokensEvaluated ?: 0,
-                    tokensPredicted = if (loopResult.completionTokens > 0) loopResult.completionTokens else currentMetrics?.tokensPredicted ?: streamingTokensCount,
-                    tokensPerSecond = tps,
-                    totalTimeMs = (android.os.SystemClock.elapsedRealtime() - runStartMonotonic).toFloat()
-                )
-                currentMetrics = m
-                _currentMetrics.value = m
+            val effectiveInputForCost = loopResult.sessionInputTokens.takeIf { it > 0L }
+                ?: loopResult.promptTokens.toLong().takeIf { it > 0L }
+                ?: runMetrics?.tokensEvaluated?.toLong()
+                ?: loopResult.estimatedTokens.toLong()
+            val effectiveCachedForMetrics = loopResult.sessionCachedTokens.takeIf { it > 0L }
+                ?: loopResult.cachedTokens.toLong().takeIf { it > 0L }
+                ?: runMetrics?.cachedTokens?.toLong()
+                ?: 0L
+            val effectiveOutputForMetrics = loopResult.completionTokens.takeIf { it > 0 }
+                ?: runMetrics?.tokensPredicted
+                ?: streamingTokensCount
+            val effectiveReasoningForMetrics = loopResult.reasoningTokens.takeIf { it > 0 }
+                ?: runMetrics?.reasoningTokens
+                ?: 0
+            val mergedTps = if (activeTokenStreamingMs > 50L && streamingTokensCount > 0) {
+                (streamingTokensCount * 1000f) / activeTokenStreamingMs
+            } else {
+                runMetrics?.tokensPerSecond ?: 0f
             }
+            val mergedMetrics = (runMetrics ?: com.bit.models.engine_schema.DecodingMetrics()).copy(
+                cachedTokens = effectiveCachedForMetrics.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                tokensEvaluated = effectiveInputForCost.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                tokensPredicted = effectiveOutputForMetrics,
+                reasoningTokens = effectiveReasoningForMetrics,
+                totalTokens = (effectiveInputForCost + effectiveOutputForMetrics)
+                    .coerceIn(0L, Int.MAX_VALUE.toLong())
+                    .toInt(),
+                tokensPerSecond = mergedTps,
+                totalTimeMs = (android.os.SystemClock.elapsedRealtime() - runStartMonotonic).toFloat()
+            )
+            runMetrics = mergedMetrics
+            if (_currentChatId.value == runChatId) {
+                currentMetrics = mergedMetrics
+                _currentMetrics.value = mergedMetrics
+            }
+            val resolvedRunModelId = loopResult.activeModelId.ifBlank { pinnedRunModelId }
+                .ifBlank { currentModelId.orEmpty() }
+            recordTurnSessionUsage(
+                chatId = runChatId,
+                modelId = resolvedRunModelId,
+                inputTokens = effectiveInputForCost,
+                outputTokens = loopResult.completionTokens.toLong(),
+                cachedTokens = loopResult.sessionCachedTokens,
+                requests = loopResult.providerRequestsCount.toLong().coerceAtLeast(1L),
+                isLocal = false
+            )
 
             if (loopResult.exitReason == com.bit.agent.loop.AgentLoopExitReason.FINAL_ANSWER) {
                 emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Done)
@@ -4277,7 +6233,13 @@ class ChatViewModel @Inject constructor(
                 }
             }
 
+            val nowMs = System.currentTimeMillis()
             val convertedSteps = loopResult.steps.map { s ->
+                val endTs = nowMs
+                val startTs = (endTs - s.durationMs).coerceAtLeast(0L)
+                val parsedExit = Regex("""(?:exitCode|exit_code|exit)\s*[:=]?\s*(-?\d+)""", RegexOption.IGNORE_CASE)
+                    .find(s.result)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?: if (!s.success && (s.toolName.contains("shell", true) || s.toolName.contains("bash", true))) 1 else null
                 ToolChainStepData(
                     round = s.round,
                     toolName = s.toolName,
@@ -4285,7 +6247,10 @@ class ChatViewModel @Inject constructor(
                     args = s.arguments,
                     result = s.result,
                     executionTimeMs = s.durationMs,
-                    success = s.success
+                    success = s.success,
+                    startedAtMs = startTs,
+                    endedAtMs = endTs,
+                    exitCode = parsedExit
                 )
             }
             if (_currentChatId.value == runChatId) _toolChainSteps.value = convertedSteps
@@ -4349,6 +6314,38 @@ class ChatViewModel @Inject constructor(
                         )
                     }
                 }
+            } else if (loopResult.exitReason == com.bit.agent.loop.AgentLoopExitReason.PLAN_READY) {
+                emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Done)
+                val pTitle = loopResult.createdPlanTitle
+                    ?: Regex("""(?m)^#+\s+(.+)$""").find(cleanResponse)?.groupValues?.get(1)?.trim()
+                    ?: "Execution Plan"
+                val pMarkdown = loopResult.createdPlanMarkdown?.takeIf { it.isNotBlank() } ?: cleanResponse
+                val planGroupId = turnId
+                publishPlanFromAssistantReply(
+                    planId = planGroupId,
+                    title = pTitle,
+                    markdownBody = pMarkdown,
+                    targetChatId = runChatId
+                )
+                runChatId?.let { cid ->
+                    com.bit.agent.run.AgentRunManager.getInstance(appContext).taskControls.update(cid) {
+                        it.copy(
+                            status = "idle",
+                            reason = null,
+                            completed = true
+                        )
+                    }
+                    if (com.bit.agent.runtime.AgentRuntimeCoordinator.shouldNotifyForChat(cid)) {
+                        val doneTitle = runCatching { chatManager.getChatInfo(cid)?.title }.getOrNull()
+                        com.bit.notification.NotificationHelper.postPlanReady(
+                            context = appContext,
+                            chatId = cid,
+                            chatTitle = doneTitle ?: pTitle,
+                            planSummary = pTitle,
+                            prefs = notificationPrefs.value
+                        )
+                    }
+                }
             } else if (loopResult.exitReason == com.bit.agent.loop.AgentLoopExitReason.FINAL_ANSWER) {
                 emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Done)
                 runChatId?.let { cid ->
@@ -4396,14 +6393,15 @@ class ChatViewModel @Inject constructor(
                 emitBitEvent(com.bit.ui.bitbot.BitAgentEvent.Done)
             }
 
+            val persistedPlanMd = loopResult.createdPlanMarkdown?.takeIf { it.isNotBlank() } ?: ""
             if (convertedSteps.isNotEmpty()) {
                 runSession.agentPhase.value = AgentPhase.Complete
                 if (_currentChatId.value == runChatId) _agentSummary.value = cleanResponse
-                if (cleanResponse.isNotBlank() || loopResult.executionStatus != null) {
+                if (cleanResponse.isNotBlank() || loopResult.executionStatus != null || persistedPlanMd.isNotBlank()) {
                     persistAgentChat(
                         prompt = prompt,
                         isNewChat = isNewChat,
-                        plan = "",
+                        plan = persistedPlanMd,
                         steps = convertedSteps,
                         summary = cleanResponse,
                         truncated = isTruncated,
@@ -4411,7 +6409,9 @@ class ChatViewModel @Inject constructor(
                         targetChatIdOverride = runChatId,
                         targetSession = runSession,
                         runId = effectiveRunId,
-                        runUserMessage = runUserMessage
+                        runUserMessage = runUserMessage,
+                        modelIdOverride = resolvedRunModelId.takeIf { it.isNotBlank() },
+                        metricsOverride = runMetrics
                     )
                 }
             } else {
@@ -4423,13 +6423,15 @@ class ChatViewModel @Inject constructor(
                 }
                 if (chatId != null && (cleanResponse.isNotBlank() || loopResult.executionStatus != null)) {
                     val currentStepsUi = runSession.thinkingUi.value?.takeIf { it.steps.isNotEmpty() }
+                    val persistedModelId = resolvedRunModelId.takeIf { it.isNotBlank() } ?: currentModelId
+                    val persistedMetrics = runMetrics ?: currentMetrics
                     val truncatedTarget = if (isTruncatedContinue && _currentChatId.value == chatId) {
                         _messages.lastOrNull { it.role == Role.Assistant }
                     } else null
                     if (truncatedTarget != null) {
                         val merged = truncatedTarget.copy(
                             content = truncatedTarget.content.copy(content = cleanResponse),
-                            decodingMetrics = currentMetrics,
+                            decodingMetrics = persistedMetrics,
                             executionSteps = currentStepsUi ?: truncatedTarget.executionSteps,
                             truncated = isTruncated,
                             executionStatus = loopResult.executionStatus
@@ -4442,13 +6444,14 @@ class ChatViewModel @Inject constructor(
                             role = Role.Assistant,
                             parentId = pendingUserMsg?.msgId,
                             content = MessageContent(contentType = ContentType.Text, content = cleanResponse),
-                            modelId = if (activeProviderType == ProviderType.API && pinnedRunModelId.isNotBlank()) pinnedRunModelId else currentModelId,
-                            decodingMetrics = currentMetrics,
+                            modelId = persistedModelId,
+                            decodingMetrics = persistedMetrics,
                             ragResults = _currentRagResults.value.takeIf { it.isNotEmpty() }?.map {
                                 RagResultItem(ragName = it.ragName, content = it.content, score = it.score, nodeId = it.nodeId)
                             },
                             researchTrace = captureActiveResearchTrace(),
                             executionSteps = currentStepsUi,
+                            agentPlan = persistedPlanMd.ifBlank { null },
                             truncated = isTruncated,
                             executionStatus = loopResult.executionStatus
                         )
@@ -4459,14 +6462,16 @@ class ChatViewModel @Inject constructor(
                         com.bit.agent.run.AgentRunManager.getInstance(appContext).markChatFinished(chatId)
                     }
                     if (com.bit.agent.runtime.AgentRuntimeCoordinator.shouldNotifyForChat(chatId)) {
-                        val doneTitle = runCatching { chatManager.getChatInfo(chatId)?.title }.getOrNull()
-                        com.bit.notification.NotificationHelper.postRunFinished(
-                            context = appContext,
-                            chatId = chatId,
-                            chatTitle = doneTitle,
-                            summary = cleanResponse,
-                            prefs = notificationPrefs.value
-                        )
+                        val doneChatInfo = runCatching { chatManager.getChatInfo(chatId) }.getOrNull()
+                        if (doneChatInfo?.origin != "automation" && doneChatInfo?.automationId.isNullOrBlank()) {
+                            com.bit.notification.NotificationHelper.postRunFinished(
+                                context = appContext,
+                                chatId = chatId,
+                                chatTitle = doneChatInfo?.title,
+                                summary = cleanResponse,
+                                prefs = notificationPrefs.value
+                            )
+                        }
                     }
                     handlePostTurnMemoryExtraction(prompt, chatId)
                     if (isNewChat) {
@@ -4483,14 +6488,29 @@ class ChatViewModel @Inject constructor(
             return
         }
 
-        while (round < maxRounds) {
+        var effectiveLocalPrompt = fullPrompt
+        if (attachedImages.isNotEmpty()) {
+            val ocrBlocks = attachedImages.mapNotNull { path ->
+                val txt = com.bit.data.ImageText.getInstance(appContext).of(path) ?: return@mapNotNull null
+                com.bit.data.ImageText.block(File(path).name, txt)
+            }
+            val imageNote = if (ocrBlocks.isNotEmpty()) {
+                ocrBlocks.joinToString("\n\n")
+            } else {
+                "[Attached image(s) omitted: loaded local model does not support vision input and no readable text was found.]"
+            }
+            effectiveLocalPrompt = if (effectiveLocalPrompt.isNotBlank()) "$effectiveLocalPrompt\n\n$imageNote" else imageNote
+        }
+
+        val effectiveMaxRounds = if (isOfflineOnly) 1 else maxRounds
+        while (round < effectiveMaxRounds) {
             round++
             Log.d(TAG, "Unified tool loop: starting round $round")
 
-            val currentRoundHasTools = hasTools && round < maxRounds
+            val currentRoundHasTools = !isOfflineOnly && hasTools && round < effectiveMaxRounds
 
             // Build conversation messages for this turn
-            val conversationMessages = buildConversationMessagesWithSteps(fullPrompt, steps, isRegeneration, currentRoundHasTools)
+            val conversationMessages = buildConversationMessagesWithSteps(effectiveLocalPrompt, steps, isRegeneration, currentRoundHasTools)
 
             // Generate response (streaming)
             AppStateManager.setGeneratingText()
@@ -4504,8 +6524,8 @@ class ChatViewModel @Inject constructor(
                 }
             }
 
-            if (result.toolCalls.isEmpty()) {
-                // No tool calls generated. This is the final text response!
+            if (isOfflineOnly || result.toolCalls.isEmpty()) {
+                // Offline chatbot (or no tool calls generated): deliver plain final text response
                 finalResponse = result.text
                 break
             }
@@ -4557,10 +6577,22 @@ class ChatViewModel @Inject constructor(
                 ))
                 var underlyingToolResult: com.bit.plugins.MultiTurnToolResult? = null
                 val outcome = runToolExecutor.execute(normalizedName, rawArgs) {
-                    val toolCall = ToolCall(name = normalizedName, arguments = argsObj)
-                    val toolResult = PluginManager.executeToolForMultiTurn(toolCall, context = appContext, callId = callKey)
-                    underlyingToolResult = toolResult
-                    Pair(!toolResult.isError, toolResult.resultJson)
+                    val registryTool = harnessEngine.toolRegistry?.get(normalizedName)
+                    val isPluginTool = PluginManager.getEnabledToolNames().any { normalizeToolName(it) == normalizedName }
+                    if (isPluginTool) {
+                        val toolCall = ToolCall(name = normalizedName, arguments = argsObj)
+                        val toolResult = PluginManager.executeToolForMultiTurn(toolCall, context = appContext, callId = callKey)
+                        underlyingToolResult = toolResult
+                        Pair(!toolResult.isError, toolResult.resultJson)
+                    } else if (registryTool != null) {
+                        val obs = registryTool.execute(rawArgs)
+                        Pair(obs.isSuccess, obs.payload ?: obs.summary)
+                    } else {
+                        val toolCall = ToolCall(name = normalizedName, arguments = argsObj)
+                        val toolResult = PluginManager.executeToolForMultiTurn(toolCall, context = appContext, callId = callKey)
+                        underlyingToolResult = toolResult
+                        Pair(!toolResult.isError, toolResult.resultJson)
+                    }
                 }
                 val executionTime = outcome.durationMs
                 val isSuccess = outcome.success
@@ -4916,14 +6948,16 @@ class ChatViewModel @Inject constructor(
                 com.bit.agent.run.AgentRunManager.getInstance(appContext).markChatFinished(chatId)
             }
             if (com.bit.agent.runtime.AgentRuntimeCoordinator.shouldNotifyForChat(chatId)) {
-                val doneTitle = runCatching { chatManager.getChatInfo(chatId)?.title }.getOrNull()
-                com.bit.notification.NotificationHelper.postRunFinished(
-                    context = appContext,
-                    chatId = chatId,
-                    chatTitle = doneTitle,
-                    summary = effectiveResponse,
-                    prefs = notificationPrefs.value
-                )
+                val doneChatInfo = runCatching { chatManager.getChatInfo(chatId) }.getOrNull()
+                if (doneChatInfo?.origin != "automation" && doneChatInfo?.automationId.isNullOrBlank()) {
+                    com.bit.notification.NotificationHelper.postRunFinished(
+                        context = appContext,
+                        chatId = chatId,
+                        chatTitle = doneChatInfo?.title,
+                        summary = effectiveResponse,
+                        prefs = notificationPrefs.value
+                    )
+                }
             }
             handlePostTurnMemoryExtraction(prompt, chatId)
             if (isNewChat) {
@@ -4974,7 +7008,13 @@ class ChatViewModel @Inject constructor(
     ): List<JSONObject> {
         val result = mutableListOf<JSONObject>()
         val seenPayloadCallIds = mutableSetOf<String>()
-        val systemPrompt = getCurrentModelSystemPrompt(userQuery = userPrompt, hasTools = hasTools)
+        val isOfflineOnly = com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE ||
+            runCatching { appSettings.appMode.first() == com.bit.data.AppMode.OFFLINE }.getOrDefault(false)
+        val systemPrompt = getCurrentModelSystemPrompt(
+            userQuery = userPrompt,
+            hasTools = hasTools && !isOfflineOnly,
+            chatbotOnly = isOfflineOnly
+        )
         if (systemPrompt.isNotEmpty()) {
             result.add(JSONObject().put("role", "system").put("content", systemPrompt))
         }
@@ -5011,7 +7051,7 @@ class ChatViewModel @Inject constructor(
                     Role.Assistant -> {
                         when (msg.content.contentType) {
                             ContentType.Text -> {
-                                if (!msg.toolChainSteps.isNullOrEmpty()) {
+                                if (!isOfflineOnly && !msg.toolChainSteps.isNullOrEmpty()) {
                                     for (histStep in msg.toolChainSteps) {
                                         var histCallId = histStep.toolCallId?.takeIf { it.isNotBlank() }
                                             ?: com.bit.api.util.HistoryMessageRepairer.generateUniqueToolCallId("call_${histStep.toolName}")
@@ -5434,7 +7474,9 @@ class ChatViewModel @Inject constructor(
         targetChatIdOverride: String? = null,
         targetSession: com.bit.agent.run.ChatSessionState = com.bit.agent.run.ChatSessionRegistry.sessionFor(targetChatIdOverride ?: _currentChatId.value),
         runId: String? = targetSession.streamingTurnId.value,
-        runUserMessage: Messages? = currentUserMessage
+        runUserMessage: Messages? = currentUserMessage,
+        modelIdOverride: String? = null,
+        metricsOverride: com.bit.models.engine_schema.DecodingMetrics? = null
     ) {
         val ragResultItems = _currentRagResults.value.takeIf { it.isNotEmpty() }?.map { result ->
             RagResultItem(
@@ -5511,8 +7553,8 @@ class ChatViewModel @Inject constructor(
             parentId = effectiveUserMsg?.msgId,
             role = Role.Assistant,
             content = MessageContent(contentType = ContentType.Text, content = finalContent),
-            modelId = currentModelId,
-            decodingMetrics = currentMetrics,
+            modelId = modelIdOverride ?: currentModelId,
+            decodingMetrics = metricsOverride ?: currentMetrics,
             ragResults = ragResultItems,
             toolChainSteps = realSteps.takeIf { it.isNotEmpty() },
             agentPlan = cleanPlan,
@@ -5537,14 +7579,16 @@ class ChatViewModel @Inject constructor(
             com.bit.agent.run.AgentRunManager.getInstance(appContext).markChatFinished(targetChatId)
         }
         if (com.bit.agent.runtime.AgentRuntimeCoordinator.shouldNotifyForChat(targetChatId)) {
-            val doneTitle = runCatching { chatManager.getChatInfo(targetChatId)?.title }.getOrNull()
-            com.bit.notification.NotificationHelper.postRunFinished(
-                context = appContext,
-                chatId = targetChatId,
-                chatTitle = doneTitle,
-                summary = summary,
-                prefs = notificationPrefs.value
-            )
+            val doneChatInfo = runCatching { chatManager.getChatInfo(targetChatId) }.getOrNull()
+            if (doneChatInfo?.origin != "automation" && doneChatInfo?.automationId.isNullOrBlank()) {
+                com.bit.notification.NotificationHelper.postRunFinished(
+                    context = appContext,
+                    chatId = targetChatId,
+                    chatTitle = doneChatInfo?.title,
+                    summary = summary,
+                    prefs = notificationPrefs.value
+                )
+            }
         }
 
         val realFirstPrompt = (syncedMessages ?: existingMessages)
@@ -5579,8 +7623,9 @@ class ChatViewModel @Inject constructor(
         val thinkingBudget: Int = 4096
     )
 
-    private suspend fun getRemoteInferenceConfig(): RemoteInferenceConfig? = withContext(Dispatchers.IO) {
-        val modelId = ActiveModelSession.currentModelId.value.ifBlank { return@withContext null }
+    private suspend fun getRemoteInferenceConfig(overrideModelId: String? = null): RemoteInferenceConfig? = withContext(Dispatchers.IO) {
+        val modelId = overrideModelId?.takeIf { it.isNotBlank() }
+            ?: ActiveModelSession.currentModelId.value.ifBlank { return@withContext null }
         val config = AppContainer.getModelRepository().getConfigByModelId(modelId) ?: return@withContext null
         val loading = config.modelLoadingParams?.takeIf { it.isNotBlank() } ?: return@withContext null
         try {
@@ -6327,10 +8372,17 @@ class ChatViewModel @Inject constructor(
      * Read the system prompt from the currently loaded model's config.
      * Returns empty string if no system prompt is configured.
      */
-    private suspend fun getCurrentModelSystemPrompt(userQuery: String = "", hasTools: Boolean = false): String {
-        if (isLiveVoiceModeActive.value) {
-            return "You are in Live Voice Mode. Respond to the user in short, highly conversational, natural sentences. Do NOT use lists, headers, bullet points, code blocks, or markdown formatting of any kind. Keep your replies concise (1-3 sentences max) and easy to understand when spoken aloud. Avoid introductory phrases like 'Here is what I found:' or restating the question. Speak naturally, as if in a face-to-face chat."
-        }
+    private suspend fun getCurrentModelSystemPrompt(
+        userQuery: String = "",
+        hasTools: Boolean = false,
+        runMode: com.bit.ui.run.RunMode = com.bit.ui.run.RunMode.Build,
+        chatbotOnly: Boolean? = null
+    ): String {
+        val effectiveChatbotOnly = chatbotOnly ?: (
+            com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE ||
+                runCatching { appSettings.appMode.first() == com.bit.data.AppMode.OFFLINE }.getOrDefault(false)
+            )
+        val effectiveHasTools = hasTools && !effectiveChatbotOnly
         val modelId = ActiveModelSession.currentModelId.value
         val modelConfig = AppContainer.getModelRepository().getConfigByModelId(modelId)
         
@@ -6347,23 +8399,24 @@ class ChatViewModel @Inject constructor(
             }
         }
         
-        if (modelSpecificPrompt != null && modelSpecificPrompt.isNotBlank()) {
-            return modelSpecificPrompt
-        }
-
         val isSlm = ActiveModelSession.isSlmTier.value
         val isSmall = ActiveModelSession.isSmallModel.value || isSlm
-        val projRoot = getActiveProjectRoot()
-        val skills = skillManager.skills.value
-            .filter { it.enabled }
-            .take(com.bit.agent.harness.prompt.PromptPipeline.MAX_SKILLS_INDEX_COUNT)
-            .map { com.bit.skills.SkillManager.getSkillSlug(it) to it.description }
-        val mcpServers = mcpManager.servers.value.map { it.name }
+        val projRoot = if (effectiveChatbotOnly) null else getActiveProjectRoot()
+        val skills = if (effectiveChatbotOnly) {
+            emptyList()
+        } else {
+            skillManager.skills.value
+                .filter { it.enabled }
+                .take(com.bit.agent.harness.prompt.PromptPipeline.MAX_SKILLS_INDEX_COUNT)
+                .map { com.bit.skills.SkillManager.getSkillSlug(it) to it.description }
+        }
+        val mcpServers = if (effectiveChatbotOnly) emptyList() else currentMcpSystemPromptList()
+        val githubStatus = if (effectiveChatbotOnly) null else currentGitHubStatusSummary()
         val enabledMemory = appSettings.aiMemoryEnabled.first()
         val optOutProjects = appSettings.memoryOptOutProjectIds.first()
         val activeChatId = _currentChatId.value
         val isIncognito = activeChatId != null && activeChatId in _incognitoChatIds.value
-        val hasMemory = hasTools && enabledMemory && !isIncognito
+        val hasMemory = effectiveHasTools && enabledMemory && !isIncognito
         val activeMemorySnippet = com.bit.memory.v2.MemoryContextBuilder.buildContextBlock(
             memoryService = memoryService,
             userQuery = userQuery,
@@ -6371,32 +8424,100 @@ class ChatViewModel @Inject constructor(
             isIncognito = isIncognito,
             projectId = _currentProjectId.value,
             optOutProjectIds = optOutProjects,
-            isSmallModelWithoutTools = isSmall && !hasTools
+            isSmallModelWithoutTools = isSmall && !effectiveHasTools
         )
 
-        val matchedSkill = if (userQuery.isNotBlank()) {
+        val matchedSkill = if (!effectiveChatbotOnly && userQuery.isNotBlank()) {
             com.bit.agent.harness.engine.CapabilityIntentRouter.matchRelevantSkill(userQuery, skillManager.skills.value)
         } else null
         val activeSkillInst = matchedSkill?.let { it.name to it.instructions }
 
-        val baseSys = com.bit.agent.harness.prompt.PromptPipeline.assembleSystemPrompt(
+        val assembledSys = com.bit.agent.harness.prompt.PromptPipeline.assembleSystemPrompt(
             projectDir = projRoot,
             skills = skills,
             mcpServers = mcpServers,
+            githubStatus = githubStatus,
             hasMemoryTools = hasMemory,
             activeMemorySnippet = activeMemorySnippet,
             isSmallModel = isSmall,
-            activeSkillInstructions = activeSkillInst
+            activeSkillInstructions = activeSkillInst,
+            runMode = runMode,
+            chatbotOnly = effectiveChatbotOnly
         )
+        val baseSys = if (!modelSpecificPrompt.isNullOrBlank()) {
+            "$assembledSys\n\n## Model Instructions\n$modelSpecificPrompt"
+        } else {
+            assembledSys
+        }
 
         val isLocalGguf = ActiveModelSession.currentModelType.value == ProviderType.GGUF
-        if (isLocalGguf && hasTools && PluginManager.hasEnabledTools()) {
+        if (isLocalGguf && effectiveHasTools && PluginManager.hasEnabledTools()) {
             val toolsContent = PluginManager.getToolSignaturesText()
             val formatter = com.bit.prompt.ModelPromptRegistry.resolveFormatter(modelId)
             return "$baseSys\n\n${formatter.formatToolSchema(toolsContent)}"
         }
 
         return baseSys
+    }
+
+    private fun currentGitHubStatusSummary(): String {
+        return runCatching {
+            val mgr = com.bit.github.GitHubAuthManager.getInstance(appContext)
+            val cred = mgr.loadCredential()
+            val login = cred?.login?.takeIf { it.isNotBlank() && cred.token.isNotBlank() }
+                ?: mgr.state.value.login?.takeIf { mgr.state.value.isConnected }
+            if (!login.isNullOrBlank()) {
+                "Connected as @$login (app-wide across all chats; verify via doctor or github_api)"
+            } else {
+                "Not connected (app-wide; connect in Settings > GitHub integration)"
+            }
+        }.getOrDefault("Unknown")
+    }
+
+    private fun currentMcpSystemPromptList(): List<String> {
+        val statusMap = mcpManager.syncingStatus.value
+        return mcpManager.servers.value
+            .filter { it.commonOptions.enable }
+            .map { srv ->
+                val srvStatus = statusMap[srv.id]
+                val needsAuth = srvStatus is com.bit.mcp.McpStatus.NeedsAuthorization ||
+                    srv.commonOptions.oauth?.let { it.enabled && !it.isAuthorized } == true
+                val tools = srv.commonOptions.tools.filter { it.enable }.map { t ->
+                    if (t.name.startsWith("mcp_")) t.name else "mcp_${t.name}"
+                }
+                val stateLabel = when {
+                    srvStatus is com.bit.mcp.McpStatus.Connected -> "connected"
+                    needsAuth -> "needs OAuth authorization in Settings > MCP Servers"
+                    tools.isNotEmpty() -> "configured"
+                    else -> "offline"
+                }
+                val srvName = srv.commonOptions.name.ifBlank { "MCP Server" }
+                if (tools.isNotEmpty()) {
+                    "$srvName [$stateLabel]: ${tools.joinToString(", ")}"
+                } else {
+                    "$srvName [$stateLabel]: no tools synced yet"
+                }
+            }
+    }
+
+    private fun currentMcpEnvSummaryList(): List<String> {
+        val statusMap = mcpManager.syncingStatus.value
+        return mcpManager.servers.value
+            .filter { it.commonOptions.enable }
+            .map { srv ->
+                val srvStatus = statusMap[srv.id]
+                val needsAuth = srvStatus is com.bit.mcp.McpStatus.NeedsAuthorization ||
+                    srv.commonOptions.oauth?.let { it.enabled && !it.isAuthorized } == true
+                val activeCount = srv.commonOptions.tools.count { it.enable }
+                val stateLabel = when {
+                    srvStatus is com.bit.mcp.McpStatus.Connected -> "connected"
+                    needsAuth -> "needs OAuth"
+                    activeCount > 0 -> "configured"
+                    else -> "offline"
+                }
+                val srvName = srv.commonOptions.name.ifBlank { "MCP" }
+                "$srvName [$stateLabel: $activeCount tools]"
+            }
     }
 
     /**
@@ -7418,9 +9539,17 @@ class ChatViewModel @Inject constructor(
         val stoppedChatId = targetChatId ?: _currentChatId.value
         val stoppedSession = com.bit.agent.run.ChatSessionRegistry.sessionFor(stoppedChatId)
         val stoppedRunId = stoppedSession.activeRunId.value
-        if (!stoppedSession.isGenerating.value && stoppedSession.pendingApproval.value == null) {
+        val hasTrackedJob = if (stoppedChatId != null) {
+            chatJobs[stoppedChatId]?.isActive == true
+        } else {
+            generationJob?.isActive == true
+        }
+        if (!stoppedSession.isGenerating.value && stoppedSession.pendingApproval.value == null && !hasTrackedJob) {
             return
         }
+
+        stoppedSession.cancelPendingInteractions("Stopped by user")
+        com.bit.agent.runtime.AgentRuntimeCoordinator.clearPendingAlert()
 
         emitStepEvent(com.bit.agent.harness.event.StepEvent.Stopped(System.currentTimeMillis()), targetSession = stoppedSession, runId = stoppedRunId)
         if (TTSManager.isPlaying.value) { TTSManager.stopPlayback() }
@@ -7428,10 +9557,22 @@ class ChatViewModel @Inject constructor(
         val currentGenType = _currentGenerationType.value
         if (stoppedChatId != null) {
             com.bit.agent.run.AgentRunManager.getInstance(appContext).stopRun(stoppedChatId)
-            chatJobs.remove(stoppedChatId)?.cancel()
+            val cancelledJob = chatJobs.remove(stoppedChatId)
+            if (cancelledJob != null) {
+                cancelledJob.cancel()
+                if (!cancelledJob.isCompleted) {
+                    stoppingChatJobs[stoppedChatId] = cancelledJob
+                    cancelledJob.invokeOnCompletion { stoppingChatJobs.remove(stoppedChatId, cancelledJob) }
+                }
+            }
         } else {
             generationJob?.cancel()
             generationJob = null
+        }
+        if (chatJobs.isEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { com.bit.network.HttpClient.activeStreamHandle?.cancel() }
+            }
         }
         if (activeGeneratingChatId == stoppedChatId) {
             activeGeneratingChatId = null

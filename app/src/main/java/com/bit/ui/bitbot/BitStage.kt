@@ -68,7 +68,7 @@ data class BitMood(
 )
 
 /** The bot is drawn at this fraction of the stage so accessories have room around it. */
-private const val BODY_FRACTION = 0.78f
+private const val BODY_FRACTION = BitProportions.STAGE_BODY_FRACTION
 private val INK = Color(0xFF0F0F12)
 private val BADGE_BLUE = Color(0xFF4AA8FF)
 
@@ -186,11 +186,7 @@ private fun DrawScope.drawCursor(a: Float, t: Float, target: Offset?) {
 // --- thought dots, orbit, status dot ----------------------------------------------------------
 
 private fun DrawScope.drawThoughtDots(a: Float, t: Float, color: Color) {
-    val dots = arrayOf(Triple(172f, 84f, 5f), Triple(190f, 62f, 7.5f), Triple(214f, 36f, 11f))
-    dots.forEachIndexed { i, (x, y, r) ->
-        val pulse = 1f + 0.22f * sin(2f * t - i * 1.1f)
-        drawCircle(color, r * a * pulse, Offset(x, y))
-    }
+    // Thinking dots are now rendered directly beneath the lifted face inside BitBot/CustomizableBitAvatar per BitProportions.
 }
 
 private fun DrawScope.drawOrbit(a: Float, phase: Float, color: Color) {
@@ -202,9 +198,14 @@ private fun DrawScope.drawOrbit(a: Float, phase: Float, color: Color) {
 }
 
 private fun DrawScope.drawStatusDot(a: Float, pulse: Float, color: Color) {
-    val c = Offset(80f, 80f)
-    val r = 12f * a * (1f + 0.12f * max(pulse, 0f))
-    drawCircle(INK, r + 3.5f, c)
+    val d = 256f * BODY_FRACTION
+    val faceLeft = 128f - d * 0.5f
+    val faceTop = 128f - d * 0.5f
+    val anchor = BitProportions.badgeAnchorNormalized()
+    val c = Offset(faceLeft + anchor.x * d, faceTop + anchor.y * d)
+    val r = d * BitProportions.BADGE_RADIUS * a * (1f + 0.12f * max(pulse, 0f))
+    val ring = d * BitProportions.BADGE_RING_THICKNESS
+    drawCircle(INK, r + ring, c)
     drawCircle(color, r, c)
 }
 

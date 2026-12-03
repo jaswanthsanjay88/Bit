@@ -16,6 +16,7 @@ import com.bit.ui.components.QueuedMessageItem
 import com.bit.ui.components.markdown.MarkdownPreprocessor
 import com.bit.viewmodel.AgentActivityState
 import com.bit.viewmodel.AgentPhase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,9 +71,13 @@ class ChatSessionState(
     @Volatile
     var pendingApprovalDeferred: CompletableDeferred<Boolean>? = null
     val activeQuestionBatch = MutableStateFlow<com.bit.agent.harness.tools.AskUserBatchRequest?>(null)
+    val isQuestionPanelCollapsed = MutableStateFlow(false)
+    val pendingQuestionArgsJson = MutableStateFlow<String?>(null)
     @Volatile
     var pendingQuestionDeferred: CompletableDeferred<String>? = null
     val completedQuestionSummaries = MutableStateFlow<List<com.bit.agent.harness.tools.AskUserCompletedSummary>>(emptyList())
+    val runMode = MutableStateFlow(com.bit.ui.run.RunMode.Build)
+    val activePlan = MutableStateFlow<com.bit.ui.run.PlanUiState?>(null)
     val harnessState = MutableStateFlow<AgentHarnessState>(AgentHarnessState.Idle)
     val activityState = MutableStateFlow(AgentActivityState())
     val liveResearchTrace = MutableStateFlow<ResearchTrace?>(null)
@@ -102,10 +107,7 @@ class ChatSessionState(
         streamingText.value = ""
         thinkingText.value = ""
         turnUi.value = null
-        pendingApproval.value = null
-        pendingApprovalDeferred = null
-        activeQuestionBatch.value = null
-        pendingQuestionDeferred = null
+        cancelPendingInteractions(reason = "Replaced by new run $runId")
         error.value = null
         agentPhase.value = AgentPhase.Executing
         onSummaryChanged()
@@ -179,12 +181,45 @@ class ChatSessionState(
         onSummaryChanged()
     }
 
+    /**
+     * Unblocks any suspended approval/question gate before clearing UI state so a stopped
+     * or superseded coroutine cannot hang indefinitely inside workspace locks.
+     */
+    fun cancelPendingInteractions(reason: String = "Session run interrupted") {
+        val approvalDef = pendingApprovalDeferred
+        pendingApprovalDeferred = null
+        pendingApproval.value = null
+        if (approvalDef != null && !approvalDef.isCompleted) {
+            approvalDef.complete(false)
+        }
+        val questionDef = pendingQuestionDeferred
+        pendingQuestionDeferred = null
+        activeQuestionBatch.value = null
+        pendingQuestionArgsJson.value = null
+        isQuestionPanelCollapsed.value = false
+        if (questionDef != null && !questionDef.isCompleted) {
+            questionDef.cancel(CancellationException(reason))
+        }
+        if (runStatus.value == ChatRunStatus.WAITING_APPROVAL) {
+            runStatus.value = if (isGenerating.value) ChatRunStatus.RUNNING else ChatRunStatus.IDLE
+        }
+    }
+
     fun setApproval(
         runId: String,
         approval: AgentHarnessState.AwaitingApproval?,
         deferred: CompletableDeferred<Boolean>? = null
-    ) {
-        if (approval != null && activeRunId.value != null && !matchesRun(runId)) return
+    ): Boolean {
+        if (approval != null && activeRunId.value != null && !matchesRun(runId)) {
+            if (deferred != null && !deferred.isCompleted) {
+                deferred.complete(false)
+            }
+            return false
+        }
+        val prevDeferred = pendingApprovalDeferred
+        if (prevDeferred != null && prevDeferred !== deferred && !prevDeferred.isCompleted) {
+            prevDeferred.complete(false)
+        }
         pendingApproval.value = approval
         pendingApprovalDeferred = deferred
         runStatus.value = when {
@@ -193,17 +228,30 @@ class ChatSessionState(
             else -> ChatRunStatus.IDLE
         }
         onSummaryChanged()
+        return true
     }
 
     fun setQuestionRequest(
         runId: String,
         approval: AgentHarnessState.AwaitingApproval?,
         batch: com.bit.agent.harness.tools.AskUserBatchRequest?,
-        deferred: CompletableDeferred<String>? = null
-    ) {
-        if (batch != null && activeRunId.value != null && !matchesRun(runId)) return
+        deferred: CompletableDeferred<String>? = null,
+        rawArgsJson: String? = null
+    ): Boolean {
+        if (batch != null && activeRunId.value != null && !matchesRun(runId)) {
+            if (deferred != null && !deferred.isCompleted) {
+                deferred.cancel(CancellationException("Question request rejected for stale runId=$runId"))
+            }
+            return false
+        }
+        val prevQuestionDeferred = pendingQuestionDeferred
+        if (prevQuestionDeferred != null && prevQuestionDeferred !== deferred && !prevQuestionDeferred.isCompleted) {
+            prevQuestionDeferred.cancel(CancellationException("Question request replaced"))
+        }
         pendingApproval.value = approval
         activeQuestionBatch.value = batch
+        pendingQuestionArgsJson.value = rawArgsJson
+        isQuestionPanelCollapsed.value = false
         pendingQuestionDeferred = deferred
         runStatus.value = when {
             batch != null || approval != null -> ChatRunStatus.WAITING_APPROVAL
@@ -211,6 +259,32 @@ class ChatSessionState(
             else -> ChatRunStatus.IDLE
         }
         onSummaryChanged()
+        return true
+    }
+
+    fun restorePendingQuestion(
+        batch: com.bit.agent.harness.tools.AskUserBatchRequest,
+        rawArgsJson: String
+    ) {
+        activeQuestionBatch.value = batch
+        pendingQuestionArgsJson.value = rawArgsJson
+        isQuestionPanelCollapsed.value = false
+        if (runStatus.value == ChatRunStatus.IDLE) {
+            runStatus.value = ChatRunStatus.WAITING_APPROVAL
+        }
+        onSummaryChanged()
+    }
+
+    fun collapseQuestionPanel() {
+        if (activeQuestionBatch.value != null) {
+            isQuestionPanelCollapsed.value = true
+        }
+    }
+
+    fun expandQuestionPanel() {
+        if (activeQuestionBatch.value != null) {
+            isQuestionPanelCollapsed.value = false
+        }
     }
 
     fun recordCompletedQuestions(summary: com.bit.agent.harness.tools.AskUserCompletedSummary) {
@@ -222,10 +296,7 @@ class ChatSessionState(
         activeRunId.value = null
         isGenerating.value = false
         runStatus.value = status
-        pendingApproval.value = null
-        pendingApprovalDeferred = null
-        activeQuestionBatch.value = null
-        pendingQuestionDeferred = null
+        cancelPendingInteractions(reason = "Run finished ($runId)")
         activityState.value = AgentActivityState()
         agentPhase.value = if (status == ChatRunStatus.FAILED) AgentPhase.Idle else AgentPhase.Complete
         onSummaryChanged()
@@ -244,8 +315,7 @@ class ChatSessionState(
         thinkingText.value = ""
         turnUi.value = null
         thinkingUi.value = null
-        pendingApproval.value = null
-        pendingApprovalDeferred = null
+        cancelPendingInteractions(reason = "Session forced idle")
         harnessState.value = AgentHarnessState.Idle
         activityState.value = AgentActivityState()
         liveResearchTrace.value = null
@@ -319,6 +389,7 @@ object ChatSessionRegistry {
             if (target.queuedMessages.value.isEmpty() && draft.queuedMessages.value.isNotEmpty()) {
                 target.queuedMessages.value = draft.queuedMessages.value
             }
+            target.runMode.value = draft.runMode.value
             draft.composerDraft.value = ""
             draft.queuedMessages.value = emptyList()
         }

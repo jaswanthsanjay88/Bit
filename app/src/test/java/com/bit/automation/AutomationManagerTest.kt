@@ -368,4 +368,48 @@ class AutomationManagerTest {
         assertFalse("Entries older than 200 must be trimmed", historyList.any { it.id == "hist_1" })
         assertFalse("Entries older than 200 must be trimmed", historyList.any { it.id == "hist_20" })
     }
+
+    @Test
+    fun deleteTask_removesTaskAndAssociatedHistory() = runBlocking {
+        val repo = AutomationRepository()
+        val target = AutomationTask(
+            id = "task_delete_target",
+            title = "Delete Me",
+            prompt = "Run check",
+            workspaceId = "ws_del",
+            workspaceName = "Delete WS"
+        )
+        val keeper = AutomationTask(
+            id = "task_keep",
+            title = "Keep Me",
+            prompt = "Keep running",
+            workspaceId = "ws_keep",
+            workspaceName = "Keep WS"
+        )
+        repo.saveTask(target)
+        repo.saveTask(keeper)
+        repo.addHistory(
+            AutomationHistoryEntry(
+                id = "hist_del_1",
+                taskId = target.id,
+                title = target.title,
+                status = AutomationStatus.COMPLETED
+            )
+        )
+        repo.addHistory(
+            AutomationHistoryEntry(
+                id = "hist_keep_1",
+                taskId = keeper.id,
+                title = keeper.title,
+                status = AutomationStatus.COMPLETED
+            )
+        )
+
+        repo.deleteTask(target.id)
+
+        assertNull("Deleted task must be gone", repo.task(target.id))
+        assertNotNull("Unrelated task must remain", repo.task(keeper.id))
+        assertFalse("Deleted task history must be removed", repo.history.value.any { it.taskId == target.id })
+        assertTrue("Unrelated history must remain", repo.history.value.any { it.taskId == keeper.id })
+    }
 }

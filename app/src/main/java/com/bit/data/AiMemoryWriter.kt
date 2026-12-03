@@ -56,7 +56,9 @@ class AiMemoryWriter @Inject constructor(
         category: MemoryCategory = MemoryCategory.GENERAL,
         sourceConversationId: String? = null
     ): AiMemory = withContext(Dispatchers.IO) {
-        val cleanText = text.trim()
+        val rawText = text.trim()
+        val cleanText = com.bit.memory.v2.PostTurnMemoryExtractor.normalizeFactText(rawText)
+            .ifBlank { rawText }
         val now = System.currentTimeMillis()
         val targetPath = when (category) {
             MemoryCategory.PERSONAL -> "profile.md"

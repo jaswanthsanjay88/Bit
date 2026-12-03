@@ -23,6 +23,212 @@ fun interface SubagentExecutor {
 }
 
 /**
+ * Canonical `spawn_subagent` tool allowing independent parallel delegation with deterministic per-child
+ * avatar identities (shape + color) and inherited parent tool denials.
+ */
+class SpawnSubagentTool(
+    private val subagentExecutor: SubagentExecutor
+) : AgentTool {
+    companion object {
+        const val NAME = "spawn_subagent"
+        const val MAX_CONCURRENT = 3
+    }
+
+    override val aliases: List<String> = listOf("invoke_subagent", "subagent")
+    override val group: String = "planning/delegation"
+    override val isDefaultExposure: Boolean = true
+    override val isReadOnly: Boolean = true
+    override val promptOrder: Int = 95
+
+    override val definition: ToolDefinition = ToolDefinition(
+        type = "function",
+        function = ToolFunction(
+            name = NAME,
+            description = "Spawn an independent sub-agent for parallel research, code review, or testing (max 3 concurrent). Pick a short name, role, distinct shape (Round|Squircle|Heart|Cloud), and palette color (coral|tangerine|amber|lime|emerald|teal|cobalt|indigo|orchid|rose).",
+            parameters = ToolParameters(
+                properties = mapOf(
+                    "name" to ToolProperty(
+                        type = "string",
+                        description = "Short display name (e.g. 'Market researcher', 'Test runner')"
+                    ),
+                    "role" to ToolProperty(
+                        type = "string",
+                        description = "Free-text role (e.g. 'research', 'code review', 'testing')"
+                    ),
+                    "task" to ToolProperty(
+                        type = "string",
+                        description = "Clear actionable instruction for the sub-agent"
+                    ),
+                    "shape" to ToolProperty(
+                        type = "string",
+                        description = "Distinct avatar shape: Round | Squircle | Heart | Cloud"
+                    ),
+                    "color" to ToolProperty(
+                        type = "string",
+                        description = "Distinct palette color key: coral | tangerine | amber | lime | emerald | teal | cobalt | indigo | orchid | rose"
+                    ),
+                    "tools" to ToolProperty(
+                        type = "array",
+                        description = "Optional tool name subset (inherits parent denials)",
+                        items = ToolProperty(type = "string", description = "Allowed tool name")
+                    )
+                ),
+                required = listOf("name", "role", "task")
+            )
+        )
+    )
+
+    override suspend fun execute(argumentsJson: String): ToolObservation {
+        val startTime = System.currentTimeMillis()
+        return try {
+            val args = JSONObject(argumentsJson)
+            val parentChatId = args.optString("_parentChatId").trim().takeIf { it.isNotBlank() }
+            val parentRunId = args.optString("_parentRunId").trim().takeIf { it.isNotBlank() }
+            val parentColorId = args.optString("_parentColorId").trim().takeIf { it.isNotBlank() }
+            val deniedArr = args.optJSONArray("_deniedTools")
+            val deniedSet = buildSet {
+                if (deniedArr != null) {
+                    for (i in 0 until deniedArr.length()) {
+                        deniedArr.optString(i)?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    }
+                }
+            }
+
+            fun parseToolsArray(raw: JSONArray?): List<String> =
+                if (raw == null) emptyList()
+                else (0 until raw.length()).mapNotNull { raw.optString(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
+
+            // Optional fan-out array up to 3 concurrent tasks
+            val tasksArr = args.optJSONArray("tasks")
+            if (tasksArr != null && tasksArr.length() > 0) {
+                val parsed = (0 until minOf(tasksArr.length(), MAX_CONCURRENT)).mapNotNull { i ->
+                    val o = tasksArr.optJSONObject(i) ?: return@mapNotNull null
+                    val taskText = o.optString("task").trim().ifBlank { o.optString("goal").trim() }
+                    if (taskText.isBlank()) return@mapNotNull null
+                    val rRole = o.optString("role", "Specialist").trim()
+                    val rName = o.optString("name").trim().ifBlank { rRole }
+                    SubagentTask(
+                        id = UUID.randomUUID().toString(),
+                        role = rRole,
+                        goal = taskText,
+                        name = rName,
+                        shape = o.optString("shape").trim().takeIf { it.isNotBlank() },
+                        color = o.optString("color").trim().takeIf { it.isNotBlank() },
+                        allowedTools = parseToolsArray(o.optJSONArray("tools")),
+                        deniedTools = deniedSet,
+                        maxSteps = o.optInt("max_steps", 40).coerceIn(1, 100),
+                        parentChatId = parentChatId,
+                        parentRunId = parentRunId,
+                        parentColorId = parentColorId,
+                        siblingIndex = i
+                    )
+                }
+                if (parsed.isEmpty()) {
+                    return ToolObservation.error(
+                        summary = "spawn_subagent requires at least one valid task.",
+                        recoveryHint = "Provide name, role, and task.",
+                        executionTimeMs = System.currentTimeMillis() - startTime
+                    )
+                }
+                val results = subagentExecutor.executeAll(parsed)
+                val combined = results.joinToString("\n\n---\n\n") { r ->
+                    "## Sub-agent [${r.name} · ${r.role}]" + (if (r.isSuccess) "" else " (incomplete)") + "\n${r.output}"
+                }
+                val payloadJson = JSONObject().apply {
+                    put("mode", "fan_out")
+                    put("total", results.size)
+                    put("succeeded", results.count { it.isSuccess })
+                    put("combined_output", combined)
+                    put("results", JSONArray(results.map { r ->
+                        JSONObject().apply {
+                            put("subagent_id", r.taskId)
+                            put("name", r.name)
+                            put("role", r.role)
+                            put("shape", r.shapeId)
+                            put("color", r.colorId)
+                            put("is_success", r.isSuccess)
+                            put("summary", r.summary)
+                            put("output", r.output)
+                            put("steps_completed", r.stepsCompleted)
+                        }
+                    }))
+                }
+                return ToolObservation.success(
+                    summary = "Sub-agents finished (${results.count { it.isSuccess }}/${results.size})",
+                    payload = payloadJson.toString(),
+                    artifacts = results.flatMap { it.artifacts }.distinct(),
+                    executionTimeMs = System.currentTimeMillis() - startTime
+                )
+            }
+
+            val taskText = args.optString("task").trim().ifBlank { args.optString("goal").trim() }
+            if (taskText.isBlank()) {
+                return ToolObservation.error(
+                    summary = "Sub-agent task cannot be blank.",
+                    recoveryHint = "Provide name, role, and task.",
+                    executionTimeMs = System.currentTimeMillis() - startTime
+                )
+            }
+            val role = args.optString("role", "Specialist").trim().ifBlank { "Specialist" }
+            val name = args.optString("name").trim().ifBlank { role }
+            val shape = args.optString("shape").trim().takeIf { it.isNotBlank() }
+            val color = args.optString("color").trim().takeIf { it.isNotBlank() }
+            val siblingIndex = args.optInt("_siblingIndex", 0)
+            val task = SubagentTask(
+                id = UUID.randomUUID().toString(),
+                role = role,
+                goal = taskText,
+                name = name,
+                shape = shape,
+                color = color,
+                allowedTools = parseToolsArray(args.optJSONArray("tools")),
+                deniedTools = deniedSet,
+                maxSteps = args.optInt("max_steps", 40).coerceIn(1, 100),
+                parentChatId = parentChatId,
+                parentRunId = parentRunId,
+                parentColorId = parentColorId,
+                siblingIndex = siblingIndex
+            )
+            val result = subagentExecutor.execute(task)
+            val payloadJson = JSONObject().apply {
+                put("subagent_id", result.taskId)
+                put("name", result.name)
+                put("role", result.role)
+                put("shape", result.shapeId)
+                put("color", result.colorId)
+                put("is_success", result.isSuccess)
+                put("summary", result.summary)
+                put("output", result.output)
+                put("artifacts", JSONArray(result.artifacts))
+                put("steps_completed", result.stepsCompleted)
+            }
+            if (result.isSuccess) {
+                ToolObservation.success(
+                    summary = "Sub-agent [${result.name}] finished: ${result.summary}",
+                    payload = payloadJson.toString(),
+                    artifacts = result.artifacts,
+                    executionTimeMs = System.currentTimeMillis() - startTime
+                )
+            } else {
+                ToolObservation.warning(
+                    summary = "Sub-agent [${result.name}] finished with warning: ${result.summary}",
+                    payload = payloadJson.toString(),
+                    recoveryHint = "Review sub-agent output before continuing.",
+                    artifacts = result.artifacts,
+                    executionTimeMs = System.currentTimeMillis() - startTime
+                )
+            }
+        } catch (e: Exception) {
+            ToolObservation.error(
+                summary = "Sub-agent spawn failed: ${e.message}",
+                recoveryHint = "Check sub-agent arguments and retry.",
+                executionTimeMs = System.currentTimeMillis() - startTime
+            )
+        }
+    }
+}
+
+/**
  * Tool allowing the main agent to deploy specialized subagents concurrently or in sequence.
  */
 class InvokeSubagentTool(
@@ -53,7 +259,17 @@ class InvokeSubagentTool(
                     ),
                     "tasks" to ToolProperty(
                         type = "array",
-                        description = "Optional parallel fan-out: array of {\"role\": string, \"goal\": string, \"max_steps\": int}. Max 3; tasks must be independent of each other."
+                        description = "Optional parallel fan-out: array of {\"role\": string, \"goal\": string, \"max_steps\": int}. Max 3; tasks must be independent of each other.",
+                        items = ToolProperty(
+                            type = "object",
+                            description = "Subagent task item",
+                            properties = mapOf(
+                                "role" to ToolProperty(type = "string", description = "Specialized role for subagent"),
+                                "goal" to ToolProperty(type = "string", description = "Actionable task description"),
+                                "max_steps" to ToolProperty(type = "integer", description = "Optional step cap (1..100)")
+                            ),
+                            required = listOf("goal")
+                        )
                     ),
                     "max_steps" to ToolProperty(
                         type = "integer",

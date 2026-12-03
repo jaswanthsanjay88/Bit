@@ -26,8 +26,41 @@ import org.json.JSONObject
  */
 object ToolExposurePolicy {
 
+    /**
+     * Core tools that must NEVER be filtered out by keyword/category routing or tool-access settings:
+     * clarification, subagents, planning, todos, and on-device memory tools.
+     */
+    val ALWAYS_EXPOSED_CORE_NAMES = setOf(
+        "ask_user",
+        "spawn_subagent",
+        "invoke_subagent",
+        "subagent_status",
+        "subagent_wait",
+        "subagent_stop",
+        "create_plan",
+        "todo_write",
+        "remember",
+        "recall",
+        "create_memory",
+        "update_memory",
+        "delete_memory",
+        "query_memory",
+        "memory_read",
+        "memory_list",
+        "memory_write",
+        "memory_append",
+        "memory_str_replace",
+        "memory_delete",
+        "list_memory_files",
+        "read_memory_file",
+        "create_memory_file",
+        "edit_memory_file",
+        "delete_memory_file",
+        "vault_query"
+    )
+
     /** Names in the default lean per-turn exposure set. */
-    val DEFAULT_CORE_NAMES = setOf(
+    val DEFAULT_CORE_NAMES = ALWAYS_EXPOSED_CORE_NAMES + setOf(
         "read_file",
         "write_file",
         "edit_file",
@@ -42,16 +75,20 @@ object ToolExposurePolicy {
         "git_status",
         "git_diff",
         "git_log",
-        "todo_write",
-        "ask_user",
         "web_search",
         "web_fetch",
         "get_time",
         "get_time_info",
         "skill_view",
         "skills_list",
-        "skill_manage"
+        "skill_manage",
+        "automation_create",
+        "automation_list",
+        "automation_manage"
     )
+
+    fun isAlwaysExposed(toolName: String): Boolean =
+        toolName.lowercase().trim() in ALWAYS_EXPOSED_CORE_NAMES
 
     /**
      * Filters available tools into the active turn exposure set.

@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -68,30 +69,45 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bit.ui.motion.LocalBitMotionPolicy
 import com.bit.ui.theme.LocalBitHaptics
+import com.bit.ui.theme.extendedColors
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class SettingsGroupTone {
+    GUIDE,
     MODE_PRIVACY,
     MODELS_CHAT,
+    CHAT_GREEN,
+    VOICE_CORAL,
+    MEMORY_PURPLE,
     AGENT_TOOLS,
+    APPEARANCE,
+    HAPTICS,
+    RUNTIME_GREEN,
     SYSTEM
 }
 
 @Composable
 private fun SettingsGroupTone.tileColors(): Pair<Color, Color> {
     val scheme = MaterialTheme.colorScheme
+    val ext = MaterialTheme.extendedColors
     return when (this) {
-        SettingsGroupTone.MODE_PRIVACY -> scheme.tertiaryContainer to scheme.onTertiaryContainer
-        SettingsGroupTone.MODELS_CHAT -> scheme.primaryContainer to scheme.onPrimaryContainer
+        SettingsGroupTone.GUIDE,
+        SettingsGroupTone.MODELS_CHAT,
+        SettingsGroupTone.APPEARANCE -> scheme.primaryContainer to scheme.onPrimaryContainer
         SettingsGroupTone.AGENT_TOOLS -> scheme.secondaryContainer to scheme.onSecondaryContainer
+        SettingsGroupTone.MODE_PRIVACY,
+        SettingsGroupTone.MEMORY_PURPLE -> scheme.tertiaryContainer to scheme.onTertiaryContainer
+        SettingsGroupTone.CHAT_GREEN,
+        SettingsGroupTone.RUNTIME_GREEN -> ext.positiveContainer to ext.onPositiveContainer
+        SettingsGroupTone.VOICE_CORAL -> scheme.errorContainer to scheme.onErrorContainer
+        SettingsGroupTone.HAPTICS -> ext.warningContainer to ext.onWarningContainer
         SettingsGroupTone.SYSTEM -> scheme.surfaceContainerHighest to scheme.onSurfaceVariant
     }
 }
 
 private val SectionCardShape = RoundedCornerShape(20.dp)
-private val TileShape = RoundedCornerShape(8.dp)
 
 @Composable
 fun SettingsTile(
@@ -99,26 +115,23 @@ fun SettingsTile(
     tone: SettingsGroupTone,
     modifier: Modifier = Modifier
 ) {
-    val (bg, fg) = tone.tileColors()
-    Surface(
-        modifier = modifier.size(32.dp),
-        shape = TileShape,
-        color = bg
+    val scheme = MaterialTheme.colorScheme
+    Box(
+        modifier = modifier.size(24.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = fg,
-                modifier = Modifier.size(18.dp)
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = scheme.onSurfaceVariant.copy(alpha = 0.88f),
+            modifier = Modifier.size(22.dp)
+        )
     }
 }
 
 /**
- * Grouped opaque Settings card (`20.dp` radius on `surfaceContainer`) with optional
- * sentence-case header (`labelMedium`) and crossfading `bodySmall` footer.
+ * Apple inset-grouped Settings card (`20.dp` radius on `surfaceContainerLow` with subtle hairline
+ * outline for Light, Dark, and AMOLED separation) + sentence-case header and crossfading footer.
  */
 @Composable
 fun SettingsSectionCard(
@@ -134,16 +147,17 @@ fun SettingsSectionCard(
         if (!header.isNullOrBlank()) {
             Text(
                 text = header,
-                style = MaterialTheme.typography.labelMedium,
-                color = scheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelLarge,
+                color = scheme.onSurfaceVariant.copy(alpha = 0.72f),
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp)
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
             )
         }
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = SectionCardShape,
-            color = scheme.surfaceContainer,
+            color = scheme.surfaceContainerLow,
+            border = BorderStroke(0.5.dp, scheme.outlineVariant.copy(alpha = 0.24f)),
             tonalElevation = 0.dp
         ) {
             Column(modifier = Modifier.fillMaxWidth(), content = content)
@@ -161,7 +175,7 @@ fun SettingsSectionCard(
                     text = currentFooter,
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp)
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)
                 )
             }
         }
@@ -169,7 +183,7 @@ fun SettingsSectionCard(
 }
 
 /**
- * Base single-line Settings row (`56.dp` min height, press fade 80/160 ms, inset hairline divider).
+ * Base Apple Settings row (`56.dp` min height, press fade 80/160 ms, optional subtitle, inset hairline divider).
  */
 @Composable
 fun SettingsRow(
@@ -177,6 +191,7 @@ fun SettingsRow(
     icon: ImageVector,
     tone: SettingsGroupTone,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     onClick: (() -> Unit)? = null,
     isActivePaneItem: Boolean = false,
     showDivider: Boolean = true,
@@ -199,7 +214,7 @@ fun SettingsRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 56.dp)
+                .defaultMinSize(minHeight = 52.dp)
                 .background(activeTint)
                 .background(scheme.onSurface.copy(alpha = pressAlpha))
                 .then(
@@ -219,21 +234,35 @@ fun SettingsRow(
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             SettingsTile(icon = icon, tone = tone)
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = if (enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.45f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Normal,
+                    color = if (enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.45f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (enabled) scheme.onSurfaceVariant.copy(alpha = 0.78f) else scheme.onSurfaceVariant.copy(alpha = 0.45f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
             trailing()
         }
         if (showDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = 62.dp, end = 16.dp),
-                color = scheme.outlineVariant.copy(alpha = 0.45f)
+                modifier = Modifier.padding(start = 54.dp, end = 16.dp),
+                thickness = 0.5.dp,
+                color = scheme.outlineVariant.copy(alpha = 0.30f)
             )
         }
     }
@@ -246,6 +275,7 @@ fun NavRow(
     tone: SettingsGroupTone,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     trailingValue: String? = null,
     trailingBadge: String? = null,
     trailingBadgeColors: Pair<Color, Color>? = null,
@@ -257,6 +287,7 @@ fun NavRow(
         title = title,
         icon = icon,
         tone = tone,
+        subtitle = subtitle,
         onClick = onClick,
         isActivePaneItem = isActivePaneItem,
         showDivider = showDivider,

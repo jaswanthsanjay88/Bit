@@ -76,14 +76,21 @@ object DesignTokens {
     val DockLensMaxWidth: Dp = 112.dp
     val DockIconSize: Dp = 26.dp
 
-    // ── Sidebar dimensions ──
-    val SidebarInsetMargin: Dp = 8.dp
-    val SidebarMaxWidth: Dp = 340.dp
-    const val SidebarWidthFraction: Float = 0.82f
-    const val MainScaleOnSidebarOpen: Float = 0.96f
-    val MainShiftOnSidebarOpen: Dp = 56.dp
-    val MainCornerRadiusOnSidebarOpen: Dp = 28.dp
-    const val SidebarScrimAlpha: Float = 0.20f
+    // ── Sidebar reveal drawer dimensions & motion ──
+    val SidebarInsetMargin: Dp = 0.dp
+    val SidebarMaxWidth: Dp = 440.dp
+    const val SidebarWidthFraction: Float = 0.83f
+    const val MainScaleOnSidebarOpen: Float = 0.97f
+    val MainShiftOnSidebarOpen: Dp = 0.dp
+    val MainCornerRadiusOnSidebarOpen: Dp = 36.dp
+    val SidebarParallaxOffsetDp: Dp = (-96).dp
+    const val SidebarParallaxMinAlpha: Float = 0.50f
+    const val SidebarScrimAlpha: Float = 0.16f
+    const val SidebarSnapThreshold: Float = 0.45f
+    val SidebarEdgeDragZoneDp: Dp = 24.dp
+    const val SidebarReducedCrossfadeMs: Int = 150
+    const val SidebarSpringResponseSec: Float = 0.45f
+    const val SidebarSpringDampingRatio: Float = 0.88f
 
     // ── Shared shapes (continuous squircles) ──
     val ShapeTile: CornerBasedShape = ContinuousRoundedShape(RadiusTile)
@@ -109,9 +116,9 @@ object DesignTokens {
         dampingRatio = 0.80f,
         stiffness = 380f
     )
-    val SidebarSpring: AnimationSpec<Float> = spring(
-        dampingRatio = 0.88f,
-        stiffness = 260f
+    val SidebarSpring: AnimationSpec<Float> = com.bit.ui.theme.springFromResponse(
+        responseSec = SidebarSpringResponseSec,
+        dampingRatio = SidebarSpringDampingRatio
     )
     val CollapseExpandSpring: FiniteAnimationSpec<Float> = ComposerMotion.ExpandSpring
     val DetailTransitionMs: Int = 240
@@ -205,6 +212,44 @@ class ContinuousRoundedShape(
         result = 31 * result + bottomStart.hashCode()
         result = 31 * result + smoothing.hashCode()
         return result
+    }
+}
+
+/**
+ * Draw-phase continuous corner shape for the reveal-drawer pushed content surface.
+ * Reads [progress] inside [createOutline] so animating from 0 dp to [maxRadius] causes zero
+ * Compose recompositions.
+ */
+class AnimatedContinuousLeftShape(
+    private val progress: () -> Float,
+    private val maxRadius: Dp,
+    private val smoothing: Float = 0.6f
+) : androidx.compose.ui.graphics.Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: androidx.compose.ui.unit.Density
+    ): Outline {
+        if (size.width <= 0f || size.height <= 0f) {
+            return Outline.Rectangle(androidx.compose.ui.geometry.Rect.Zero)
+        }
+        val p = progress().coerceIn(0f, 1f)
+        if (p <= 0.002f) {
+            return Outline.Rectangle(androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height))
+        }
+        val rPx = with(density) { (maxRadius * p).toPx() }
+        val isLtr = layoutDirection == LayoutDirection.Ltr
+        return Outline.Generic(
+            buildSquirclePath(
+                width = size.width,
+                height = size.height,
+                tl = if (isLtr) rPx else 0f,
+                tr = if (isLtr) 0f else rPx,
+                br = if (isLtr) 0f else rPx,
+                bl = if (isLtr) rPx else 0f,
+                smoothing = smoothing.coerceIn(0f, 1f)
+            )
+        )
     }
 }
 

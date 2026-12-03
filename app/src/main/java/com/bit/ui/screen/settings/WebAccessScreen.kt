@@ -195,7 +195,7 @@ fun WebAccessSectionCard(
                         }
                     }
 
-                    Switch(
+                    com.bit.ui.components.BitSwitch(
                         checked = isRunning,
                         onCheckedChange = { start ->
                             haptics.selection()

@@ -14,10 +14,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Ported from AndroidHarness (com.androidharness.app.automation), MIT License.
@@ -46,6 +48,9 @@ class AutomationRepository(
     private val _globalEnabled = MutableStateFlow(prefs?.getBoolean("global_enabled", true) ?: true)
     val globalEnabled: StateFlow<Boolean> = _globalEnabled.asStateFlow()
 
+    private val stateMutex = Mutex()
+    private val deletedTaskIds = ConcurrentHashMap.newKeySet<String>()
+
     init {
         scope.launch {
             loadAll()
@@ -56,17 +61,24 @@ class AutomationRepository(
         val u = ums ?: return
         val cr = chatRepo ?: return
         cr.migrationLock.withLock {
-            withContext(Dispatchers.IO) {
-                val loadedTasks = u.getAll(automationsCollection).mapNotNull { rec ->
-                    recordToTask(rec)
-                }.sortedByDescending { it.createdAt }
+            val (loadedTasks, loadedHistory) = withContext(Dispatchers.IO) {
+                val t = u.getAll(automationsCollection)
+                    .mapNotNull { rec -> recordToTask(rec) }
+                    .filterNot { it.id in deletedTaskIds }
+                    .distinctBy { it.id }
+                    .sortedByDescending { it.createdAt }
 
-                val loadedHistory = u.getAll(historyCollection).mapNotNull { rec ->
-                    recordToHistory(rec)
-                }.sortedByDescending { it.startedAt }
+                val h = u.getAll(historyCollection)
+                    .mapNotNull { rec -> recordToHistory(rec) }
+                    .filterNot { it.taskId in deletedTaskIds }
+                    .distinctBy { it.id }
+                    .sortedByDescending { it.startedAt }
 
-                _tasks.value = loadedTasks
-                _history.value = loadedHistory
+                t to h
+            }
+            stateMutex.withLock {
+                _tasks.value = loadedTasks.filterNot { it.id in deletedTaskIds }
+                _history.value = loadedHistory.filterNot { it.taskId in deletedTaskIds }
             }
         }
     }
@@ -74,24 +86,29 @@ class AutomationRepository(
     fun task(id: String): AutomationTask? = _tasks.value.firstOrNull { it.id == id }
 
     suspend fun saveTask(task: AutomationTask) {
+        deletedTaskIds.remove(task.id)
         val u = ums
         val cr = chatRepo
         if (u != null && cr != null) {
             cr.migrationLock.withLock {
                 withContext(Dispatchers.IO) {
+                    u.ensureCollection(automationsCollection)
                     val record = taskToRecord(task)
                     u.put(automationsCollection, record)
                 }
             }
         }
 
-        val current = _tasks.value.toMutableList()
-        val idx = current.indexOfFirst { it.id == task.id }
-        if (idx >= 0) current[idx] = task else current.add(0, task)
-        _tasks.value = current
+        stateMutex.withLock {
+            val current = _tasks.value.toMutableList()
+            val idx = current.indexOfFirst { it.id == task.id }
+            if (idx >= 0) current[idx] = task else current.add(0, task)
+            _tasks.value = current
+        }
     }
 
     suspend fun updateTask(id: String, transform: (AutomationTask) -> AutomationTask): AutomationTask? {
+        if (id in deletedTaskIds) return null
         val current = task(id) ?: return null
         val next = transform(current)
         val u = ums
@@ -99,31 +116,68 @@ class AutomationRepository(
         if (u != null && cr != null) {
             cr.migrationLock.withLock {
                 withContext(Dispatchers.IO) {
-                    val record = taskToRecord(next)
-                    u.put(automationsCollection, record)
+                    if (id !in deletedTaskIds) {
+                        u.ensureCollection(automationsCollection)
+                        val record = taskToRecord(next)
+                        u.put(automationsCollection, record)
+                    }
                 }
             }
         }
 
-        val list = _tasks.value.toMutableList()
-        val idx = list.indexOfFirst { it.id == id }
-        if (idx >= 0) list[idx] = next else list.add(0, next)
-        _tasks.value = list
+        stateMutex.withLock {
+            if (id in deletedTaskIds) return null
+            val list = _tasks.value.toMutableList()
+            val idx = list.indexOfFirst { it.id == id }
+            if (idx >= 0) list[idx] = next else list.add(0, next)
+            _tasks.value = list
+        }
         return next
     }
 
     suspend fun deleteTask(id: String) {
-        val u = ums
-        val cr = chatRepo
-        if (u != null && cr != null) {
-            cr.migrationLock.withLock {
-                withContext(Dispatchers.IO) {
-                    val matching = u.queryString(automationsCollection, Tags.Automation.ID, id)
-                    matching.forEach { u.delete(automationsCollection, it.id) }
+        deletedTaskIds.add(id)
+        stateMutex.withLock {
+            _tasks.value = _tasks.value.filterNot { it.id == id }
+            _history.value = _history.value.filterNot { it.taskId == id }
+        }
+        val u = ums ?: return
+        val cr = chatRepo ?: return
+        cr.migrationLock.withLock {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val allTasks = u.getAll(automationsCollection)
+                        .filter { it.getString(Tags.Automation.ID) == id }
+                    val indexedTasks = runCatching {
+                        u.queryString(automationsCollection, Tags.Automation.ID, id)
+                    }.getOrDefault(emptyList())
+                    val taskRecordIds = (allTasks + indexedTasks)
+                        .map { it.id }
+                        .filter { it > 0 }
+                        .distinct()
+                    taskRecordIds.forEach { recId ->
+                        if (!u.delete(automationsCollection, recId)) {
+                            Log.w(TAG, "Failed to delete automation UMS record $recId for task $id")
+                        }
+                    }
+
+                    val allHist = u.getAll(historyCollection)
+                        .filter { it.getString(Tags.AutomationHistory.TASK_ID) == id }
+                    val indexedHist = runCatching {
+                        u.queryString(historyCollection, Tags.AutomationHistory.TASK_ID, id)
+                    }.getOrDefault(emptyList())
+                    val histRecordIds = (allHist + indexedHist)
+                        .map { it.id }
+                        .filter { it > 0 }
+                        .distinct()
+                    histRecordIds.forEach { recId ->
+                        u.delete(historyCollection, recId)
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "Error deleting automation $id from UMS: ${err.message}")
                 }
             }
         }
-        _tasks.value = _tasks.value.filterNot { it.id == id }
     }
 
     suspend fun addHistory(entry: AutomationHistoryEntry) {
@@ -172,7 +226,10 @@ class AutomationRepository(
 
     private fun taskToRecord(task: AutomationTask): UmsRecord {
         val existing = ums?.queryString(automationsCollection, Tags.Automation.ID, task.id)?.firstOrNull()
-        val builder = existing?.toBuilder() ?: UmsRecord.create()
+            ?: ums?.getAll(automationsCollection)?.firstOrNull { it.getString(Tags.Automation.ID) == task.id }
+        val builder = UmsRecord.create().apply {
+            if (existing != null && existing.id > 0) id(existing.id)
+        }
 
         return builder
             .putString(Tags.Automation.ID, task.id)
@@ -277,7 +334,10 @@ class AutomationRepository(
 
     private fun historyToRecord(entry: AutomationHistoryEntry): UmsRecord {
         val existing = ums?.queryString(historyCollection, Tags.AutomationHistory.ID, entry.id)?.firstOrNull()
-        val builder = existing?.toBuilder() ?: UmsRecord.create()
+            ?: ums?.getAll(historyCollection)?.firstOrNull { it.getString(Tags.AutomationHistory.ID) == entry.id }
+        val builder = UmsRecord.create().apply {
+            if (existing != null && existing.id > 0) id(existing.id)
+        }
 
         return builder
             .putString(Tags.AutomationHistory.ID, entry.id)

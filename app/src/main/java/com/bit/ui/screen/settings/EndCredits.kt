@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -282,7 +283,11 @@ private fun CreditRoll(
     progress: Float,
     onHeightMeasured: (Float) -> Unit
 ) {
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+    ) {
         val screenHeightPx = constraints.maxHeight.toFloat()
         var actualHeightPx by remember { mutableFloatStateOf(0f) }
 
@@ -293,11 +298,14 @@ private fun CreditRoll(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .wrapContentHeight(unbounded = true)
                 .align(Alignment.Center)
+                .padding(horizontal = 24.dp)
                 .onGloballyPositioned { coords ->
-                    if (actualHeightPx == 0f) {
-                        actualHeightPx = coords.size.height.toFloat()
-                        onHeightMeasured(actualHeightPx)
+                    val measured = coords.size.height.toFloat()
+                    if (measured > 0f && kotlin.math.abs(actualHeightPx - measured) > 1f) {
+                        actualHeightPx = measured
+                        onHeightMeasured(measured)
                     }
                 }
                 .graphicsLayer { translationY = currentY },
@@ -429,60 +437,102 @@ val bitCreditLines = listOf(
     CreditLine.Space(120),
 
     CreditLine.Heading("BIT"),
-    CreditLine.Name("Offline On-Device AI Client"),
+    CreditLine.Name("On-Device AI & Autonomous Agent Studio"),
     CreditLine.Space(48),
 
     CreditLine.Role("CREATOR & ARCHITECT"),
     CreditLine.Name("Jaswanth Sanjay Nekkanti"),
     CreditLine.Space(48),
 
+    CreditLine.Role("AGENT HARNESS & INTELLIGENCE"),
+    CreditLine.Name("Multi-Turn Agent Loop & Auto Failover"),
+    CreditLine.Name("Structured Plan Mode & Sub-Agent Delegation"),
+    CreditLine.Name("PRoot Linux Workspace & Shell Sandbox"),
+    CreditLine.Name("ShadowGit Snapshots & Eclipse JGit Client"),
+    CreditLine.Name("Scheduled Automations & Background Worker"),
+    CreditLine.Name("Memory Vault v2 & Semantic Fact Extractor"),
+    CreditLine.Name("Context Window & Session Cost Estimator"),
+    CreditLine.Name("118+ Offline Learn BIT Guides & Bundled Skills"),
+    CreditLine.Space(48),
+
+    CreditLine.Role("ANDROID 16 & TACTILE EXPERIENCE"),
+    CreditLine.Name("Android 16 Promoted Live Updates"),
+    CreditLine.Name("Biometric Turbo Safety Gate"),
+    CreditLine.Name("BIT Rumble Waveform Haptics Engine"),
+    CreditLine.Name("Customizable Avatar v2 & Liquid Glass UI"),
+    CreditLine.Name("Live Streaming Voice Dictation"),
+    CreditLine.Space(48),
+
     // ENGINES AND RUNTIMES
     CreditLine.Role("ENGINES AND RUNTIMES"),
-    CreditLine.Name("llama.kt SDK"),
-    CreditLine.Name("ggml and KleidiAI runtime"),
-    CreditLine.Name("sherpa-onnx by k2-fsa team"),
-    CreditLine.Name("Stable Diffusion engine"),
+    CreditLine.Name("llama.kt SDK & Native C++ Bridge"),
+    CreditLine.Name("BitNet 1.58-bit Inference Runtime"),
+    CreditLine.Name("ggml and KleidiAI ARM64 Kernels"),
+    CreditLine.Name("sherpa-onnx by k2-fsa Team"),
+    CreditLine.Name("Stable Diffusion On-Device Pipeline"),
     CreditLine.Name("ONNX Runtime"),
+    CreditLine.Name("Unified Memory System (UMS)"),
     CreditLine.Name("PDFium and miniz"),
     CreditLine.Space(48),
 
     // MODELS IN THE CATALOG
-    CreditLine.Role("MODELS IN THE CATALOG"),
+    CreditLine.Role("MODELS & CLOUD GATEWAYS"),
     CreditLine.Name("Llama by Meta AI"),
-    CreditLine.Name("Qwen3 by the Qwen team"),
-    CreditLine.Name("Mistral and Gemma"),
-    CreditLine.Name("Whisper by OpenAI"),
-    CreditLine.Name("Piper voices by Michael Hansen"),
-    CreditLine.Name("Hosted on HuggingFace"),
+    CreditLine.Name("Qwen3 by the Qwen Team"),
+    CreditLine.Name("Mistral, Gemma & DeepSeek"),
+    CreditLine.Name("Claude, OpenAI & Gemini Gateways"),
+    CreditLine.Name("OpenRouter & Kilo Auto Free Routing"),
+    CreditLine.Name("Whisper by OpenAI & Piper Voices"),
+    CreditLine.Name("Hosted on Hugging Face"),
     CreditLine.Space(48),
 
-    // DOCUMENT AND RAG PIPELINE
-    CreditLine.Role("DOCUMENT AND RAG PIPELINE"),
+    // TERMINALS, EDITORS & WORKSPACES
+    CreditLine.Role("TERMINALS, EDITORS & DEVICE TOOLS"),
+    CreditLine.Name("Termux & Terminal View Emulator"),
+    CreditLine.Name("Shizuku"),
+    CreditLine.Name("CodeGraph"),
+    CreditLine.Name("Sora Editor by Rosemoe"),
+    CreditLine.Name("Eruda Mobile DevTools"),
+    CreditLine.Space(48),
+
+    // DOCUMENT AND WEB PIPELINE
+    CreditLine.Role("DOCUMENT & TOOLING STACK"),
     CreditLine.Name("PDFBox Android by Tom Roush"),
     CreditLine.Name("Jsoup by Jonathan Hedley"),
-    CreditLine.Name("Apache Commons Compress"),
+    CreditLine.Name("OkHttp, Retrofit & Apache Commons Compress"),
+    CreditLine.Space(48),
+
+    // INSPIRED BY
+    CreditLine.Role("INSPIRED BY"),
+    CreditLine.Name("Hermes Agent"),
+    CreditLine.Name("Aider"),
+    CreditLine.Name("Cline"),
+    CreditLine.Name("Claude Code"),
+    CreditLine.Name("Browser Use"),
+    CreditLine.Name("llama.cpp"),
     CreditLine.Space(48),
 
     // ANDROID STACK
-    CreditLine.Role("ANDROID STACK"),
+    CreditLine.Role("ANDROID & DESIGN STACK"),
     CreditLine.Name("Android OS and AOSP"),
     CreditLine.Name("Jetpack Compose and Material Design 3"),
-    CreditLine.Name("Hilt and Room Database"),
-    CreditLine.Name("Kotlin and Coroutines"),
-    CreditLine.Name("kotlinx.serialization"),
+    CreditLine.Name("Kyant Backdrop & Haze Glass Surfaces"),
+    CreditLine.Name("Hilt, Room Database, WorkManager & DataStore"),
+    CreditLine.Name("Kotlin, Coroutines & kotlinx.serialization"),
     CreditLine.Space(48),
 
     // BUILT WITH
     CreditLine.Role("BUILT WITH"),
-    CreditLine.Name("Android Studio"),
-    CreditLine.Name("Gradle"),
+    CreditLine.Name("Android Studio & Gradle"),
+    CreditLine.Name("NDK & CMake Native Toolchains"),
     CreditLine.Space(48),
 
     // SPECIAL THANKS
     CreditLine.Role("SPECIAL THANKS"),
-    CreditLine.Name("Every person who installed this"),
-    CreditLine.Name("Every bug report"),
-    CreditLine.Name("The open-source community"),
+    CreditLine.Name("Every person who installed BIT"),
+    CreditLine.Name("Every Discord community member"),
+    CreditLine.Name("Every bug report & review"),
+    CreditLine.Name("The open-source AI & Android ecosystem"),
     CreditLine.Space(64),
 
     // FOOTER

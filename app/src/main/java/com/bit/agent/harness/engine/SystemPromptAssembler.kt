@@ -32,8 +32,26 @@ class SystemPromptAssembler @Inject constructor(
             }
             val mcpPrompt = toolRegistry.mcpManager?.getLiveMcpCapabilityPrompt().orEmpty()
             if (mcpPrompt.isNotBlank()) {
-                appendLine("## Connected MCP Servers")
+                appendLine("## Connected MCP Servers (App-Wide)")
                 appendLine(mcpPrompt)
+                appendLine()
+            }
+            val ghLine = runCatching {
+                com.bit.di.AppContainer.getContext()?.let { ctx ->
+                    val mgr = com.bit.github.GitHubAuthManager.getInstance(ctx)
+                    val cred = mgr.loadCredential()
+                    val login = cred?.login?.takeIf { it.isNotBlank() && !cred.token.isBlank() }
+                        ?: mgr.state.value.login?.takeIf { mgr.state.value.isConnected }
+                    if (!login.isNullOrBlank()) {
+                        "Connected as @$login (app-wide across all chats; verify via doctor or github_api)."
+                    } else {
+                        "Not connected (connect in Settings > GitHub integration)."
+                    }
+                }
+            }.getOrNull()
+            if (!ghLine.isNullOrBlank()) {
+                appendLine("## Connected GitHub Account (App-Wide)")
+                appendLine(ghLine)
                 appendLine()
             }
             val skillsPrompt = toolRegistry.skillManager?.getSkillCatalogPrompt().orEmpty()

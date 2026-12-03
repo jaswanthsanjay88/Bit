@@ -1022,7 +1022,10 @@ private fun ProviderDetailView(
     }
 
     val filteredModels = remember(availableModels, searchQuery, currentModelName) {
-        val baseList = if (availableModels.isNotEmpty()) availableModels else listOfNotNull(currentModelName.takeIf { it.isNotBlank() })
+        val baseList = (if (availableModels.isNotEmpty()) availableModels else listOfNotNull(currentModelName.takeIf { it.isNotBlank() }))
+            .filterNot { modelId ->
+                modelId != currentModelName && FreeModelCatalog.isPreviewModel(modelId)
+            }
         if (searchQuery.isBlank()) baseList
         else baseList.filter { it.contains(searchQuery, ignoreCase = true) }
     }

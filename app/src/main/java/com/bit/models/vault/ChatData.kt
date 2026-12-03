@@ -19,7 +19,15 @@ data class ChatInfo(
     val workspaceId: String? = null,
     val origin: String = "user",
     val projectId: String? = null,
-    val userRenamed: Boolean = false
+    val userRenamed: Boolean = false,
+    val runMode: String = "BUILD",
+    val automationId: String? = null,
+    val automationSchedule: String? = null
+)
+
+data class MessagePage(
+    val messages: List<Messages>,
+    val hasMoreOlder: Boolean
 )
 
 data class MessageSearchResult(

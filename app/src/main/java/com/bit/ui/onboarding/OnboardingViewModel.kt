@@ -1,27 +1,28 @@
 package com.bit.ui.onboarding
 
-import android.Manifest
 import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
-import android.os.PowerManager
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.bit.data.AppMode
+import com.bit.data.AppSettingsDataStore
+import com.bit.data.PersistedOnboardingState
 import com.bit.data.SetupDataStore
 import com.bit.data.TermsDataStore
 import com.bit.di.AppContainer
 import com.bit.di.ApplicationScope
 import com.bit.models.data.ModelType
 import com.bit.models.enums.ProviderType
+import com.bit.repo.WorkspaceRepository
 import com.bit.service.ModelDownloadService
+import com.bit.ui.bitbot.AvatarPalette
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,9 +34,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import com.bit.repo.WorkspaceRepository
+import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
 
@@ -58,14 +60,11 @@ internal object OnboardingWorkspaceProgressStore {
 }
 
 internal data class RestorableOnboardingSnapshot(
-    val step: OnboardingStep = OnboardingStep.Welcome,
+    val step: OnboardingStep = OnboardingStep.Splash,
     val thinkingMode: ThinkingMode = ThinkingMode.BYOK,
     val modeLocked: Boolean = false,
+    val wifiOnlyDownloads: Boolean = true,
     val waitingForWifi: Boolean = false,
-    val meteredDecisionMade: Boolean = false,
-    val voiceToggleOn: Boolean = true,
-    val notificationsToggleOn: Boolean = true,
-    val backgroundToggleOn: Boolean = true,
     val selectedOfflineModelId: String = "qwen3.5-0.8b-q4km"
 )
 
@@ -73,17 +72,14 @@ internal object OnboardingSavedStateCodec {
     private const val KEY_STEP = "onboarding_step"
     private const val KEY_MODE = "onboarding_mode"
     private const val KEY_MODE_LOCKED = "onboarding_mode_locked"
+    private const val KEY_WIFI_ONLY = "onboarding_wifi_only"
     private const val KEY_WAITING_WIFI = "onboarding_waiting_wifi"
-    private const val KEY_METERED_DECIDED = "onboarding_metered_decided"
-    private const val KEY_VOICE_TOGGLE = "onboarding_voice_toggle"
-    private const val KEY_NOTIF_TOGGLE = "onboarding_notif_toggle"
-    private const val KEY_BG_TOGGLE = "onboarding_bg_toggle"
     private const val KEY_SELECTED_MODEL = "onboarding_selected_model"
 
     fun restore(handle: SavedStateHandle): RestorableOnboardingSnapshot {
         val step = handle.get<String>(KEY_STEP)
             ?.let { raw -> OnboardingStep.entries.firstOrNull { it.name == raw } }
-            ?: OnboardingStep.Welcome
+            ?: OnboardingStep.Splash
         val mode = handle.get<String>(KEY_MODE)
             ?.let { raw -> ThinkingMode.entries.firstOrNull { it.name == raw } }
             ?: ThinkingMode.BYOK
@@ -91,11 +87,8 @@ internal object OnboardingSavedStateCodec {
             step = step,
             thinkingMode = mode,
             modeLocked = handle.get<Boolean>(KEY_MODE_LOCKED) ?: false,
+            wifiOnlyDownloads = handle.get<Boolean>(KEY_WIFI_ONLY) ?: true,
             waitingForWifi = handle.get<Boolean>(KEY_WAITING_WIFI) ?: false,
-            meteredDecisionMade = handle.get<Boolean>(KEY_METERED_DECIDED) ?: false,
-            voiceToggleOn = handle.get<Boolean>(KEY_VOICE_TOGGLE) ?: true,
-            notificationsToggleOn = handle.get<Boolean>(KEY_NOTIF_TOGGLE) ?: true,
-            backgroundToggleOn = handle.get<Boolean>(KEY_BG_TOGGLE) ?: true,
             selectedOfflineModelId = handle.get<String>(KEY_SELECTED_MODEL) ?: "qwen3.5-0.8b-q4km"
         )
     }
@@ -104,11 +97,8 @@ internal object OnboardingSavedStateCodec {
         handle[KEY_STEP] = state.step.name
         handle[KEY_MODE] = state.thinkingMode.name
         handle[KEY_MODE_LOCKED] = state.modeLocked
+        handle[KEY_WIFI_ONLY] = state.wifiOnlyDownloads
         handle[KEY_WAITING_WIFI] = state.waitingForWifi
-        handle[KEY_METERED_DECIDED] = state.meteredDecisionMade
-        handle[KEY_VOICE_TOGGLE] = state.voiceToggleOn
-        handle[KEY_NOTIF_TOGGLE] = state.notificationsToggleOn
-        handle[KEY_BG_TOGGLE] = state.backgroundToggleOn
         handle[KEY_SELECTED_MODEL] = state.selectedOfflineModelId
     }
 }
@@ -123,6 +113,7 @@ class OnboardingViewModel @Inject constructor(
 
     private val setupDataStore = SetupDataStore(application)
     private val termsDataStore = TermsDataStore(application)
+    private val appSettingsDataStore = AppSettingsDataStore(application)
     private val systemRepo = AppContainer.getModelRepository()
     private val connectivityManager = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
@@ -136,16 +127,16 @@ class OnboardingViewModel @Inject constructor(
     private val sttModelId = "whisper-tiny-stt"
     private val ttsModelId = "piper-amy-tts"
     private var registeredNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var essentialsCompletionNotified = false
 
     init {
         detectSystemRam()
-        checkInitialPermissions()
+        restorePersistedOnboardingAndAvatar()
         observeDownloadStates()
         observeWorkspaceStore()
         observeNetworkChanges()
         checkExistingModels()
         checkExistingEssentials()
-        initRecommendedModels()
     }
 
     private fun initialStateFromSavedHandle(): OnboardingUiState {
@@ -154,20 +145,71 @@ class OnboardingViewModel @Inject constructor(
             step = restored.step,
             thinkingMode = restored.thinkingMode,
             modeLocked = restored.modeLocked,
+            wifiOnlyDownloads = restored.wifiOnlyDownloads,
             waitingForWifi = restored.waitingForWifi,
-            meteredDecisionMade = restored.meteredDecisionMade,
-            voiceToggleOn = restored.voiceToggleOn,
-            notificationsToggleOn = restored.notificationsToggleOn,
-            backgroundToggleOn = restored.backgroundToggleOn,
             selectedOfflineModelId = restored.selectedOfflineModelId
         )
     }
 
+    fun configureReplay(isReplay: Boolean) {
+        _uiState.update { it.copy(isReplay = isReplay) }
+    }
+
+    private fun restorePersistedOnboardingAndAvatar() {
+        viewModelScope.launch {
+            val saved = runCatching { setupDataStore.onboardingState.first() }.getOrNull()
+            val appearance = runCatching { appSettingsDataStore.appearancePrefs.first() }.getOrNull()
+            _uiState.update { cur ->
+                val savedStep = saved?.stepName
+                    ?.let { name -> OnboardingStep.entries.firstOrNull { it.name == name } }
+                    ?: cur.step
+                val effectiveStep = if (cur.step != OnboardingStep.Splash) cur.step else savedStep
+                val savedMode = saved?.modeName
+                    ?.let { name -> ThinkingMode.entries.firstOrNull { it.name == name } }
+                    ?: cur.thinkingMode
+                val resolvedModelId = saved?.selectedModelId?.takeIf { it.isNotBlank() }
+                    ?: cur.recommendedOfflineModel.id
+                cur.copy(
+                    step = effectiveStep,
+                    thinkingMode = savedMode,
+                    modeLocked = saved?.modeLocked ?: cur.modeLocked,
+                    wifiOnlyDownloads = saved?.wifiOnly ?: cur.wifiOnlyDownloads,
+                    waitingForWifi = saved?.waitingForWifi ?: cur.waitingForWifi,
+                    selectedOfflineModelId = resolvedModelId,
+                    avatarShapeId = appearance?.avatar?.shapeId ?: cur.avatarShapeId,
+                    avatarColorId = appearance?.avatar?.colorId ?: cur.avatarColorId,
+                    customColorArgb = appearance?.avatar?.customColorArgb ?: cur.customColorArgb
+                )
+            }
+            if (_uiState.value.step == OnboardingStep.GetReady &&
+                _uiState.value.thinkingMode == ThinkingMode.BYOK &&
+                !_uiState.value.essentialsDone
+            ) {
+                beginByokSetupIfPermitted()
+            }
+        }
+    }
+
     private fun updateAndPersist(transform: (OnboardingUiState) -> OnboardingUiState) {
+        var snapshotForDisk: PersistedOnboardingState? = null
         _uiState.update { prev ->
             val next = transform(prev)
             OnboardingSavedStateCodec.persist(savedStateHandle, next)
+            snapshotForDisk = PersistedOnboardingState(
+                stepName = next.step.name,
+                modeName = next.thinkingMode.name,
+                modeLocked = next.modeLocked,
+                wifiOnly = next.wifiOnlyDownloads,
+                waitingForWifi = next.waitingForWifi,
+                selectedModelId = next.selectedOfflineModelId,
+                activeDownloadTickets = next.activeDownloadTickets.joinToString(",")
+            )
             next
+        }
+        snapshotForDisk?.let { persisted ->
+            appScope.launch(Dispatchers.IO) {
+                runCatching { setupDataStore.saveOnboardingState(persisted) }
+            }
         }
     }
 
@@ -177,11 +219,43 @@ class OnboardingViewModel @Inject constructor(
         val memInfo = ActivityManager.MemoryInfo()
         actManager?.getMemoryInfo(memInfo)
         val ramGb = memInfo.totalMem / (1024f * 1024f * 1024f)
+        val models = buildRecommendedModels()
+        val ramMatchedId = when {
+            ramGb < 5.0f -> "liquid-lfm2-350m"
+            ramGb >= 9.0f -> "qwen2.5-1.5b-q4km"
+            else -> "qwen3.5-0.8b-q4km"
+        }
 
-        _uiState.update {
-            it.copy(totalRamGb = ramGb)
+        _uiState.update { cur ->
+            val selected = if (cur.selectedOfflineModelId == targetModelId) ramMatchedId else cur.selectedOfflineModelId
+            cur.copy(
+                totalRamGb = ramGb,
+                offlineModels = models,
+                selectedOfflineModelId = selected
+            )
         }
     }
+
+    private fun buildRecommendedModels(): List<RecommendedModelItem> = listOf(
+        RecommendedModelItem(
+            id = "qwen3.5-0.8b-q4km",
+            name = "Qwen 3.5 0.8B",
+            size = "600 MB",
+            desc = "Fits your phone"
+        ),
+        RecommendedModelItem(
+            id = "liquid-lfm2-350m",
+            name = "Liquid LFM2 350M",
+            size = "280 MB",
+            desc = "Fits your phone"
+        ),
+        RecommendedModelItem(
+            id = "qwen2.5-1.5b-q4km",
+            name = "Qwen 2.5 1.5B",
+            size = "1.1 GB",
+            desc = "Fits your phone"
+        )
+    )
 
     private fun observeWorkspaceStore() {
         viewModelScope.launch {
@@ -202,14 +276,14 @@ class OnboardingViewModel @Inject constructor(
         }
     }
 
-    private fun isNetworkConnected(): Boolean {
+    private fun isNetworkConnectedNow(): Boolean {
         val cm = connectivityManager ?: return true
         val net = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
-    private fun isNetworkMetered(): Boolean {
+    private fun isNetworkMeteredNow(): Boolean {
         val cm = connectivityManager ?: return false
         val net = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return cm.isActiveNetworkMetered
@@ -218,19 +292,16 @@ class OnboardingViewModel @Inject constructor(
 
     private fun observeNetworkChanges() {
         val cm = connectivityManager ?: return
-        _uiState.update { it.copy(isMeteredNetwork = isNetworkMetered()) }
+        _uiState.update {
+            it.copy(
+                isNetworkConnected = isNetworkConnectedNow(),
+                isMeteredNetwork = isNetworkMeteredNow()
+            )
+        }
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                refreshConnectivityState()
-            }
-
-            override fun onLost(network: Network) {
-                refreshConnectivityState()
-            }
-
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                refreshConnectivityState()
-            }
+            override fun onAvailable(network: Network) = refreshConnectivityState()
+            override fun onLost(network: Network) = refreshConnectivityState()
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = refreshConnectivityState()
         }
         runCatching {
             cm.registerDefaultNetworkCallback(callback)
@@ -239,18 +310,27 @@ class OnboardingViewModel @Inject constructor(
     }
 
     private fun refreshConnectivityState() {
-        val metered = isNetworkMetered()
-        val connected = isNetworkConnected()
-        _uiState.update { it.copy(isMeteredNetwork = metered) }
+        val metered = isNetworkMeteredNow()
+        val connected = isNetworkConnectedNow()
+        _uiState.update { cur ->
+            val clearedOfflineError = if (connected && cur.essentialsError == OFFLINE_ERROR_COPY) null else cur.essentialsError
+            cur.copy(
+                isNetworkConnected = connected,
+                isMeteredNetwork = metered,
+                essentialsError = clearedOfflineError
+            )
+        }
         val cur = _uiState.value
-        if (connected && !metered && cur.waitingForWifi && cur.modeLocked) {
-            updateAndPersist {
-                it.copy(
-                    waitingForWifi = false,
-                    essentialsError = null
-                )
+        val canDownloadOnWifi = connected && (!metered || !cur.wifiOnlyDownloads)
+        if (canDownloadOnWifi && (cur.waitingForWifi || cur.essentialsError == null) && cur.step == OnboardingStep.GetReady) {
+            if (cur.waitingForWifi) {
+                updateAndPersist { it.copy(waitingForWifi = false, essentialsError = null) }
+                if (cur.thinkingMode == ThinkingMode.BYOK) {
+                    beginByokSetupIfPermitted()
+                } else {
+                    startModelDownload(cur.selectedOfflineModelId)
+                }
             }
-            beginBackgroundSetupForSelectedMode()
         }
     }
 
@@ -262,85 +342,29 @@ class OnboardingViewModel @Inject constructor(
         registeredNetworkCallback = null
     }
 
-    private fun initRecommendedModels() {
-        val models = listOf(
-            RecommendedModelItem(
-                id = "qwen3.5-0.8b-q4km",
-                name = "Qwen 3.5 0.8B",
-                size = "600 MB",
-                desc = "Fast, efficient on-device intelligence."
-            ),
-            RecommendedModelItem(
-                id = "liquid-lfm2-350m",
-                name = "Liquid LFM2 350M",
-                size = "280 MB",
-                desc = "Ultra-compact on-device model."
-            ),
-            RecommendedModelItem(
-                id = "qwen2.5-1.5b-q4km",
-                name = "Qwen 2.5 1.5B",
-                size = "1.1 GB",
-                desc = "High-accuracy reasoning for 8GB+ RAM."
-            )
-        )
-        _uiState.update { it.copy(offlineModels = models) }
-    }
-
-    fun checkInitialPermissions() {
-        val context = getApplication<Application>()
-        val micGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-
-        val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
-
-        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val batteryIgnored = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            powerManager?.isIgnoringBatteryOptimizations(context.packageName) ?: true
-        } else {
-            true
-        }
-
-        _uiState.update {
-            it.copy(
-                micGranted = micGranted,
-                notificationsGranted = notifGranted,
-                batteryOptimizationIgnored = batteryIgnored
-            )
-        }
-    }
-
     private fun checkExistingModels() {
         viewModelScope.launch {
-            try {
+            runCatching {
                 val installed = systemRepo.getAllModels().first()
-                val hasTarget = installed.any { it.id == targetModelId || it.providerType == ProviderType.GGUF }
+                val hasTarget = installed.any { it.id == _uiState.value.selectedOfflineModelId || it.providerType == ProviderType.GGUF }
                 if (hasTarget) {
                     _uiState.update { it.copy(modelState = ModelSetupState.Ready) }
                 }
-            } catch (_: Exception) {}
+            }
         }
     }
 
     private fun checkExistingEssentials() {
         val context = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
-            try {
+            runCatching {
                 val sttDir = com.bit.global.AppPaths.sttModel(context)
                 val sttReady = sttDir.exists() && (sttDir.listFiles()?.isNotEmpty() == true)
 
                 val ttsParentDir = com.bit.global.AppPaths.ttsModel(context)
                 val ttsDir = File(ttsParentDir, ttsModelId)
-                val ttsReady = (ttsDir.exists() && ttsDir.listFiles()?.isNotEmpty() == true) || 
-                               (ttsParentDir.exists() && ttsParentDir.listFiles()?.isNotEmpty() == true)
+                val ttsReady = (ttsDir.exists() && ttsDir.listFiles()?.isNotEmpty() == true) ||
+                    (ttsParentDir.exists() && ttsParentDir.listFiles()?.isNotEmpty() == true)
 
                 val defaultWs = workspaceRepository.getAll().firstOrNull()
                 val wsReady = defaultWs != null && workspaceRepository.manager.hasRootfs(defaultWs.root)
@@ -352,17 +376,11 @@ class OnboardingViewModel @Inject constructor(
                         ttsProgress = if (ttsReady) 1.0f else it.ttsProgress,
                         workspaceProgress = if (wsReady) 1.0f else it.workspaceProgress,
                         sdkProgress = if (sdkReady) 1.0f else it.sdkProgress,
-                        gradleProgress = if (sdkReady) 1.0f else it.gradleProgress,
+                        gradleProgress = if (sdkReady) 1.0f else it.gradleProgress
                     )
                 }
                 checkEssentialsCompletion()
-                val cur = _uiState.value
-                if (cur.modeLocked && !cur.waitingForWifi && !cur.essentialsDone) {
-                    kotlinx.coroutines.withContext(Dispatchers.Main) {
-                        beginBackgroundSetupForSelectedMode()
-                    }
-                }
-            } catch (_: Exception) {}
+            }
         }
     }
 
@@ -372,19 +390,39 @@ class OnboardingViewModel @Inject constructor(
         val ttsOk = s.ttsProgress >= 1f || ModelDownloadService.downloadStates.value[ttsModelId] is ModelDownloadService.DownloadState.Success
 
         val allDone = if (s.thinkingMode == ThinkingMode.BYOK) {
-            val wsOk = s.workspaceProgress >= 1f
-            val sdkOk = s.sdkProgress >= 1f
-            sttOk && ttsOk && wsOk && sdkOk
+            sttOk && ttsOk && s.workspaceProgress >= 1f && s.sdkProgress >= 1f
         } else {
-            sttOk && ttsOk
+            s.modelState is ModelSetupState.Ready
         }
 
-        if (allDone) {
+        if (allDone && !s.essentialsDone) {
             _uiState.update {
                 it.copy(
                     essentialsDone = true,
                     essentialsDownloading = false,
-                    essentialsStageMessage = "All essentials ready!"
+                    essentialsStageMessage = "All essentials ready!",
+                    successMomentKey = it.successMomentKey + 1
+                )
+            }
+            if (!essentialsCompletionNotified && s.thinkingMode == ThinkingMode.BYOK) {
+                essentialsCompletionNotified = true
+                postBackgroundReadyNotification()
+            }
+        }
+    }
+
+    private fun postBackgroundReadyNotification() {
+        val context = getApplication<Application>()
+        if (!com.bit.notification.NotificationHelper.hasPermission(context)) return
+        appScope.launch(Dispatchers.IO) {
+            runCatching {
+                val prefs = appSettingsDataStore.notificationPrefs.first()
+                com.bit.notification.NotificationHelper.postRunFinished(
+                    context = context,
+                    chatId = "onboarding_workspace_setup",
+                    chatTitle = "BIT Workspace",
+                    summary = "Workspace and voice tools are ready.",
+                    prefs = prefs
                 )
             }
         }
@@ -393,66 +431,56 @@ class OnboardingViewModel @Inject constructor(
     private fun observeDownloadStates() {
         viewModelScope.launch {
             ModelDownloadService.downloadStates.collect { states ->
-                // Model state
                 val activeModelId = _uiState.value.selectedOfflineModelId
-                val modelState = states[activeModelId] ?: states[targetModelId]
-                if (modelState != null) {
-                    when (modelState) {
+                val mState = states[activeModelId] ?: states[targetModelId]
+                if (mState != null) {
+                    when (mState) {
                         is ModelDownloadService.DownloadState.Downloading -> {
-                            val speedStr = if (modelState.speedBytesPerSec > 0) {
-                                val mb = modelState.speedBytesPerSec / (1024f * 1024f)
-                                String.format(java.util.Locale.US, "%.1f MB/s", mb)
+                            val speedStr = if (mState.speedBytesPerSec > 0) {
+                                String.format(java.util.Locale.US, "%.1f MB/s", mState.speedBytesPerSec / (1024f * 1024f))
                             } else ""
-                            val etaStr = if (modelState.etaSeconds > 0) {
-                                val mins = modelState.etaSeconds / 60
-                                val secs = modelState.etaSeconds % 60
-                                if (mins > 0) "${mins}m ${secs}s" else "${secs}s"
-                            } else ""
-
                             _uiState.update {
                                 it.copy(
-                                    modelState = ModelSetupState.Downloading(
-                                        progress = modelState.progress,
-                                        speedText = speedStr,
-                                        etaText = etaStr
-                                    )
+                                    modelState = ModelSetupState.Downloading(progress = mState.progress, speedText = speedStr),
+                                    essentialsError = null
                                 )
                             }
                         }
                         is ModelDownloadService.DownloadState.Paused -> {
                             _uiState.update {
-                                it.copy(modelState = ModelSetupState.Downloading(progress = modelState.progress))
+                                it.copy(modelState = ModelSetupState.Downloading(progress = mState.progress))
                             }
                         }
                         is ModelDownloadService.DownloadState.Success -> {
-                            _uiState.update { it.copy(modelState = ModelSetupState.Ready) }
+                            _uiState.update {
+                                it.copy(
+                                    modelState = ModelSetupState.Ready,
+                                    successMomentKey = it.successMomentKey + 1
+                                )
+                            }
                         }
                         is ModelDownloadService.DownloadState.Error -> {
                             _uiState.update {
                                 it.copy(
-                                    modelState = ModelSetupState.Failed(modelState.message),
+                                    modelState = ModelSetupState.Failed(OFFLINE_ERROR_COPY),
+                                    essentialsError = OFFLINE_ERROR_COPY,
                                     errorShakeKey = it.errorShakeKey + 1
                                 )
                             }
                         }
-                        else -> {}
+                        else -> Unit
                     }
                 }
 
-                // Essentials (STT & TTS)
                 val sttState = states[sttModelId]
                 val ttsState = states[ttsModelId]
-                val currentStt = _uiState.value.sttProgress
-                val currentTts = _uiState.value.ttsProgress
-
                 val sttProg = (sttState as? ModelDownloadService.DownloadState.Downloading)?.progress
-                    ?: if (sttState is ModelDownloadService.DownloadState.Success) 1f else currentStt
+                    ?: if (sttState is ModelDownloadService.DownloadState.Success) 1f else _uiState.value.sttProgress
                 val ttsProg = (ttsState as? ModelDownloadService.DownloadState.Downloading)?.progress
-                    ?: if (ttsState is ModelDownloadService.DownloadState.Success) 1f else currentTts
-
-                val sttErr = (sttState as? ModelDownloadService.DownloadState.Error)?.message
-                val ttsErr = (ttsState as? ModelDownloadService.DownloadState.Error)?.message
-                val voiceErr = sttErr ?: ttsErr
+                    ?: if (ttsState is ModelDownloadService.DownloadState.Success) 1f else _uiState.value.ttsProgress
+                val voiceErr = if (sttState is ModelDownloadService.DownloadState.Error || ttsState is ModelDownloadService.DownloadState.Error) {
+                    OFFLINE_ERROR_COPY
+                } else null
 
                 _uiState.update {
                     it.copy(
@@ -469,8 +497,53 @@ class OnboardingViewModel @Inject constructor(
 
     fun onEvent(event: OnboardingEvent) {
         when (event) {
+            is OnboardingEvent.SplashFinished -> {
+                if (_uiState.value.step == OnboardingStep.Splash) {
+                    updateAndPersist { it.copy(step = OnboardingStep.Hello, lastDirection = 1) }
+                }
+            }
             is OnboardingEvent.SelectThinkingMode -> {
-                updateAndPersist { it.copy(thinkingMode = event.mode) }
+                updateAndPersist {
+                    it.copy(
+                        thinkingMode = event.mode,
+                        nodKey = it.nodKey + 1
+                    )
+                }
+                persistAppModeImmediately(event.mode)
+            }
+            is OnboardingEvent.SelectAvatarShape -> {
+                updateAndPersist {
+                    it.copy(
+                        avatarShapeId = event.shapeId,
+                        nodKey = it.nodKey + 1
+                    )
+                }
+                appScope.launch(Dispatchers.IO) {
+                    appSettingsDataStore.saveAvatarShape(event.shapeId)
+                }
+            }
+            is OnboardingEvent.SelectAvatarColor -> {
+                updateAndPersist {
+                    it.copy(avatarColorId = event.colorId)
+                }
+                appScope.launch(Dispatchers.IO) {
+                    appSettingsDataStore.saveAvatarColorId(event.colorId)
+                }
+            }
+            is OnboardingEvent.ResetCustomizeAndSkip -> {
+                updateAndPersist {
+                    it.copy(
+                        avatarShapeId = "round",
+                        avatarColorId = AvatarPalette.DEFAULT_COLOR_ID,
+                        step = OnboardingStep.GetReady,
+                        lastDirection = 1
+                    )
+                }
+                appScope.launch(Dispatchers.IO) {
+                    appSettingsDataStore.saveAvatarShape("round")
+                    appSettingsDataStore.saveAvatarColorId(AvatarPalette.DEFAULT_COLOR_ID)
+                }
+                onEnteredGetReadyStep()
             }
             is OnboardingEvent.SelectOfflineModel -> {
                 updateAndPersist { it.copy(selectedOfflineModelId = event.modelId) }
@@ -478,98 +551,76 @@ class OnboardingViewModel @Inject constructor(
             is OnboardingEvent.StartOfflineModelDownload -> {
                 startModelDownload(event.modelId)
             }
-            is OnboardingEvent.PrimaryAction -> handlePrimaryAction()
-            is OnboardingEvent.SecondaryAction -> handleSecondaryAction()
-            is OnboardingEvent.BackPressed -> handleBackPressed()
-            is OnboardingEvent.RefreshPermissions -> checkInitialPermissions()
-            is OnboardingEvent.ToggleStatusExpanded -> {
-                _uiState.update { it.copy(statusCapsuleExpanded = !it.statusCapsuleExpanded) }
+            is OnboardingEvent.SetWifiOnlyDownloads -> {
+                updateAndPersist { it.copy(wifiOnlyDownloads = event.enabled) }
+                if (!event.enabled && _uiState.value.waitingForWifi) {
+                    updateAndPersist { it.copy(waitingForWifi = false, essentialsError = null) }
+                    if (_uiState.value.thinkingMode == ThinkingMode.BYOK) {
+                        beginByokSetupIfPermitted()
+                    } else {
+                        startModelDownload(_uiState.value.selectedOfflineModelId)
+                    }
+                } else if (event.enabled && isNetworkMeteredNow()) {
+                    pauseOnboardingDownloads()
+                    updateAndPersist { it.copy(waitingForWifi = true) }
+                }
             }
-            is OnboardingEvent.ToggleTechnicalDetails -> {
-                _uiState.update { it.copy(showTechnicalDetails = !it.showTechnicalDetails) }
+            is OnboardingEvent.OpenDetailsSheet -> {
+                _uiState.update { it.copy(showDetailsSheet = true) }
+            }
+            is OnboardingEvent.DismissDetailsSheet -> {
+                _uiState.update { it.copy(showDetailsSheet = false) }
             }
             is OnboardingEvent.RetryBackgroundSetup -> {
                 updateAndPersist { it.copy(essentialsError = null, waitingForWifi = false) }
                 OnboardingWorkspaceProgressStore.snapshot.update { it.copy(error = null) }
-                beginBackgroundSetupForSelectedMode()
-            }
-            is OnboardingEvent.WaitForWifi -> {
-                pauseOnboardingDownloads()
-                updateAndPersist {
-                    it.copy(
-                        waitingForWifi = true,
-                        meteredOfferVisible = false,
-                        meteredDecisionMade = true
-                    )
+                if (_uiState.value.thinkingMode == ThinkingMode.BYOK) {
+                    beginByokSetupIfPermitted()
+                } else {
+                    startModelDownload(_uiState.value.selectedOfflineModelId)
                 }
             }
-            is OnboardingEvent.DownloadNowOnMetered -> {
-                updateAndPersist {
-                    it.copy(
-                        waitingForWifi = false,
-                        meteredOfferVisible = false,
-                        meteredDecisionMade = true,
-                        essentialsError = null
-                    )
-                }
-                beginBackgroundSetupForSelectedMode()
-            }
-            is OnboardingEvent.SetVoiceToggle -> {
-                updateAndPersist { it.copy(voiceToggleOn = event.enabled) }
-            }
-            is OnboardingEvent.SetNotificationsToggle -> {
-                updateAndPersist { it.copy(notificationsToggleOn = event.enabled) }
-            }
-            is OnboardingEvent.SetBackgroundToggle -> {
-                updateAndPersist { it.copy(backgroundToggleOn = event.enabled) }
-            }
-            is OnboardingEvent.UpdateMicPermission -> {
-                _uiState.update {
-                    it.copy(
-                        micGranted = event.granted,
-                        micPermanentlyDenied = event.permanentlyDenied,
-                        grantedBurstKey = if (event.granted) it.grantedBurstKey + 1 else it.grantedBurstKey
-                    )
-                }
-            }
-            is OnboardingEvent.UpdateNotificationsPermission -> {
-                _uiState.update {
-                    it.copy(
-                        notificationsGranted = event.granted,
-                        notificationsPermanentlyDenied = event.permanentlyDenied,
-                        grantedBurstKey = if (event.granted) it.grantedBurstKey + 1 else it.grantedBurstKey
-                    )
-                }
-            }
-            is OnboardingEvent.UpdateBatteryOptimization -> {
-                _uiState.update {
-                    it.copy(
-                        batteryOptimizationIgnored = event.ignored,
-                        grantedBurstKey = if (event.ignored) it.grantedBurstKey + 1 else it.grantedBurstKey
-                    )
-                }
-            }
+            is OnboardingEvent.PrimaryAction -> handlePrimaryAction()
+            is OnboardingEvent.BackPressed -> handleBackPressed()
+        }
+    }
+
+    private fun persistAppModeImmediately(mode: ThinkingMode) {
+        val mapped = when (mode) {
+            ThinkingMode.BYOK -> AppMode.BOTH
+            ThinkingMode.OfflineOnly -> AppMode.OFFLINE
+        }
+        com.bit.api.LlmProviderResolver.currentAppMode = mapped
+        appScope.launch(Dispatchers.IO) {
+            runCatching { appSettingsDataStore.saveAppMode(mapped) }
         }
     }
 
     private fun handlePrimaryAction() {
         when (_uiState.value.step) {
-            OnboardingStep.Welcome -> {
+            OnboardingStep.Splash -> {
+                updateAndPersist { it.copy(step = OnboardingStep.Hello, lastDirection = 1) }
+            }
+            OnboardingStep.Hello -> {
                 updateAndPersist { it.copy(step = OnboardingStep.Mode, lastDirection = 1) }
             }
             OnboardingStep.Mode -> {
-                val showMetered = isNetworkConnected() && isNetworkMetered() && !_uiState.value.meteredDecisionMade
+                persistAppModeImmediately(_uiState.value.thinkingMode)
                 updateAndPersist {
                     it.copy(
                         modeLocked = true,
-                        step = OnboardingStep.Permissions,
-                        lastDirection = 1,
-                        meteredOfferVisible = showMetered
+                        step = OnboardingStep.Customize,
+                        lastDirection = 1
                     )
                 }
-                beginBackgroundSetupForSelectedMode()
             }
-            OnboardingStep.Permissions -> {
+            OnboardingStep.Customize -> {
+                updateAndPersist {
+                    it.copy(step = OnboardingStep.GetReady, lastDirection = 1)
+                }
+                onEnteredGetReadyStep()
+            }
+            OnboardingStep.GetReady -> {
                 updateAndPersist {
                     it.copy(
                         step = OnboardingStep.Done,
@@ -578,90 +629,61 @@ class OnboardingViewModel @Inject constructor(
                     )
                 }
             }
-            OnboardingStep.Done -> {
-                if (_uiState.value.isChatReadyToOpen) {
-                    finishOnboarding()
-                }
-            }
-        }
-    }
-
-    private fun handleSecondaryAction() {
-        when (_uiState.value.step) {
-            OnboardingStep.Permissions -> {
-                updateAndPersist {
-                    it.copy(
-                        step = OnboardingStep.Done,
-                        lastDirection = 1,
-                        successMomentKey = it.successMomentKey + 1
-                    )
-                }
-            }
-            else -> Unit
+            OnboardingStep.Done -> finishOnboarding()
         }
     }
 
     private fun handleBackPressed() {
         when (_uiState.value.step) {
-            OnboardingStep.Done -> {
-                updateAndPersist {
-                    it.copy(
-                        step = OnboardingStep.Permissions,
-                        lastDirection = -1,
-                        statusCapsuleExpanded = false
-                    )
-                }
+            OnboardingStep.Done -> updateAndPersist {
+                it.copy(step = OnboardingStep.GetReady, lastDirection = -1, showDetailsSheet = false)
             }
-            OnboardingStep.Permissions -> {
-                updateAndPersist {
-                    it.copy(
-                        step = OnboardingStep.Mode,
-                        lastDirection = -1,
-                        statusCapsuleExpanded = false
-                    )
-                }
+            OnboardingStep.GetReady -> updateAndPersist {
+                it.copy(step = OnboardingStep.Customize, lastDirection = -1, showDetailsSheet = false)
             }
-            OnboardingStep.Mode -> {
-                updateAndPersist {
-                    it.copy(
-                        step = OnboardingStep.Welcome,
-                        lastDirection = -1,
-                        statusCapsuleExpanded = false
-                    )
-                }
+            OnboardingStep.Customize -> updateAndPersist {
+                it.copy(step = OnboardingStep.Mode, lastDirection = -1, showDetailsSheet = false)
             }
-            OnboardingStep.Welcome -> {
-                viewModelScope.launch {
-                    _navEffect.emit(OnboardingNavigationEffect.ExitApp)
-                }
+            OnboardingStep.Mode -> updateAndPersist {
+                it.copy(step = OnboardingStep.Hello, lastDirection = -1, showDetailsSheet = false)
+            }
+            OnboardingStep.Splash, OnboardingStep.Hello -> {
+                viewModelScope.launch { _navEffect.emit(OnboardingNavigationEffect.ExitApp) }
             }
         }
     }
 
-    private fun beginBackgroundSetupForSelectedMode() {
-        if (!isNetworkConnected()) {
-            val offlineMsg = "No internet connection"
-            OnboardingWorkspaceProgressStore.snapshot.update { it.copy(error = offlineMsg) }
-            _uiState.update {
+    private fun onEnteredGetReadyStep() {
+        if (_uiState.value.thinkingMode == ThinkingMode.BYOK) {
+            beginByokSetupIfPermitted()
+        }
+    }
+
+    private fun beginByokSetupIfPermitted() {
+        val cur = _uiState.value
+        val connected = isNetworkConnectedNow()
+        val metered = isNetworkMeteredNow()
+        if (!connected) {
+            updateAndPersist {
                 it.copy(
-                    essentialsError = offlineMsg,
-                    modelState = if (it.thinkingMode == ThinkingMode.OfflineOnly && it.modelState !is ModelSetupState.Ready) {
-                        ModelSetupState.Failed(offlineMsg)
-                    } else {
-                        it.modelState
-                    },
+                    isNetworkConnected = false,
+                    essentialsError = OFFLINE_ERROR_COPY,
                     errorShakeKey = it.errorShakeKey + 1
                 )
             }
             return
         }
-        startEssentialsDownload()
-        if (_uiState.value.thinkingMode == ThinkingMode.OfflineOnly &&
-            _uiState.value.modelState !is ModelSetupState.Ready &&
-            _uiState.value.modelState !is ModelSetupState.Downloading
-        ) {
-            startModelDownload(_uiState.value.selectedOfflineModelId)
+        if (metered && cur.wifiOnlyDownloads) {
+            updateAndPersist {
+                it.copy(
+                    isMeteredNetwork = true,
+                    waitingForWifi = true,
+                    essentialsError = null
+                )
+            }
+            return
         }
+        startEssentialsDownload()
     }
 
     private fun pauseOnboardingDownloads() {
@@ -677,15 +699,17 @@ class OnboardingViewModel @Inject constructor(
 
     fun startEssentialsDownload() {
         val context = getApplication<Application>()
-        _uiState.update {
+        updateAndPersist {
             it.copy(
                 essentialsDownloading = true,
                 essentialsDone = false,
-                essentialsStageMessage = "Starting download..."
+                waitingForWifi = false,
+                essentialsError = null,
+                essentialsStageMessage = "Setting up workspace...",
+                activeDownloadTickets = listOf(sttModelId, ttsModelId, "workspace_rootfs")
             )
         }
 
-        // 1. STT: Whisper Tiny
         triggerDownload(
             context = context,
             id = sttModelId,
@@ -698,7 +722,6 @@ class OnboardingViewModel @Inject constructor(
             textEmbeddingSize = null
         )
 
-        // 2. TTS: Piper Amy
         triggerDownload(
             context = context,
             id = ttsModelId,
@@ -711,8 +734,6 @@ class OnboardingViewModel @Inject constructor(
             textEmbeddingSize = null
         )
 
-        // 3. For BYOK mode: Linux rootfs, toolchain (Node, npm, Python, Git), and Android SDK & Gradle
-        // Launched on appScope so background provisioning continues cleanly if user enters chat early.
         if (_uiState.value.thinkingMode == ThinkingMode.BYOK &&
             OnboardingWorkspaceProgressStore.activeJob?.isActive != true
         ) {
@@ -722,14 +743,10 @@ class OnboardingViewModel @Inject constructor(
                         it.copy(stageMessage = "Initializing Linux workspace...", error = null)
                     }
                     val defaultWs = workspaceRepository.getOrCreateWorkspace()
-
                     val hasRootfs = workspaceRepository.manager.hasRootfs(defaultWs.root)
                     if (!hasRootfs) {
                         OnboardingWorkspaceProgressStore.snapshot.update {
-                            it.copy(
-                                workspaceProgress = 0.1f,
-                                stageMessage = "Downloading Linux sandbox (Alpine)..."
-                            )
+                            it.copy(workspaceProgress = 0.1f, stageMessage = "Downloading Linux sandbox...")
                         }
                         workspaceRepository.installRootfs(
                             id = defaultWs.id,
@@ -741,71 +758,82 @@ class OnboardingViewModel @Inject constructor(
                                         val total = p.totalBytes ?: 3_500_000L
                                         (p.bytesRead.toFloat() / total.toFloat()).coerceIn(0f, 0.9f) * 0.4f
                                     }
-                                    me.rerere.workspace.RootfsInstallStage.EXTRACTING -> 0.4f + (p.entriesExtracted.toFloat() / 2000f).coerceIn(0f, 0.35f)
+                                    me.rerere.workspace.RootfsInstallStage.EXTRACTING ->
+                                        0.4f + (p.entriesExtracted.toFloat() / 2000f).coerceIn(0f, 0.35f)
                                     me.rerere.workspace.RootfsInstallStage.CONFIGURING -> 0.8f
                                     me.rerere.workspace.RootfsInstallStage.INSTALLED -> 0.9f
                                     else -> 0.1f
                                 }
                                 OnboardingWorkspaceProgressStore.snapshot.update { s ->
-                                    s.copy(
-                                        workspaceProgress = frac,
-                                        stageMessage = p.customStageMessage ?: "Extracting Linux sandbox..."
-                                    )
+                                    s.copy(workspaceProgress = frac, stageMessage = p.customStageMessage ?: "Preparing Linux workspace...")
                                 }
                             }
                         )
                     }
 
-                    // Provision Developer Tools (Node, npm, Python 3, Git)
                     OnboardingWorkspaceProgressStore.snapshot.update {
-                        it.copy(
-                            workspaceProgress = 0.7f,
-                            stageMessage = "Installing Node.js, npm, Python 3 & Git..."
-                        )
+                        it.copy(workspaceProgress = 0.7f, stageMessage = "Installing developer tools...")
                     }
                     workspaceRepository.ensureToolchainInstalled(defaultWs.id)
                     OnboardingWorkspaceProgressStore.snapshot.update {
-                        it.copy(
-                            workspaceProgress = 1.0f,
-                            stageMessage = "Developer tools ready!"
-                        )
+                        it.copy(workspaceProgress = 1.0f, stageMessage = "Developer tools ready")
                     }
 
-                    // Provision Android SDK & Gradle
                     OnboardingWorkspaceProgressStore.snapshot.update {
-                        it.copy(
-                            sdkProgress = 0.2f,
-                            gradleProgress = 0.2f,
-                            stageMessage = "Installing Android SDK (API 35) & Gradle..."
-                        )
+                        it.copy(sdkProgress = 0.2f, gradleProgress = 0.2f, stageMessage = "Installing Android toolchain...")
                     }
                     val sdkOk = workspaceRepository.ensureAndroidSdkInstalled(defaultWs.id, api = 35)
                     OnboardingWorkspaceProgressStore.snapshot.update {
                         it.copy(
                             sdkProgress = if (sdkOk) 1.0f else 0.5f,
                             gradleProgress = if (sdkOk) 1.0f else 0.5f,
-                            stageMessage = if (sdkOk) "Android SDK & Gradle ready!" else "Configuring SDK...",
-                            error = if (sdkOk) null else "Setup paused"
+                            stageMessage = if (sdkOk) "Workspace ready" else "Setup paused",
+                            error = if (sdkOk) null else OFFLINE_ERROR_COPY
                         )
                     }
                 } catch (e: Exception) {
-                    android.util.Log.e("OnboardingViewModel", "Error provisioning essentials workspace", e)
+                    android.util.Log.e("OnboardingViewModel", "Error provisioning workspace", e)
                     OnboardingWorkspaceProgressStore.snapshot.update {
-                        it.copy(
-                            error = e.message ?: "Setup paused",
-                            stageMessage = "Setup paused"
-                        )
+                        it.copy(error = OFFLINE_ERROR_COPY, stageMessage = "Setup paused")
                     }
                 }
             }
         }
     }
 
-    fun startModelDownload(modelId: String = targetModelId) {
+    fun startModelDownload(modelId: String = _uiState.value.selectedOfflineModelId) {
+        val connected = isNetworkConnectedNow()
+        val metered = isNetworkMeteredNow()
+        if (!connected) {
+            updateAndPersist {
+                it.copy(
+                    isNetworkConnected = false,
+                    essentialsError = OFFLINE_ERROR_COPY,
+                    modelState = ModelSetupState.Failed(OFFLINE_ERROR_COPY),
+                    errorShakeKey = it.errorShakeKey + 1
+                )
+            }
+            return
+        }
+        if (metered && _uiState.value.wifiOnlyDownloads) {
+            updateAndPersist {
+                it.copy(
+                    isMeteredNetwork = true,
+                    waitingForWifi = true,
+                    essentialsError = null
+                )
+            }
+            return
+        }
+
         val context = getApplication<Application>()
-        _uiState.update {
+        updateAndPersist {
             it.copy(
-                modelState = ModelSetupState.Downloading(progress = 0f, speedText = "Starting...")
+                selectedOfflineModelId = modelId,
+                waitingForWifi = false,
+                essentialsError = null,
+                modelState = ModelSetupState.Downloading(progress = 0f, speedText = "Starting..."),
+                activeDownloadTickets = listOf(modelId)
             )
         }
 
@@ -877,10 +905,9 @@ class OnboardingViewModel @Inject constructor(
 
     private fun finishOnboarding() {
         viewModelScope.launch {
-            val appSettingsDataStore = com.bit.data.AppSettingsDataStore(getApplication())
             val mode = when (_uiState.value.thinkingMode) {
-                ThinkingMode.BYOK -> com.bit.data.AppMode.BOTH
-                ThinkingMode.OfflineOnly -> com.bit.data.AppMode.OFFLINE
+                ThinkingMode.BYOK -> AppMode.BOTH
+                ThinkingMode.OfflineOnly -> AppMode.OFFLINE
             }
             appSettingsDataStore.saveAppMode(mode)
             com.bit.api.LlmProviderResolver.currentAppMode = mode
@@ -888,5 +915,9 @@ class OnboardingViewModel @Inject constructor(
             setupDataStore.completeSetup()
             _navEffect.emit(OnboardingNavigationEffect.NavigateToChat)
         }
+    }
+
+    companion object {
+        const val OFFLINE_ERROR_COPY = "No connection. We'll keep trying on Wi-Fi."
     }
 }

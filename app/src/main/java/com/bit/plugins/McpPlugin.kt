@@ -103,6 +103,7 @@ class McpPlugin(
             val servers = mcpManager.servers.value.filter { it.isEnabled }
             var targetServerId: String? = null
             var canonicalToolName = toolName
+            var canonicalSchemaJson = "{}"
 
             for (srv in servers) {
                 val srvClean = srv.name.trim().lowercase().replace(" ", "_").replace("-", "_")
@@ -127,6 +128,7 @@ class McpPlugin(
                 if (matchedTool != null) {
                     targetServerId = srv.id
                     canonicalToolName = matchedTool.name
+                    canonicalSchemaJson = matchedTool.inputSchemaJson
                     break
                 }
             }
@@ -137,7 +139,11 @@ class McpPlugin(
                 )
             }
 
-            val result = mcpManager.executeTool(targetServerId, canonicalToolName, toolCall.arguments)
+            val coercedArgs = com.bit.agent.harness.tools.McpAgentTool.coerceMcpArguments(
+                rawArgs = toolCall.arguments,
+                inputSchemaJson = canonicalSchemaJson
+            )
+            val result = mcpManager.executeTool(targetServerId, canonicalToolName, coercedArgs)
             Result.success(result)
         } catch (e: Exception) {
             Log.e(TAG, "Error executing MCP tool $toolName", e)

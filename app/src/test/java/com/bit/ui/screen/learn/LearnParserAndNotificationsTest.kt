@@ -75,4 +75,22 @@ class LearnParserAndNotificationsTest {
         assertNotEquals(a1, r1)
         assertNotEquals(a1, b1)
     }
+
+    @Test
+    fun `bundled learn lessons json parses 100 plus lessons with valid content`() {
+        val candidates = listOf(
+            java.io.File("src/main/assets/learn/lessons.json"),
+            java.io.File("app/src/main/assets/learn/lessons.json")
+        )
+        val assetFile = candidates.firstOrNull { it.exists() }
+            ?: error("Could not locate learn/lessons.json in working dir ${java.io.File(".").absolutePath}")
+
+        val jsonText = assetFile.readText(Charsets.UTF_8)
+        val lessons = LearnLessonParser.parseJson(jsonText, includeDrafts = false)
+
+        assertTrue("Expected at least 100 bundled published lessons, got ${lessons.size}", lessons.size >= 100)
+        val ids = lessons.map { it.id }
+        assertEquals("Lesson IDs must be unique", ids.size, ids.distinct().size)
+        assertTrue(lessons.all { it.title.isNotBlank() && it.steps.isNotEmpty() })
+    }
 }

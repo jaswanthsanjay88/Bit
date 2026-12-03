@@ -200,7 +200,11 @@ class VisualGuideTool : AgentTool {
             description = "Load drawing/design rules for visual outputs. Modules: basics, diagram, chart, interactive, mockup, art.",
             parameters = ToolParameters(
                 properties = mapOf(
-                    "modules" to ToolProperty(type = "array", description = "List of modules: diagram, chart, interactive, mockup, art")
+                    "modules" to ToolProperty(
+                        type = "array",
+                        description = "List of modules: diagram, chart, interactive, mockup, art",
+                        items = ToolProperty(type = "string", description = "Visual guide module name")
+                    )
                 ),
                 required = listOf("modules")
             )
@@ -601,10 +605,29 @@ class ReadImageTool(
             BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeFile(file.absolutePath, it) }
         }.getOrNull()
         val dims = if (bounds != null && bounds.outWidth > 0) "${bounds.outWidth}x${bounds.outHeight}" else "unknown dimensions"
+        val storedFile = context?.let { ctx ->
+            runCatching {
+                val store = com.bit.data.ImageStore.getInstance(ctx)
+                store.savedImageFile(file.absolutePath)
+                    ?: store.importBytes(file.readBytes(), mimeHint = mime, keepOriginal = true)?.file
+            }.getOrNull()
+        } ?: file
+        val meta = context?.let { ctx -> com.bit.data.ImageStore.getInstance(ctx).metadata(storedFile.absolutePath) }
+        val jsonPayload = JSONObject()
+            .put("ok", true)
+            .put("image_attached", true)
+            .put("path", path)
+            .put("mime_type", meta?.mime ?: mime)
+            .put("width", meta?.width ?: bounds?.outWidth ?: JSONObject.NULL)
+            .put("height", meta?.height ?: bounds?.outHeight ?: JSONObject.NULL)
+            .put("bytes", storedFile.length())
+            .put("original_bytes", meta?.originalBytes ?: file.length())
+            .put("message", "Loaded image $path (${file.length()} bytes, $mime, $dims) and attached it for visual inspection.")
+            .toString()
         ToolObservation.success(
             summary = "Loaded image ${file.name} ($dims)",
-            payload = "Loaded image $path (${file.length()} bytes, $mime, $dims).",
-            artifacts = listOf(file.absolutePath)
+            payload = jsonPayload,
+            artifacts = listOf(storedFile.absolutePath)
         )
     }
 }
@@ -616,11 +639,11 @@ class ViewChatImageTool(private val context: Context? = null) : AgentTool {
         type = "function",
         function = ToolFunction(
             name = NAME,
-            description = "Inspect a full image from the current chat or URL by image_id or url.",
+            description = "Inspect a full image from the current chat or URL by image_id, image_number, or url.",
             parameters = ToolParameters(
                 properties = mapOf(
                     "url" to ToolProperty(type = "string", description = "Optional direct image URL"),
-                    "image_id" to ToolProperty(type = "string", description = "Optional image_id or workspace path"),
+                    "image_id" to ToolProperty(type = "string", description = "Optional image_id, message id, or workspace path"),
                     "image_number" to ToolProperty(type = "integer", description = "Optional 1-based image position in chat")
                 ),
                 required = emptyList()
@@ -637,26 +660,91 @@ class ViewChatImageTool(private val context: Context? = null) : AgentTool {
         if (imageId == null && url == null && imageNum == null) {
             return@withContext ToolObservation.error("Missing selector", "Provide one of image_id, image_number, or url.")
         }
+
+        val ctx = context
+        val store = ctx?.let { com.bit.data.ImageStore.getInstance(it) }
+
+        if (url != null) {
+            val lower = url.lowercase()
+            if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+                return@withContext ToolObservation.error("Invalid URL", "Provide a direct http(s) image URL.")
+            }
+            val bytes = runCatching { com.bit.network.HttpClient.getBytes(url) }.getOrNull()
+                ?: return@withContext ToolObservation.error("Fetch failed", "Could not download image from URL: $url")
+            val stored = store?.importBytes(bytes, mimeHint = "image/jpeg", keepOriginal = true)
+                ?: return@withContext ToolObservation.error("Decode failed", "Downloaded content could not be decoded as an image.")
+            val meta = store.metadata(stored.file.name)
+            val payload = JSONObject()
+                .put("ok", true)
+                .put("image_attached", true)
+                .put("source_url", url)
+                .put("width", meta?.width ?: stored.width ?: JSONObject.NULL)
+                .put("height", meta?.height ?: stored.height ?: JSONObject.NULL)
+                .put("bytes", stored.file.length())
+                .put("message", "Downloaded remote image and attached it for visual inspection.")
+                .toString()
+            return@withContext ToolObservation.success(
+                summary = "Fetched image from URL",
+                payload = payload,
+                artifacts = listOf(stored.file.absolutePath)
+            )
+        }
+
         val sid = WorkspaceToolContext.activeSessionIdProvider?.invoke()
         val msgs = if (sid != null) VaultManager.chatRepo?.getMessagesForChat(sid).orEmpty() else emptyList()
-        val images = msgs.flatMapIndexed { idx, m ->
-            val data = m.content.imageData?.takeIf { it.isNotBlank() } ?: return@flatMapIndexed emptyList()
-            listOf(m.msgId to data)
+        val images = msgs.flatMap { m ->
+            val refs = buildList {
+                m.content.imageData?.takeIf { it.isNotBlank() }?.let { add(it) }
+                m.content.imageRefNames.filter { it.isNotBlank() }.forEach { ref ->
+                    if (!contains(ref) && !contains("${com.bit.data.ImageStore.IMAGE_STORE_PREFIX}$ref")) {
+                        add("${com.bit.data.ImageStore.IMAGE_STORE_PREFIX}$ref")
+                    }
+                }
+            }
+            refs.map { refOrData -> m.msgId to refOrData }
         }
 
         val selected = when {
-            imageId != null -> images.firstOrNull { it.first == imageId }
+            imageId != null -> images.firstOrNull { (mid, ref) ->
+                mid == imageId || ref == imageId || ref.endsWith(imageId)
+            }
             imageNum != null -> images.getOrNull(imageNum - 1)
             else -> null
         }
 
-        if (url != null) {
-            return@withContext ToolObservation.success("Prepared URL image reference", "Source URL: $url (no local cache file needed).")
-        }
         if (selected == null) {
             return@withContext ToolObservation.error("Image not found", "No matching image attached in the current chat.")
         }
-        ToolObservation.success("Inspected chat image", "Image message=${selected.first}, encoded_chars=${selected.second.length}.")
+
+        val resolvedFile = resolveChatImageFile(selected.second, store)
+        if (resolvedFile == null) {
+            return@withContext ToolObservation.success("Inspected chat image", "Image message=${selected.first}, encoded_chars=${selected.second.length}.")
+        }
+        val meta = store?.metadata(resolvedFile.name)
+        val payload = JSONObject()
+            .put("ok", true)
+            .put("image_attached", true)
+            .put("message_id", selected.first)
+            .put("mime_type", meta?.mime ?: "image/png")
+            .put("width", meta?.width ?: JSONObject.NULL)
+            .put("height", meta?.height ?: JSONObject.NULL)
+            .put("original_available", store?.originalFile(resolvedFile.name)?.isFile == true)
+            .put("bytes", resolvedFile.length())
+            .put("message", "Attached chat image for visual inspection.")
+            .toString()
+        ToolObservation.success(
+            summary = "Inspected chat image (${meta?.width ?: "?"}x${meta?.height ?: "?"})",
+            payload = payload,
+            artifacts = listOf(resolvedFile.absolutePath)
+        )
+    }
+
+    private fun resolveChatImageFile(refOrData: String, store: com.bit.data.ImageStore?): File? {
+        if (store == null) return null
+        store.savedImageFile(refOrData)?.let { return it }
+        val bytes = runCatching { android.util.Base64.decode(refOrData, android.util.Base64.DEFAULT) }.getOrNull()
+            ?: return null
+        return store.importBytes(bytes, mimeHint = "image/jpeg", keepOriginal = false)?.file
     }
 }
 
@@ -667,10 +755,10 @@ class ZoomChatImageTool(private val context: Context? = null) : AgentTool {
         type = "function",
         function = ToolFunction(
             name = NAME,
-            description = "Inspect a close-up region of an image in this chat using 0..1000 normalized coordinates (left, top, right, bottom).",
+            description = "Inspect a close-up region of an image in this chat or workspace using 0..1000 normalized coordinates (left, top, right, bottom).",
             parameters = ToolParameters(
                 properties = mapOf(
-                    "image_id" to ToolProperty(type = "string", description = "Image ID or workspace image path"),
+                    "image_id" to ToolProperty(type = "string", description = "Image ID, message id, or workspace image path"),
                     "image_number" to ToolProperty(type = "integer", description = "1-based position in chat (default 1)"),
                     "left" to ToolProperty(type = "integer", description = "Left 0..999"),
                     "top" to ToolProperty(type = "integer", description = "Top 0..999"),
@@ -692,35 +780,135 @@ class ZoomChatImageTool(private val context: Context? = null) : AgentTool {
             return@withContext ToolObservation.error("Invalid crop bounds", "Use normalized 0..1000 coordinates with left < right and top < bottom.")
         }
         val imageId = args.optString("image_id", "").trim().takeIf { it.isNotEmpty() }
+        val imageNum = if (args.has("image_number")) args.optInt("image_number", -1).takeIf { it > 0 } else null
+        val store = context?.let { com.bit.data.ImageStore.getInstance(it) }
         val root = getActiveWorkspaceRoot(context)
-        val wsFile = if (imageId != null && root != null) File(root, imageId).takeIf { it.isFile && it.canonicalPath.startsWith(root.canonicalPath) } else null
-        if (wsFile != null) {
-            val cropFile = runCatching {
-                wsFile.inputStream().use { stream ->
-                    @Suppress("DEPRECATION")
-                    val decoder = BitmapRegionDecoder.newInstance(stream, false) ?: error("Unsupported region decoder")
-                    val rect = Rect(
-                        left * decoder.width / 1000,
-                        top * decoder.height / 1000,
-                        (right * decoder.width + 999) / 1000,
-                        (bottom * decoder.height + 999) / 1000
-                    )
-                    val bmp = decoder.decodeRegion(rect, BitmapFactory.Options()) ?: error("Decode region failed")
-                    val out = File.createTempFile("bit_zoom_", ".png", File(root, ".bit").apply { mkdirs() })
-                    out.outputStream().use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 95, fos) }
-                    bmp.recycle()
-                    decoder.recycle()
-                    out
+
+        // 1. Resolve source file: workspace path -> ImageStore file (preferring original) -> chat history image
+        var isOriginal = false
+        var sourceFile: File? = if (imageId != null && root != null) {
+            File(root, imageId).takeIf { it.isFile && it.canonicalPath.startsWith(root.canonicalPath) }?.also { isOriginal = true }
+        } else null
+
+        if (sourceFile == null && imageId != null && store != null) {
+            val saved = store.savedImageFile(imageId)
+            if (saved != null) {
+                val orig = store.originalFile(saved.name)
+                if (orig.isFile) {
+                    sourceFile = orig
+                    isOriginal = true
+                } else {
+                    sourceFile = saved
                 }
-            }.getOrElse {
-                return@withContext ToolObservation.error("Crop failed", it.message ?: "Could not crop image")
             }
-            return@withContext ToolObservation.success(
-                "Zoomed image region ($left,$top -> $right,$bottom)",
-                "Saved cropped region (${cropFile.length()} bytes).",
-                artifacts = listOf(cropFile.absolutePath)
-            )
         }
-        ToolObservation.error("Image source unavailable", "Pass a workspace image path as image_id to zoom/crop.")
+
+        if (sourceFile == null) {
+            val sid = WorkspaceToolContext.activeSessionIdProvider?.invoke()
+            val msgs = if (sid != null) VaultManager.chatRepo?.getMessagesForChat(sid).orEmpty() else emptyList()
+            val chatRefs = msgs.flatMap { m ->
+                buildList {
+                    m.content.imageRefNames.filter { it.isNotBlank() }.forEach { add("${com.bit.data.ImageStore.IMAGE_STORE_PREFIX}$it" to m.msgId) }
+                    m.content.imageData?.takeIf { it.isNotBlank() }?.let { add(it to m.msgId) }
+                }
+            }
+            val chosen = when {
+                imageId != null -> chatRefs.firstOrNull { (ref, mid) -> mid == imageId || ref == imageId || ref.endsWith(imageId) }
+                imageNum != null -> chatRefs.getOrNull(imageNum - 1)
+                else -> chatRefs.lastOrNull()
+            }?.first
+            if (chosen != null && store != null) {
+                val saved = store.savedImageFile(chosen)
+                    ?: runCatching { android.util.Base64.decode(chosen, android.util.Base64.DEFAULT) }.getOrNull()
+                        ?.let { store.importBytes(it, "image/jpeg", keepOriginal = false)?.file }
+                if (saved != null) {
+                    val orig = store.originalFile(saved.name)
+                    if (orig.isFile) {
+                        sourceFile = orig
+                        isOriginal = true
+                    } else {
+                        sourceFile = saved
+                    }
+                }
+            }
+        }
+
+        val targetSource = sourceFile
+            ?: return@withContext ToolObservation.error("Image source unavailable", "No matching image found in chat history or workspace.")
+
+        val cropResult = runCatching {
+            val croppedBmp = decodeCropRegion(targetSource, left, top, right, bottom)
+            try {
+                if (store != null) {
+                    val meta = store.saveCloseUp(croppedBmp, "chat-zoom")
+                    store.savedImageFile(meta.name) ?: error("Saved close-up missing")
+                } else {
+                    val outDir = (root?.let { File(it, ".bit") } ?: targetSource.parentFile ?: File(".")).apply { mkdirs() }
+                    File.createTempFile("bit_zoom_", ".png", outDir).also { out ->
+                        out.outputStream().use { fos -> croppedBmp.compress(Bitmap.CompressFormat.PNG, 95, fos) }
+                    }
+                }
+            } finally {
+                croppedBmp.recycle()
+            }
+        }.getOrElse {
+            return@withContext ToolObservation.error("Crop failed", it.message ?: "Could not crop image")
+        }
+
+        val qualityNote = if (isOriginal) "The close-up was made from the full-resolution original image."
+        else "Original unavailable; close-up uses the saved downscaled copy."
+        val payload = JSONObject()
+            .put("ok", true)
+            .put("image_attached", true)
+            .put("crop", org.json.JSONArray(listOf(left, top, right, bottom)))
+            .put("original_available", isOriginal)
+            .put("bytes", cropResult.length())
+            .put("message", "Zoomed image region ($left,$top -> $right,$bottom). $qualityNote")
+            .toString()
+
+        return@withContext ToolObservation.success(
+            "Zoomed image region ($left,$top -> $right,$bottom)",
+            payload,
+            artifacts = listOf(cropResult.absolutePath)
+        )
+    }
+
+    private fun decodeCropRegion(file: File, left: Int, top: Int, right: Int, bottom: Int): Bitmap {
+        return runCatching {
+            file.inputStream().use { stream ->
+                @Suppress("DEPRECATION")
+                val decoder = BitmapRegionDecoder.newInstance(stream, false) ?: error("Unsupported region decoder")
+                try {
+                    val rect = Rect(
+                        (left.toLong() * decoder.width / 1000).toInt(),
+                        (top.toLong() * decoder.height / 1000).toInt(),
+                        ((right.toLong() * decoder.width + 999) / 1000).toInt().coerceAtMost(decoder.width),
+                        ((bottom.toLong() * decoder.height + 999) / 1000).toInt().coerceAtMost(decoder.height)
+                    )
+                    var sample = 1
+                    while (maxOf(rect.width(), rect.height()) / sample > com.bit.data.ImageStore.MAX_EDGE) sample *= 2
+                    decoder.decodeRegion(rect, BitmapFactory.Options().apply { inSampleSize = sample })
+                        ?: error("Decode region failed")
+                } finally {
+                    decoder.recycle()
+                }
+            }
+        }.getOrElse {
+            val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, info)
+            var sample = 1
+            while (maxOf(info.outWidth, info.outHeight) / sample > com.bit.data.ImageStore.MAX_EDGE) sample *= 2
+            val bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: error("Could not decode image")
+            try {
+                val x = (left.toLong() * bmp.width / 1000).toInt().coerceIn(0, (bmp.width - 1).coerceAtLeast(0))
+                val y = (top.toLong() * bmp.height / 1000).toInt().coerceIn(0, (bmp.height - 1).coerceAtLeast(0))
+                val x2 = ((right.toLong() * bmp.width + 999) / 1000).toInt().coerceIn(x + 1, bmp.width)
+                val y2 = ((bottom.toLong() * bmp.height + 999) / 1000).toInt().coerceIn(y + 1, bmp.height)
+                Bitmap.createBitmap(bmp, x, y, x2 - x, y2 - y)
+            } finally {
+                bmp.recycle()
+            }
+        }
     }
 }

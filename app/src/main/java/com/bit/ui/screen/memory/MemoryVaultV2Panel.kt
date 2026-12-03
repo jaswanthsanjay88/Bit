@@ -370,7 +370,6 @@ fun MemoryVaultV2Panel(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     val visibleFiles = filteredFiles.take(30)
                     visibleFiles.forEachIndexed { idx, file ->
-                        val statedCount = file.lines.count { it.isStated }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -407,7 +406,7 @@ fun MemoryVaultV2Panel(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${file.relativePath} · ${formatBytes(file.byteSize)} · $statedCount stated",
+                                    text = "${file.relativePath} · ${formatBytes(file.byteSize)}",
                                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                     color = scheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -664,6 +663,7 @@ internal fun cleanMemoryDisplayText(raw: String): String {
     s = s.removePrefix("- ").removePrefix("* ").trimStart()
     s = s.replace(Regex("^\\[stated\\]\\s*", RegexOption.IGNORE_CASE), "")
     s = s.replace(Regex("\\s*\\[stated\\]\\s*", RegexOption.IGNORE_CASE), " ")
+    s = s.replace("**", "").replace("__", "").replace("`", "")
     return s.trim()
 }
 
@@ -875,7 +875,7 @@ internal fun MemoryV2CreateFileDialog(
                 OutlinedTextField(
                     value = body,
                     onValueChange = { body = it },
-                    label = { Text("Facts or notes (prefix user-explicit lines with `- [stated] `)") },
+                    label = { Text("Facts or notes (short factual statements, one per line)") },
                     minLines = 3,
                     maxLines = 6,
                     modifier = Modifier.fillMaxWidth()

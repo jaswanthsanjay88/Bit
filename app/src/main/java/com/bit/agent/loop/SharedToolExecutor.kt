@@ -26,12 +26,14 @@ class SharedToolExecutor(
     val approvalGate: (suspend (toolName: String, args: String) -> Boolean)? = null,
     val questionGate: (suspend (toolName: String, args: String) -> String)? = null,
     val approvalMode: () -> ApprovalMode = { ApprovalMode.DEFAULT },
+    val runMode: () -> com.bit.ui.run.RunMode = { com.bit.ui.run.RunMode.Build },
     val chatKind: () -> String = { "AGENT" },
     val sessionId: () -> String = { "default" },
     val workspaceRoot: () -> File? = { null },
     val perWorkspaceApprovals: () -> Set<String> = { emptySet() },
     private val alwaysAllowedPrefixes: () -> Set<String> = { emptySet() },
-    private val isToolSensitive: (toolName: String, args: String) -> Boolean = { _, _ -> false }
+    private val isToolSensitive: (toolName: String, args: String) -> Boolean = { _, _ -> false },
+    private val isToolMarkedReadOnly: (toolName: String) -> Boolean = { false }
 ) {
     @Volatile
     var hasReadUntrustedWebContent: Boolean = false
@@ -176,8 +178,28 @@ class SharedToolExecutor(
             }
         }
 
-        // 2c. ask_user interactive question gate (always pauses gracefully across modes unless no UI gate is attached)
-        if (toolName.equals("ask_user", ignoreCase = true) && questionGate != null) {
+        // 2b-plan. Plan mode strict read-only policy gate (enforced in code regardless of prompt compliance)
+        if (runMode() == com.bit.ui.run.RunMode.Plan) {
+            if (!isAllowedInPlanMode(toolName, argumentsJson, workspaceRoot(), isToolMarkedReadOnly(toolName))) {
+                return ToolExecutionOutcome(
+                    success = false,
+                    result = PLAN_MODE_DENIED_MESSAGE,
+                    isDenied = true,
+                    durationMs = 0L
+                )
+            }
+        }
+
+        // 2c. ask_user interactive question gate (always pauses gracefully across modes; never silently auto-skips)
+        if (toolName.equals("ask_user", ignoreCase = true)) {
+            if (questionGate == null) {
+                return ToolExecutionOutcome(
+                    success = false,
+                    result = "Interactive question UI is unavailable in this execution context. Make sensible assumptions or state what clarification you need.",
+                    isDenied = false,
+                    durationMs = 0L
+                )
+            }
             val start = System.currentTimeMillis()
             val responseJson = questionGate.invoke(toolName, argumentsJson)
             val duration = System.currentTimeMillis() - start
@@ -225,6 +247,49 @@ class SharedToolExecutor(
     }
 
     companion object {
+        const val PLAN_MODE_DENIED_MESSAGE = "Not available in Plan mode. Produce the plan."
+
+        private val PLAN_MODE_ALLOWED_TOOLS = setOf(
+            "read_file", "workspace_read_file", "read_slice",
+            "workspace_read_pdf", "workspace_read_document", "read_document", "read_semantic_document",
+            "list_dir", "workspace_list_files", "list_directory",
+            "search_files", "glob", "grep", "search_code", "file_info", "file_history",
+            "outline_symbols", "lsp",
+            "codegraph_explore", "codegraph_node", "codegraph_impact", "codegraph_affected",
+            "git_status", "git_diff", "git_log", "git_show",
+            "read_tool_output", "read_image", "view_chat_image", "zoom_chat_image", "visual_guide",
+            "read_artifact", "read_logcat", "env_status", "get_time", "get_time_info",
+            "web_search", "search_web", "web_fetch", "fetch_page",
+            "browser_read", "browser_get_dom", "browser_get_url", "browser_get_logs", "browser_screenshot",
+            "memory_read", "memory_list", "list_memory_files", "read_memory_file",
+            "vault_query", "query_memory", "recall",
+            "search_chats", "recent_chats", "read_chat_snippet", "read_chat_text", "search_agent_knowledge",
+            "skill_view", "skills_list", "github_search", "github_file", "github_api", "doctor",
+            "ask_user", "create_plan", "todo_write",
+            "spawn_subagent", "invoke_subagent", "subagent_status", "subagent_wait", "subagent_stop"
+        )
+
+        fun isAllowedInPlanMode(
+            toolName: String,
+            argumentsJson: String = "{}",
+            workspaceRoot: File? = null,
+            isToolMarkedReadOnly: Boolean = false
+        ): Boolean {
+            val n = toolName.lowercase().trim()
+            // Unconditionally deny shell, package installs, writes, edits, deletes, mutating browser/git ops
+            if (n == "shell" || n == "workspace_shell" || n == "shell_background" ||
+                n == "device_owner_shell" || n == "pkg_install" || n == "android_sdk_install"
+            ) {
+                return false
+            }
+            if (n.startsWith("mcp_")) {
+                return isToolMarkedReadOnly
+            }
+            if (n in PLAN_MODE_ALLOWED_TOOLS) return true
+            if (isToolMarkedReadOnly) return true
+            return false
+        }
+
         fun sanitizeHostPath(text: String, workspaceRoot: File? = null): String {
             if (text.isEmpty()) return text
             var sanitized = text

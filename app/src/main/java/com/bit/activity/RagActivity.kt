@@ -809,16 +809,11 @@ private fun KnowledgeSourceCard(
                 }
 
                 // Inline Active Switch
-                Switch(
+                com.bit.ui.components.BitSwitch(
                     checked = source.isEnabled,
                     onCheckedChange = {
-                        haptics.selection()
                         onToggleEnabled(it)
-                    },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.primary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primaryContainer
-                    )
+                    }
                 )
             }
 

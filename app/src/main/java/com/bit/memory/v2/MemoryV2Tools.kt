@@ -62,7 +62,7 @@ class MemoryWriteTool(
         type = "function",
         function = ToolFunction(
             name = "memory_write",
-            description = "Create or replace a Memory Vault v2 file (max 48 KB). Never store credentials, tokens, payment cards, or government IDs.",
+            description = "Write memory as short factual statements about the user, not as copies of their message. Check the file first and avoid duplicates. Never store credentials, tokens, payment cards, or government IDs (max 48 KB).",
             parameters = ToolParameters(
                 properties = mapOf(
                     "path" to ToolProperty(type = "string", description = "Relative path: 'profile.md', 'preferences.md', 'user/<name>.md', 'feedback/<name>.md', 'project/<name>.md', or 'topics/<name>.md'"),
@@ -147,7 +147,7 @@ class MemoryAppendTool(
         type = "function",
         function = ToolFunction(
             name = "memory_append",
-            description = "Append a concise fact bullet to a Memory Vault v2 file (defaults to `- [stated] ` when user explicitly stated it).",
+            description = "Write memory as short factual statements about the user, not as copies of their message. Check the file first and avoid duplicates.",
             parameters = ToolParameters(
                 properties = mapOf(
                     "path" to ToolProperty(type = "string", description = "Relative path inside the vault"),

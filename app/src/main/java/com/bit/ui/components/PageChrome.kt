@@ -49,6 +49,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -148,6 +149,116 @@ fun FloatingGlassCircleButton(
                         color = scheme.onPrimary
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Custom animated sidebar glyph (18 x 16 dp rounded rectangle, 1.75 dp stroke, divider 7 dp from
+ * the left edge). Reads [progress] strictly inside DrawScope so opening/closing causes zero
+ * recompositions while filling the left pane at 20% alpha and sliding the divider linearly.
+ */
+@Composable
+fun AnimatedSidebarGlyph(
+    progress: () -> Float,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    val cachedClip = remember { androidx.compose.ui.graphics.Path() }
+    androidx.compose.foundation.Canvas(
+        modifier = modifier.size(width = 18.dp, height = 16.dp)
+    ) {
+        val p = progress().coerceIn(0f, 1f)
+        val strokePx = 1.75.dp.toPx()
+        val halfStroke = strokePx * 0.5f
+        val left = halfStroke
+        val top = halfStroke
+        val rectW = size.width - strokePx
+        val rectH = size.height - strokePx
+        val cornerPx = 3.25.dp.toPx()
+        val divX = androidx.compose.ui.util.lerp(7.dp.toPx(), 8.4.dp.toPx(), p)
+
+        if (p > 0.01f) {
+            cachedClip.rewind()
+            cachedClip.addRoundRect(
+                androidx.compose.ui.geometry.RoundRect(
+                    left = left,
+                    top = top,
+                    right = left + rectW,
+                    bottom = top + rectH,
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx, cornerPx)
+                )
+            )
+            clipPath(cachedClip) {
+                drawRect(
+                    color = tint.copy(alpha = 0.20f * p),
+                    topLeft = androidx.compose.ui.geometry.Offset(left, top),
+                    size = androidx.compose.ui.geometry.Size((divX - left).coerceAtLeast(0f), rectH)
+                )
+            }
+        }
+
+        drawRoundRect(
+            color = tint,
+            topLeft = androidx.compose.ui.geometry.Offset(left, top),
+            size = androidx.compose.ui.geometry.Size(rectW, rectH),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx, cornerPx),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokePx)
+        )
+        drawLine(
+            color = tint,
+            start = androidx.compose.ui.geometry.Offset(divX, top),
+            end = androidx.compose.ui.geometry.Offset(divX, top + rectH),
+            strokeWidth = strokePx,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round
+        )
+    }
+}
+
+/**
+ * Top-left 44 dp floating glass circle button (48 dp target) hosting [AnimatedSidebarGlyph],
+ * compressing to 0.94 on press with a light Selection haptic.
+ */
+@Composable
+fun FloatingSidebarButton(
+    isDrawerOpen: Boolean,
+    drawerProgress: () -> Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    backdrop: Backdrop? = LocalBackdrop.current,
+    tint: Color = MaterialTheme.colorScheme.onSurface
+) {
+    val haptics = LocalBitHaptics.current
+    val contentDesc = if (isDrawerOpen) "Close sidebar" else "Open sidebar"
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(DesignTokens.MinTouchTarget)
+            .semantics {
+                role = Role.Button
+                this.contentDescription = contentDesc
+            }
+    ) {
+        GlassSurface(
+            shape = CircleShape,
+            backdrop = backdrop,
+            interactive = true,
+            elevation = GlassElevation.Low,
+            pressScaleOverride = 0.94f,
+            pressDurationMs = 90,
+            onClick = {
+                haptics.selection()
+                onClick()
+            },
+            modifier = Modifier.size(DesignTokens.ChromeButtonSize)
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                AnimatedSidebarGlyph(
+                    progress = drawerProgress,
+                    tint = tint
+                )
             }
         }
     }

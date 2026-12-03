@@ -1,907 +1,646 @@
 package com.bit.ui.onboarding
 
-import android.Manifest
-import android.app.Activity
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.app.ActivityCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.bit.ui.components.BitLinearProgressIndicator
+import com.bit.ui.components.DesignTokens
 import com.bit.ui.motion.LocalBitMotionPolicy
-import com.bit.ui.theme.LocalBitHaptics
-import com.bit.ui.theme.ManropeFontFamily
+import com.bit.ui.theme.AppearancePrefs
+import com.bit.ui.theme.BitTheme
+import com.bit.ui.theme.ColorMode
+import com.bit.ui.theme.DesignStyle
+import com.bit.ui.theme.MotionEasing
+import com.bit.ui.theme.MotionLevel
 import com.bit.ui.theme.OnboardingMotionTokens
-import com.kyant.backdrop.Backdrop
+import com.bit.ui.theme.findBitPresetTheme
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Stateful first-run onboarding host. Wires ViewModel, sequential OS permission requests,
- * lifecycle resume refresh, and splash-handoff frame readiness.
+ * Stateful 5-step BIT first-run onboarding + Splash radial reveal host.
  */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun OnboardingScreen(
     onFinished: () -> Unit,
-    modifier: Modifier = Modifier,
+    onExitApp: () -> Unit = {},
+    onOpenModelStore: () -> Unit = {},
+    isReplay: Boolean = false,
     onFirstFrameReady: () -> Unit = {},
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    modifier: Modifier = Modifier,
     viewModel: OnboardingViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val context = LocalContext.current
-    val activity = context as? Activity
-    val lifecycleOwner = LocalLifecycleOwner.current
 
-    var awaitingNotifInQueue by remember { mutableStateOf(false) }
-    var awaitingBatteryInQueue by remember { mutableStateOf(false) }
-    var sequentialQueueActive by remember { mutableStateOf(false) }
+    LaunchedEffect(isReplay) {
+        viewModel.configureReplay(isReplay)
+    }
 
     LaunchedEffect(Unit) {
         withFrameNanos { onFirstFrameReady() }
     }
 
-    lateinit var notifLauncher: androidx.activity.result.ActivityResultLauncher<String>
-
-    val advanceAfterNotif = {
-        val current = viewModel.uiState.value
-        if (current.backgroundToggleOn && !current.batteryOptimizationIgnored) {
-            awaitingBatteryInQueue = true
-            com.bit.util.OemBatteryUtils.requestBatteryExemptionIfNeeded(context)
-        } else {
-            sequentialQueueActive = false
-            viewModel.onEvent(OnboardingEvent.PrimaryAction)
-        }
-    }
-
-    val advanceAfterMic = {
-        val current = viewModel.uiState.value
-        if (current.notificationsToggleOn &&
-            !current.notificationsGranted &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-        ) {
-            awaitingNotifInQueue = true
-            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            advanceAfterNotif()
-        }
-    }
-
-    val micLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        val permanentlyDenied = !isGranted && activity != null &&
-            !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
-        viewModel.onEvent(OnboardingEvent.UpdateMicPermission(isGranted, permanentlyDenied))
-        if (sequentialQueueActive) {
-            advanceAfterMic()
-        }
-    }
-
-    notifLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        val permanentlyDenied = !isGranted && activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)
-        viewModel.onEvent(OnboardingEvent.UpdateNotificationsPermission(isGranted, permanentlyDenied))
-        if (sequentialQueueActive && awaitingNotifInQueue) {
-            awaitingNotifInQueue = false
-            advanceAfterNotif()
-        }
-    }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.onEvent(OnboardingEvent.RefreshPermissions)
-                if (sequentialQueueActive && awaitingBatteryInQueue) {
-                    awaitingBatteryInQueue = false
-                    sequentialQueueActive = false
-                    viewModel.onEvent(OnboardingEvent.PrimaryAction)
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    LaunchedEffect(Unit) {
+    LaunchedEffect(viewModel) {
         viewModel.navEffect.collect { effect ->
             when (effect) {
-                is OnboardingNavigationEffect.NavigateToChat -> onFinished()
-                is OnboardingNavigationEffect.ExitApp -> activity?.finish()
+                OnboardingNavigationEffect.NavigateToChat -> onFinished()
+                OnboardingNavigationEffect.ExitApp -> onExitApp()
             }
         }
     }
 
-    BackHandler {
-        viewModel.onEvent(OnboardingEvent.BackPressed)
-    }
-
-    val startSequentialPermissionsOrContinue = {
-        val current = viewModel.uiState.value
-        val needMic = current.voiceToggleOn && !current.micGranted && !current.micPermanentlyDenied
-        val needNotif = current.notificationsToggleOn &&
-            !current.notificationsGranted &&
-            !current.notificationsPermanentlyDenied &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-        val needBattery = current.backgroundToggleOn && !current.batteryOptimizationIgnored
-
-        when {
-            needMic -> {
-                sequentialQueueActive = true
-                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }
-            needNotif -> {
-                sequentialQueueActive = true
-                awaitingNotifInQueue = true
-                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            needBattery -> {
-                sequentialQueueActive = true
-                awaitingBatteryInQueue = true
-                com.bit.util.OemBatteryUtils.requestBatteryExemptionIfNeeded(context)
-            }
-            else -> {
-                viewModel.onEvent(OnboardingEvent.PrimaryAction)
-            }
+    BackHandler(enabled = true) {
+        if (uiState.step == OnboardingStep.Hello && isReplay) {
+            onExitApp()
+        } else {
+            viewModel.onEvent(OnboardingEvent.BackPressed)
         }
     }
 
-    OnboardingContent(
+    OnboardingScreenContent(
         uiState = uiState,
         onEvent = viewModel::onEvent,
-        onPermissionsContinue = startSequentialPermissionsOrContinue,
-        onOpenAppSettings = {
-            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.parse("package:${context.packageName}")
-            }
-            context.startActivity(intent)
-        },
+        onOpenModelStore = onOpenModelStore,
+        sharedTransitionScope = sharedTransitionScope,
+        animatedVisibilityScope = animatedVisibilityScope,
         modifier = modifier
     )
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-fun OnboardingContent(
+fun OnboardingScreenContent(
     uiState: OnboardingUiState,
     onEvent: (OnboardingEvent) -> Unit,
-    onPermissionsContinue: () -> Unit,
-    onOpenAppSettings: () -> Unit,
+    onOpenModelStore: () -> Unit = {},
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     modifier: Modifier = Modifier
 ) {
-    val palette = rememberOnboardingPalette()
-    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
-    val haptics = LocalBitHaptics.current
-    val scope = rememberCoroutineScope()
-
-    // Welcome hero choreography (~1.2s total, skips cleanly in reduced-motion mode)
-    var welcomeHeroStarted by remember { mutableStateOf(false) }
-    val welcomeBgAlpha = remember { Animatable(if (reduceMotion) 1f else 0f) }
-    val welcomePillOffsetY = remember { Animatable(if (reduceMotion) 0f else 24f) }
-    val welcomeSparkleScale = remember { Animatable(if (reduceMotion) 1f else 0.4f) }
-    val welcomeSparkleRot = remember { Animatable(if (reduceMotion) 0f else -45f) }
-    var welcomeContentReady by remember { mutableStateOf(reduceMotion) }
-
-    LaunchedEffect(reduceMotion) {
-        if (reduceMotion) {
-            welcomeBgAlpha.snapTo(1f)
-            welcomePillOffsetY.snapTo(0f)
-            welcomeSparkleScale.snapTo(1f)
-            welcomeSparkleRot.snapTo(0f)
-            welcomeContentReady = true
-            welcomeHeroStarted = true
-        } else if (!welcomeHeroStarted) {
-            welcomeHeroStarted = true
-            launch {
-                welcomeBgAlpha.animateTo(
-                    1f,
-                    tween(OnboardingMotionTokens.WelcomeBgFadeMs, easing = OnboardingMotionTokens.EnterEasing)
-                )
-            }
-            launch {
-                welcomePillOffsetY.animateTo(0f, OnboardingMotionTokens.stageSpring())
-            }
-            launch {
-                delay(OnboardingMotionTokens.WelcomeSparkleDelayMs.toLong())
-                val bloomSpec = OnboardingMotionTokens.heroSparkleBloomSpring<Float>()
-                launch { welcomeSparkleScale.animateTo(1f, bloomSpec) }
-                launch { welcomeSparkleRot.animateTo(0f, bloomSpec) }
-            }
-            launch {
-                delay(OnboardingMotionTokens.WelcomeContentStartMs.toLong())
-                welcomeContentReady = true
-            }
-        }
-    }
-
-    // Track chat-readiness confirmation chime once when Private local model finishes on Done
-    var wasReadyOnDone by remember { mutableStateOf(uiState.step == OnboardingStep.Done && uiState.isChatReadyToOpen) }
-    LaunchedEffect(uiState.step, uiState.isChatReadyToOpen) {
-        if (uiState.step == OnboardingStep.Done && uiState.isChatReadyToOpen && !wasReadyOnDone) {
-            wasReadyOnDone = true
-            haptics.onboardingConfirm()
-        } else if (uiState.step != OnboardingStep.Done) {
-            wasReadyOnDone = false
-        }
-    }
-
-    val placement = when (uiState.step) {
-        OnboardingStep.Welcome -> OnboardingMarkPlacement.Welcome
-        OnboardingStep.Mode, OnboardingStep.Permissions -> OnboardingMarkPlacement.Steps
-        OnboardingStep.Done -> OnboardingMarkPlacement.Done
-    }
-
-    val markState = remember(
-        uiState.step,
-        uiState.thinkingMode,
-        uiState.combinedSetupProgress,
-        uiState.errorShakeKey,
-        uiState.grantedBurstKey,
-        uiState.successMomentKey,
-        uiState.hasAnyInstallError
-    ) {
-        when {
-            uiState.step == OnboardingStep.Done && uiState.isChatReadyToOpen ->
-                OnboardingMarkState.Success(uiState.successMomentKey)
-            uiState.hasAnyInstallError && uiState.step != OnboardingStep.Welcome && uiState.step != OnboardingStep.Mode ->
-                OnboardingMarkState.Error(uiState.errorShakeKey)
-            uiState.step == OnboardingStep.Mode -> OnboardingMarkState.Choosing(
-                tiltSign = if (uiState.thinkingMode == ThinkingMode.BYOK) -1 else 1,
-                isPrivate = uiState.thinkingMode == ThinkingMode.OfflineOnly
-            )
-            uiState.step == OnboardingStep.Permissions && uiState.grantedBurstKey > 0 ->
-                OnboardingMarkState.Granted(uiState.grantedBurstKey)
-            uiState.modeLocked && uiState.combinedSetupProgress < 1f ->
-                OnboardingMarkState.Working(uiState.combinedSetupProgress)
-            else -> OnboardingMarkState.Idle
-        }
-    }
-
-    val markDesc = when (uiState.step) {
-        OnboardingStep.Welcome -> "BIT emblem"
-        OnboardingStep.Mode -> "BIT mode indicator"
-        OnboardingStep.Permissions -> "BIT setup status"
-        OnboardingStep.Done -> if (uiState.isChatReadyToOpen) "BIT is ready" else "Finishing BIT setup"
-    }
-
-    OnboardingStage(
-        stepIndex = uiState.step.ordinal,
-        placement = placement,
-        markState = markState,
-        palette = palette,
-        welcomeBgAlpha = { if (uiState.step == OnboardingStep.Welcome) welcomeBgAlpha.value else 1f },
-        welcomePillOffsetYDp = { if (uiState.step == OnboardingStep.Welcome) welcomePillOffsetY.value else 0f },
-        welcomeSparkleScale = { if (uiState.step == OnboardingStep.Welcome) welcomeSparkleScale.value else 1f },
-        welcomeSparkleRotationDeg = { if (uiState.step == OnboardingStep.Welcome) welcomeSparkleRot.value else 0f },
-        markContentDescription = markDesc,
-        modifier = modifier
-    ) { backdrop, compactHeight, contentTopDp ->
-        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val density = LocalDensity.current
-
-        Box(modifier = Modifier.fillMaxSize()) {
-            // Top bar chrome: hidden on Welcome, persistent across Mode / Permissions / Done
-            val showTopChrome = uiState.step != OnboardingStep.Welcome
-            val topChromeAlpha by animateFloatAsState(
-                targetValue = if (showTopChrome) 1f else 0f,
-                animationSpec = tween(OnboardingMotionTokens.ReducedMotionFadeMs),
-                label = "top_chrome_alpha"
-            )
-            if (showTopChrome || topChromeAlpha > 0.01f) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .padding(top = statusTop + 12.dp, start = 20.dp, end = 20.dp)
-                        .graphicsLayer { alpha = topChromeAlpha },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    OnboardingBackButton(
-                        onClick = { onEvent(OnboardingEvent.BackPressed) },
-                        backdrop = backdrop,
-                        palette = palette
-                    )
-
-                    OnboardingProgressPill(
-                        activeSegmentIndex = (uiState.step.ordinal - 1).coerceIn(0, 2),
-                        segmentCount = 3,
-                        backdrop = backdrop,
-                        palette = palette,
-                        modifier = Modifier.width(126.dp)
-                    )
-
-                    // Mirror width cleanly so progress pill stays optically centered
-                    Spacer(modifier = Modifier.size(48.dp))
-                }
-            }
-
-            // Middle content slot (scroll-safe up to 200% font scale & compact height <= 640dp)
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Spacer(modifier = Modifier.height(contentTopDp))
-
-                // Persistent background setup capsule (appears after step 1, persists through Done)
-                if (uiState.modeLocked && uiState.step != OnboardingStep.Welcome && uiState.step != OnboardingStep.Mode) {
-                    val setupRows = remember(uiState) {
-                        buildSetupDetailRows(uiState)
-                    }
-                    OnboardingStatusCapsule(
-                        combinedProgress = uiState.combinedSetupProgress,
-                        isDone = if (uiState.thinkingMode == ThinkingMode.BYOK) uiState.essentialsDone else (uiState.modelState is ModelSetupState.Ready && uiState.essentialsDone),
-                        isFailed = uiState.hasAnyInstallError,
-                        isWaitingForWifi = uiState.waitingForWifi,
-                        showMeteredOffer = uiState.meteredOfferVisible && !uiState.meteredDecisionMade,
-                        isExpanded = uiState.statusCapsuleExpanded,
-                        showTechnicalDetails = uiState.showTechnicalDetails,
-                        rows = setupRows,
-                        onToggleExpand = { onEvent(OnboardingEvent.ToggleStatusExpanded) },
-                        onRetry = { onEvent(OnboardingEvent.RetryBackgroundSetup) },
-                        onToggleTechnicalDetails = { onEvent(OnboardingEvent.ToggleTechnicalDetails) },
-                        onWaitForWifi = { onEvent(OnboardingEvent.WaitForWifi) },
-                        onDownloadNow = { onEvent(OnboardingEvent.DownloadNowOnMetered) },
-                        backdrop = backdrop,
-                        palette = palette,
-                        modifier = Modifier
-                            .widthIn(max = 480.dp)
-                            .padding(bottom = if (compactHeight) 8.dp else 14.dp)
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .widthIn(max = 520.dp)
-                        .fillMaxWidth()
-                ) {
-                    val transitionDir = uiState.lastDirection
-                    AnimatedContent(
-                        targetState = uiState.step,
-                        transitionSpec = {
-                            if (reduceMotion) {
-                                fadeIn(tween(OnboardingMotionTokens.ReducedMotionFadeMs)) togetherWith
-                                    fadeOut(tween(OnboardingMotionTokens.ReducedMotionFadeMs))
-                            } else {
-                                val outPx = with(density) { OnboardingMotionTokens.SwapOutTranslateY.roundToPx() } * transitionDir
-                                val inPx = with(density) { OnboardingMotionTokens.SwapInTranslateY.roundToPx() } * transitionDir
-                                (slideInVertically(
-                                    animationSpec = tween(
-                                        durationMillis = OnboardingMotionTokens.SwapInDurationMs,
-                                        delayMillis = OnboardingMotionTokens.SwapInDelayMs,
-                                        easing = OnboardingMotionTokens.EnterEasing
-                                    )
-                                ) { inPx } + fadeIn(
-                                    tween(
-                                        durationMillis = OnboardingMotionTokens.SwapInDurationMs,
-                                        delayMillis = OnboardingMotionTokens.SwapInDelayMs,
-                                        easing = OnboardingMotionTokens.EnterEasing
-                                    )
-                                )) togetherWith (slideOutVertically(
-                                    animationSpec = tween(
-                                        durationMillis = OnboardingMotionTokens.SwapOutDurationMs,
-                                        easing = OnboardingMotionTokens.ExitEasing
-                                    )
-                                ) { outPx } + fadeOut(
-                                    tween(
-                                        durationMillis = OnboardingMotionTokens.SwapOutDurationMs,
-                                        easing = OnboardingMotionTokens.ExitEasing
-                                    )
-                                ))
-                            }
-                        },
-                        label = "onboarding_step_content"
-                    ) { step ->
-                        val scrollState = rememberScrollState()
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(scrollState)
-                                .padding(bottom = 148.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            when (step) {
-                                OnboardingStep.Welcome -> WelcomeStepBody(
-                                    visible = welcomeContentReady,
-                                    palette = palette
-                                )
-                                OnboardingStep.Mode -> ModeStepBody(
-                                    selectedMode = uiState.thinkingMode,
-                                    onSelectMode = { onEvent(OnboardingEvent.SelectThinkingMode(it)) },
-                                    backdrop = backdrop,
-                                    palette = palette
-                                )
-                                OnboardingStep.Permissions -> PermissionsStepBody(
-                                    uiState = uiState,
-                                    onEvent = onEvent,
-                                    onOpenSettings = onOpenAppSettings,
-                                    backdrop = backdrop,
-                                    palette = palette
-                                )
-                                OnboardingStep.Done -> DoneStepBody(
-                                    uiState = uiState,
-                                    palette = palette
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Bottom floating CTA dock (immediately clickable, never blocks during transitions)
-            val showWelcomeDock = uiState.step != OnboardingStep.Welcome || welcomeContentReady
-            val dockAlpha by animateFloatAsState(
-                targetValue = if (showWelcomeDock) 1f else 0f,
-                animationSpec = tween(
-                    durationMillis = if (reduceMotion) OnboardingMotionTokens.ReducedMotionFadeMs else OnboardingMotionTokens.SwapInDurationMs,
-                    easing = OnboardingMotionTokens.EnterEasing
-                ),
-                label = "cta_dock_alpha"
-            )
-            val dockTranslateY by animateFloatAsState(
-                targetValue = if (showWelcomeDock || reduceMotion) 0f else with(density) { OnboardingMotionTokens.SwapInTranslateY.toPx() },
-                animationSpec = tween(
-                    durationMillis = if (reduceMotion) OnboardingMotionTokens.ReducedMotionFadeMs else OnboardingMotionTokens.SwapInDurationMs,
-                    easing = OnboardingMotionTokens.EnterEasing
-                ),
-                label = "cta_dock_offset"
-            )
-
-            OnboardingBottomDock(
-                uiState = uiState,
-                backdrop = backdrop,
-                palette = palette,
-                onPrimaryClick = {
-                    when (uiState.step) {
-                        OnboardingStep.Permissions -> onPermissionsContinue()
-                        OnboardingStep.Done -> {
-                            if (uiState.isChatReadyToOpen) {
-                                onEvent(OnboardingEvent.PrimaryAction)
-                            } else if (uiState.hasAnyInstallError) {
-                                onEvent(OnboardingEvent.RetryBackgroundSetup)
-                            } else if (uiState.waitingForWifi) {
-                                onEvent(OnboardingEvent.DownloadNowOnMetered)
-                            }
-                        }
-                        else -> onEvent(OnboardingEvent.PrimaryAction)
-                    }
-                },
-                onSecondaryClick = { onEvent(OnboardingEvent.SecondaryAction) },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 24.dp, vertical = 16.dp)
-                    .widthIn(max = 520.dp)
-                    .graphicsLayer {
-                        alpha = dockAlpha
-                        translationY = dockTranslateY
-                    }
-            )
-        }
-    }
-}
-
-@Composable
-private fun StaggeredItem(
-    index: Int,
-    visible: Boolean = true,
-    content: @Composable () -> Unit
-) {
+    val scheme = MaterialTheme.colorScheme
     val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
     val density = LocalDensity.current
-    val clampedIdx = index.coerceIn(0, OnboardingMotionTokens.StaggerMaxItems - 1)
-    var shown by remember { mutableStateOf(reduceMotion || !visible) }
 
-    LaunchedEffect(visible, reduceMotion) {
-        if (!visible) {
-            shown = false
-        } else if (reduceMotion) {
-            shown = true
-        } else {
-            delay((clampedIdx * OnboardingMotionTokens.StaggerStepMs).toLong())
-            shown = true
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val isCompactHero = imeBottomPx > 0 || density.fontScale >= 1.5f
+
+    var activeGaze by remember { mutableStateOf(Offset.Zero) }
+    var lastGazeUpdateTick by remember { mutableStateOf(0L) }
+    LaunchedEffect(activeGaze, lastGazeUpdateTick) {
+        if (activeGaze != Offset.Zero) {
+            delay(OnboardingMotionTokens.GazeReturnMs.toLong())
+            activeGaze = Offset.Zero
         }
     }
-
-    val alpha by animateFloatAsState(
-        targetValue = if (shown && visible) 1f else 0f,
-        animationSpec = tween(
-            durationMillis = if (reduceMotion) OnboardingMotionTokens.ReducedMotionFadeMs else OnboardingMotionTokens.SwapInDurationMs,
-            easing = OnboardingMotionTokens.EnterEasing
-        ),
-        label = "stagger_alpha_$index"
-    )
-    val transY by animateFloatAsState(
-        targetValue = if ((shown && visible) || reduceMotion) 0f else with(density) { OnboardingMotionTokens.SwapInTranslateY.toPx() },
-        animationSpec = tween(
-            durationMillis = if (reduceMotion) OnboardingMotionTokens.ReducedMotionFadeMs else OnboardingMotionTokens.SwapInDurationMs,
-            easing = OnboardingMotionTokens.EnterEasing
-        ),
-        label = "stagger_y_$index"
-    )
-
-    Box(
-        modifier = Modifier.graphicsLayer {
-            this.alpha = alpha
-            translationY = transY
-        }
-    ) {
-        content()
+    fun setGaze(target: Offset) {
+        lastGazeUpdateTick += 1L
+        activeGaze = target
     }
-}
 
-@Composable
-private fun StepHeadline(
-    text: String,
-    palette: OnboardingPalette,
-    centered: Boolean = true
-) {
-    Text(
-        text = text,
-        fontFamily = ManropeFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 32.sp,
-        lineHeight = 36.sp,
-        letterSpacing = (-0.5).sp,
-        color = palette.textPrimary,
-        textAlign = if (centered) TextAlign.Center else TextAlign.Start,
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics { heading() }
-    )
-}
-
-@Composable
-private fun StepBody(
-    text: String,
-    palette: OnboardingPalette,
-    centered: Boolean = true
-) {
-    Text(
-        text = text,
-        fontFamily = ManropeFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-        color = palette.textSecondary,
-        textAlign = if (centered) TextAlign.Center else TextAlign.Start,
-        modifier = Modifier.fillMaxWidth()
-    )
-}
-
-@Composable
-private fun WelcomeStepBody(
-    visible: Boolean,
-    palette: OnboardingPalette
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Spacer(modifier = Modifier.height(24.dp))
-        StaggeredItem(index = 0, visible = visible) {
-            StepHeadline(text = "Meet BIT.", palette = palette)
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        StaggeredItem(index = 1, visible = visible) {
-            StepBody(text = "An AI agent that lives on your phone.", palette = palette)
-        }
+    val surfaceBackdrop = rememberLayerBackdrop {
+        drawRect(scheme.surface)
+        drawContent()
     }
-}
 
-@Composable
-private fun ModeStepBody(
-    selectedMode: ThinkingMode,
-    onSelectMode: (ThinkingMode) -> Unit,
-    backdrop: Backdrop?,
-    palette: OnboardingPalette
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(scheme.surface)
     ) {
-        StaggeredItem(index = 0) {
-            StepHeadline(text = "How should BIT think?", palette = palette)
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        StaggeredItem(index = 1) {
-            StepBody(text = "You can change this anytime.", palette = palette)
-        }
-        Spacer(modifier = Modifier.height(24.dp))
-        StaggeredItem(index = 2) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OnboardingModeCard(
-                    title = "Full power",
-                    recommendedBadge = "Recommended",
-                    description = "Cloud models plus on-device tools. Free to start.",
-                    isSelected = selectedMode == ThinkingMode.BYOK,
-                    onClick = { onSelectMode(ThinkingMode.BYOK) },
-                    backdrop = backdrop,
-                    palette = palette
-                )
-                OnboardingModeCard(
-                    title = "Private",
-                    description = "Runs fully on your phone. Nothing leaves it.",
-                    isSelected = selectedMode == ThinkingMode.OfflineOnly,
-                    onClick = { onSelectMode(ThinkingMode.OfflineOnly) },
-                    backdrop = backdrop,
-                    palette = palette
-                )
+        val fullHeight = maxHeight
+
+        // Dedicated background layer sibling to Column so GlassSurface and LiquidToggle
+        // inside OnboardingStepScaffold never sample their own ancestor RenderNode.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(surfaceBackdrop)
+                .background(scheme.surface)
+        )
+
+        Column(
+            modifier = Modifier.fillMaxSize()
+        ) {
+            OnboardingHero(
+                uiState = uiState,
+                fullScreenHeight = fullHeight,
+                isCompactHero = isCompactHero,
+                gazeTarget = activeGaze,
+                onBackClick = { onEvent(OnboardingEvent.BackPressed) },
+                onSplashFinished = { onEvent(OnboardingEvent.SplashFinished) },
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = animatedVisibilityScope
+            )
+
+            if (uiState.step != OnboardingStep.Splash) {
+                AnimatedContent(
+                    targetState = uiState.step,
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            ContentTransform(
+                                targetContentEnter = fadeIn(tween(OnboardingMotionTokens.ReducedMotionFadeMs)),
+                                initialContentExit = fadeOut(tween(OnboardingMotionTokens.ReducedMotionFadeMs))
+                            )
+                        } else {
+                            val dir = uiState.lastDirection
+                            val risePx = with(density) { 12.dp.roundToPx() }
+                            val dropPx = with(density) { OnboardingMotionTokens.SwapInTranslateY.roundToPx() }
+                            ContentTransform(
+                                targetContentEnter = fadeIn(
+                                    tween(
+                                        durationMillis = OnboardingMotionTokens.SwapInDurationMs,
+                                        delayMillis = OnboardingMotionTokens.SwapInDelayMs,
+                                        easing = MotionEasing.decelerate
+                                    )
+                                ) + slideInVertically(
+                                    animationSpec = tween(
+                                        durationMillis = OnboardingMotionTokens.SwapInDurationMs,
+                                        delayMillis = OnboardingMotionTokens.SwapInDelayMs,
+                                        easing = MotionEasing.decelerate
+                                    )
+                                ) { if (dir >= 0) dropPx else -risePx },
+                                initialContentExit = fadeOut(
+                                    tween(OnboardingMotionTokens.SwapOutDurationMs, easing = MotionEasing.accelerate)
+                                ) + slideOutVertically(
+                                    tween(OnboardingMotionTokens.SwapOutDurationMs, easing = MotionEasing.accelerate)
+                                ) { if (dir >= 0) -risePx else dropPx }
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    label = "onboarding_step_content"
+                ) { step ->
+                    OnboardingStepScaffold(
+                        step = step,
+                        uiState = uiState,
+                        backdrop = surfaceBackdrop,
+                        reduceMotion = reduceMotion,
+                        onEvent = onEvent,
+                        onOpenModelStore = onOpenModelStore,
+                        onSetGaze = ::setGaze
+                    )
+                }
             }
         }
+
+        if (uiState.showDetailsSheet) {
+            OnboardingSetupDetailsSheet(
+                uiState = uiState,
+                onDismiss = { onEvent(OnboardingEvent.DismissDetailsSheet) }
+            )
+        }
     }
 }
 
 @Composable
-private fun PermissionsStepBody(
+private fun OnboardingStepScaffold(
+    step: OnboardingStep,
     uiState: OnboardingUiState,
+    backdrop: com.kyant.backdrop.Backdrop,
+    reduceMotion: Boolean,
     onEvent: (OnboardingEvent) -> Unit,
-    onOpenSettings: () -> Unit,
-    backdrop: Backdrop?,
-    palette: OnboardingPalette
+    onOpenModelStore: () -> Unit,
+    onSetGaze: (Offset) -> Unit
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        StaggeredItem(index = 0) {
-            StepHeadline(text = "Let BIT reach you.", palette = palette)
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        StaggeredItem(index = 1) {
-            StepBody(text = "All optional. Change anytime in Settings.", palette = palette)
-        }
-        Spacer(modifier = Modifier.height(22.dp))
-        StaggeredItem(index = 2) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OnboardingPermissionRow(
-                    icon = Icons.Rounded.Mic,
-                    title = "Voice",
-                    subtitle = "Talk to BIT hands-free.",
-                    isToggleOn = uiState.voiceToggleOn,
-                    status = when {
-                        uiState.micGranted -> OnboardingPermissionStatus.GRANTED
-                        uiState.micPermanentlyDenied -> OnboardingPermissionStatus.DENIED
-                        else -> OnboardingPermissionStatus.TOGGLE
-                    },
-                    onToggleChange = { onEvent(OnboardingEvent.SetVoiceToggle(it)) },
-                    onOpenSettings = onOpenSettings,
-                    backdrop = backdrop,
-                    palette = palette
-                )
+    val scheme = MaterialTheme.colorScheme
+    val scrollState = rememberScrollState()
 
-                OnboardingPermissionRow(
-                    icon = Icons.Rounded.NotificationsActive,
-                    title = "Notifications",
-                    subtitle = "Reminders and finished tasks.",
-                    isToggleOn = uiState.notificationsToggleOn,
-                    status = when {
-                        uiState.notificationsGranted -> OnboardingPermissionStatus.GRANTED
-                        uiState.notificationsPermanentlyDenied -> OnboardingPermissionStatus.DENIED
-                        else -> OnboardingPermissionStatus.TOGGLE
-                    },
-                    onToggleChange = { onEvent(OnboardingEvent.SetNotificationsToggle(it)) },
-                    onOpenSettings = onOpenSettings,
-                    backdrop = backdrop,
-                    palette = palette
-                )
+    val headlineAlpha = remember(step) { Animatable(if (reduceMotion) 1f else 0f) }
+    val headlineOffset = remember(step) { Animatable(if (reduceMotion) 0f else 12f) }
+    val subAlpha = remember(step) { Animatable(if (reduceMotion) 1f else 0f) }
+    val subOffset = remember(step) { Animatable(if (reduceMotion) 0f else 14f) }
+    val bodyAlpha = remember(step) { Animatable(if (reduceMotion) 1f else 0f) }
+    val bodyOffset = remember(step) { Animatable(if (reduceMotion) 0f else 16f) }
 
-                OnboardingPermissionRow(
-                    icon = Icons.Rounded.Bolt,
-                    title = "Run in background",
-                    subtitle = "Keep long tasks going.",
-                    isToggleOn = uiState.backgroundToggleOn,
-                    status = if (uiState.batteryOptimizationIgnored) {
-                        OnboardingPermissionStatus.GRANTED
-                    } else {
-                        OnboardingPermissionStatus.TOGGLE
-                    },
-                    onToggleChange = { onEvent(OnboardingEvent.SetBackgroundToggle(it)) },
-                    onOpenSettings = onOpenSettings,
-                    backdrop = backdrop,
-                    palette = palette
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DoneStepBody(
-    uiState: OnboardingUiState,
-    palette: OnboardingPalette
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics { liveRegion = LiveRegionMode.Polite },
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Spacer(modifier = Modifier.height(16.dp))
-        StaggeredItem(index = 0) {
-            StepHeadline(text = "You're ready.", palette = palette)
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        StaggeredItem(index = 1) {
-            StepBody(text = "Say hi to BIT.", palette = palette)
-        }
-    }
-}
-
-@Composable
-private fun OnboardingBottomDock(
-    uiState: OnboardingUiState,
-    backdrop: Backdrop?,
-    palette: OnboardingPalette,
-    onPrimaryClick: () -> Unit,
-    onSecondaryClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val gateProg = if (uiState.step == OnboardingStep.Done && !uiState.isChatReadyToOpen) {
-        uiState.privateModelGateProgress
-    } else null
-
-    val primaryText = when (uiState.step) {
-        OnboardingStep.Welcome -> "Get started"
-        OnboardingStep.Mode -> "Continue"
-        OnboardingStep.Permissions -> "Continue"
-        OnboardingStep.Done -> when {
-            uiState.isChatReadyToOpen -> "Start chatting"
-            uiState.hasAnyInstallError -> "Setup paused · Retry"
-            uiState.waitingForWifi -> "Waiting for Wi-Fi · Download now"
-            else -> {
-                val pct = ((gateProg ?: 0f) * 100).toInt().coerceIn(0, 99)
-                "Finishing setup · $pct%"
-            }
+    LaunchedEffect(step, reduceMotion) {
+        if (reduceMotion) {
+            headlineAlpha.snapTo(1f); headlineOffset.snapTo(0f)
+            subAlpha.snapTo(1f); subOffset.snapTo(0f)
+            bodyAlpha.snapTo(1f); bodyOffset.snapTo(0f)
+        } else {
+            val dur = OnboardingMotionTokens.SwapInDurationMs
+            val gap = OnboardingMotionTokens.StaggerStepMs.toLong()
+            launch { headlineAlpha.animateTo(1f, tween(dur, easing = MotionEasing.decelerate)) }
+            launch { headlineOffset.animateTo(0f, tween(dur, easing = MotionEasing.decelerate)) }
+            delay(gap)
+            launch { subAlpha.animateTo(1f, tween(dur, easing = MotionEasing.decelerate)) }
+            launch { subOffset.animateTo(0f, tween(dur, easing = MotionEasing.decelerate)) }
+            delay(gap)
+            launch { bodyAlpha.animateTo(1f, tween(dur, easing = MotionEasing.decelerate)) }
+            launch { bodyOffset.animateTo(0f, tween(dur, easing = MotionEasing.decelerate)) }
         }
     }
 
-    val primaryEnabled = when (uiState.step) {
-        OnboardingStep.Done -> uiState.isChatReadyToOpen || uiState.hasAnyInstallError || uiState.waitingForWifi
-        else -> true
-    }
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        OnboardingPrimaryCtaPill(
-            text = primaryText,
-            onClick = onPrimaryClick,
-            backdrop = backdrop,
-            palette = palette,
-            enabled = primaryEnabled,
-            gateProgress = if (!uiState.isChatReadyToOpen && !uiState.hasAnyInstallError && !uiState.waitingForWifi) gateProg else null
+    val (headline, supporting, primaryLabel) = when (step) {
+        OnboardingStep.Splash, OnboardingStep.Hello -> Triple(
+            "Your AI, on your phone.",
+            "Private by design. It works offline.",
+            "Get started"
         )
-
-        if (uiState.step == OnboardingStep.Permissions) {
-            OnboardingQuietSecondaryAction(
-                text = "Not now",
-                onClick = onSecondaryClick,
-                palette = palette
-            )
-        }
-    }
-}
-
-private fun buildSetupDetailRows(uiState: OnboardingUiState): List<OnboardingSetupDetailRow> {
-    val voiceProg = ((uiState.sttProgress.coerceIn(0f, 1f) + uiState.ttsProgress.coerceIn(0f, 1f)) * 0.5f)
-    val devProg = ((uiState.sdkProgress.coerceIn(0f, 1f) + uiState.gradleProgress.coerceIn(0f, 1f)) * 0.5f)
-
-    return buildList {
-        add(
-            OnboardingSetupDetailRow(
-                title = "Voice",
-                technicalDetail = "Whisper STT & Piper TTS",
-                progress = voiceProg,
-                isDone = voiceProg >= 0.999f,
-                isFailed = uiState.essentialsError != null && voiceProg < 0.999f
-            )
+        OnboardingStep.Mode -> Triple(
+            "How do you want to use BIT?",
+            null,
+            "Continue"
         )
-        if (uiState.thinkingMode == ThinkingMode.BYOK) {
-            add(
-                OnboardingSetupDetailRow(
-                    title = "Workspace",
-                    technicalDetail = "Alpine Linux sandbox + Node, Python & Git",
-                    progress = uiState.workspaceProgress,
-                    isDone = uiState.workspaceProgress >= 0.999f
-                )
-            )
-            add(
-                OnboardingSetupDetailRow(
-                    title = "Dev tools",
-                    technicalDetail = "Android API 35 SDK & Gradle",
-                    progress = devProg,
-                    isDone = devProg >= 0.999f
-                )
+        OnboardingStep.Customize -> Triple(
+            "Pick your companion.",
+            "Choose a shape and a color. You can change it later.",
+            "Continue"
+        )
+        OnboardingStep.GetReady -> if (uiState.thinkingMode == ThinkingMode.BYOK) {
+            Triple(
+                "Setting up your workspace.",
+                "This takes a few minutes. You can start now.",
+                "Continue"
             )
         } else {
-            val (modelProg, modelDone, modelFail) = when (val ms = uiState.modelState) {
-                is ModelSetupState.Ready -> Triple(1f, true, false)
-                is ModelSetupState.Downloading -> Triple(ms.progress, false, false)
-                is ModelSetupState.Failed -> Triple(0f, false, true)
-                is ModelSetupState.NotStarted -> Triple(0f, false, false)
-            }
-            add(
-                OnboardingSetupDetailRow(
-                    title = "Offline model",
-                    technicalDetail = "On-device Qwen GGUF (${uiState.selectedOfflineModelId})",
-                    progress = modelProg,
-                    isDone = modelDone,
-                    isFailed = modelFail
-                )
+            Triple(
+                "Get your first model.",
+                "Download one to start chatting offline.",
+                "Continue"
             )
         }
+        OnboardingStep.Done -> Triple(
+            "You're set.",
+            "Ask me anything.",
+            "Start chatting"
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+    ) {
+        // Scrollable step body (24 dp side margins) so 200% fontScale never clips
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = headline,
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontSize = 28.sp,
+                    lineHeight = 34.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.4).sp
+                ),
+                color = scheme.onSurface,
+                modifier = Modifier
+                    .graphicsLayer {
+                        alpha = headlineAlpha.value
+                        translationY = headlineOffset.value
+                    }
+                    .semantics {
+                        heading()
+                        liveRegion = LiveRegionMode.Polite
+                    }
+            )
+
+            if (!supporting.isNullOrBlank()) {
+                Text(
+                    text = supporting,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal),
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = subAlpha.value
+                        translationY = subOffset.value
+                    }
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = bodyAlpha.value
+                        translationY = bodyOffset.value
+                    },
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                when (step) {
+                    OnboardingStep.Mode -> {
+                        OnboardingModeChoiceCard(
+                            title = "BYOK and Agent",
+                            description = "Build things and run tasks with your own keys, local models and a Linux workspace.",
+                            isSelected = uiState.thinkingMode == ThinkingMode.BYOK,
+                            onPressChange = { pressed ->
+                                if (pressed) onSetGaze(Offset(0f, 0.45f))
+                            },
+                            onSelect = {
+                                onSetGaze(Offset(0f, 0.45f))
+                                onEvent(OnboardingEvent.SelectThinkingMode(ThinkingMode.BYOK))
+                            }
+                        )
+                        OnboardingModeChoiceCard(
+                            title = "Offline only",
+                            description = "A private chatbot on this phone. No agent, no tools, no internet.",
+                            isSelected = uiState.thinkingMode == ThinkingMode.OfflineOnly,
+                            onPressChange = { pressed ->
+                                if (pressed) onSetGaze(Offset(0f, 0.75f))
+                            },
+                            onSelect = {
+                                onSetGaze(Offset(0f, 0.75f))
+                                onEvent(OnboardingEvent.SelectThinkingMode(ThinkingMode.OfflineOnly))
+                            }
+                        )
+                        Text(
+                            text = "You can change this anytime in Settings.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+
+                    OnboardingStep.Customize -> {
+                        OnboardingCustomizeGlassStrip(
+                            selectedShapeId = uiState.avatarShapeId,
+                            selectedColorId = uiState.avatarColorId,
+                            backdrop = backdrop,
+                            onSelectShape = { id ->
+                                onSetGaze(Offset(0f, 0.6f))
+                                onEvent(OnboardingEvent.SelectAvatarShape(id))
+                            },
+                            onSelectColor = { id ->
+                                onSetGaze(Offset(0f, 0.8f))
+                                onEvent(OnboardingEvent.SelectAvatarColor(id))
+                            }
+                        )
+                    }
+
+                    OnboardingStep.GetReady -> {
+                        if (uiState.thinkingMode == ThinkingMode.BYOK) {
+                            val pct = (uiState.combinedSetupProgress * 100).toInt().coerceIn(0, 100)
+                            val statusText = when {
+                                uiState.essentialsDone -> "Workspace ready"
+                                uiState.waitingForWifi -> "Waiting for Wi-Fi"
+                                else -> "Setting up, $pct%"
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                BitLinearProgressIndicator(
+                                    progress = if (uiState.essentialsDone) 1f else uiState.combinedSetupProgress,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(DesignTokens.CapsuleShape)
+                                )
+                                Text(
+                                    text = statusText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            OnboardingRecommendedModelCard(
+                                model = uiState.recommendedOfflineModel,
+                                modelState = uiState.modelState,
+                                waitingForWifi = uiState.waitingForWifi,
+                                onGetClick = {
+                                    onSetGaze(Offset(0.25f, 0.55f))
+                                    onEvent(OnboardingEvent.StartOfflineModelDownload(uiState.recommendedOfflineModel.id))
+                                }
+                            )
+                        }
+
+                        OnboardingWifiConsentRow(
+                            sizeLabel = uiState.estimatedDownloadSizeLabel,
+                            wifiOnlyEnabled = uiState.wifiOnlyDownloads,
+                            waitingForWifi = uiState.waitingForWifi,
+                            backdrop = backdrop,
+                            onToggleWifiOnly = { enabled ->
+                                onEvent(OnboardingEvent.SetWifiOnlyDownloads(enabled))
+                            }
+                        )
+
+                        uiState.essentialsError?.let { errorLine ->
+                            Text(
+                                text = errorLine,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.error
+                            )
+                        }
+                    }
+
+                    OnboardingStep.Splash, OnboardingStep.Hello, OnboardingStep.Done -> Unit
+                }
+            }
+        }
+
+        // Bottom pinned CTA (16 dp margins above navigation inset)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (step == OnboardingStep.Customize) {
+                TextButton(
+                    onClick = { onEvent(OnboardingEvent.ResetCustomizeAndSkip) }
+                ) {
+                    Text(
+                        text = "Maybe later",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+            } else if (step == OnboardingStep.GetReady) {
+                val secondaryText = if (uiState.thinkingMode == ThinkingMode.BYOK) "Details" else "Choose another"
+                TextButton(
+                    onClick = {
+                        if (uiState.thinkingMode == ThinkingMode.BYOK) {
+                            onEvent(OnboardingEvent.OpenDetailsSheet)
+                        } else {
+                            onOpenModelStore()
+                        }
+                    }
+                ) {
+                    Text(
+                        text = secondaryText,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.primary
+                    )
+                }
+            }
+
+            OnboardingGlassPrimaryButton(
+                text = primaryLabel,
+                backdrop = backdrop,
+                isSuccessMoment = step == OnboardingStep.Done,
+                onPressChange = { pressed ->
+                    if (pressed) onSetGaze(Offset(0f, 0.92f))
+                },
+                onClick = { onEvent(OnboardingEvent.PrimaryAction) }
+            )
+        }
+    }
+}
+
+// ── Comprehensive Preview Matrix (Light, Dark, AMOLED, Dynamic, Glass/Material, Reduced, 200%) ──
+
+@Preview(name = "Step 1 Hello Dark Glass", widthDp = 390, heightDp = 844, showBackground = true)
+@Composable
+private fun PreviewOnboardingStep1DarkGlass() {
+    BitTheme(darkTheme = true, appearanceOverride = AppearancePrefs(designStyle = DesignStyle.LIQUID_GLASS)) {
+        OnboardingScreenContent(
+            uiState = OnboardingUiState(step = OnboardingStep.Hello),
+            onEvent = {}
+        )
+    }
+}
+
+@Preview(name = "Step 2 Mode Light Material", widthDp = 390, heightDp = 844, showBackground = true)
+@Composable
+private fun PreviewOnboardingStep2LightMaterial() {
+    BitTheme(darkTheme = false, appearanceOverride = AppearancePrefs(designStyle = DesignStyle.MATERIAL)) {
+        OnboardingScreenContent(
+            uiState = OnboardingUiState(step = OnboardingStep.Mode, thinkingMode = ThinkingMode.BYOK),
+            onEvent = {}
+        )
+    }
+}
+
+@Preview(name = "Step 3 Customize AMOLED", widthDp = 390, heightDp = 844, showBackground = true)
+@Composable
+private fun PreviewOnboardingStep3Amoled() {
+    BitTheme(
+        darkTheme = true,
+        amoled = true,
+        appearanceOverride = AppearancePrefs(colorMode = ColorMode.AMOLED, designStyle = DesignStyle.LIQUID_GLASS)
+    ) {
+        OnboardingScreenContent(
+            uiState = OnboardingUiState(
+                step = OnboardingStep.Customize,
+                avatarShapeId = "squircle",
+                avatarColorId = "indigo"
+            ),
+            onEvent = {}
+        )
+    }
+}
+
+@Preview(name = "Step 4 Agent Progress Dynamic", widthDp = 390, heightDp = 844, showBackground = true)
+@Composable
+private fun PreviewOnboardingStep4Agent() {
+    BitTheme(darkTheme = true, colorSchemeOverride = findBitPresetTheme("blue").darkScheme) {
+        OnboardingScreenContent(
+            uiState = OnboardingUiState(
+                step = OnboardingStep.GetReady,
+                thinkingMode = ThinkingMode.BYOK,
+                sttProgress = 0.8f,
+                ttsProgress = 0.5f,
+                workspaceProgress = 0.35f,
+                sdkProgress = 0.1f,
+                essentialsDownloading = true
+            ),
+            onEvent = {}
+        )
+    }
+}
+
+@Preview(name = "Step 4 Offline Reduced Motion", widthDp = 390, heightDp = 844, showBackground = true)
+@Composable
+private fun PreviewOnboardingStep4OfflineReduced() {
+    BitTheme(
+        darkTheme = true,
+        appearanceOverride = AppearancePrefs(motionLevel = MotionLevel.REDUCED)
+    ) {
+        OnboardingScreenContent(
+            uiState = OnboardingUiState(
+                step = OnboardingStep.GetReady,
+                thinkingMode = ThinkingMode.OfflineOnly
+            ),
+            onEvent = {}
+        )
+    }
+}
+
+@Preview(name = "Step 5 Done Dark", widthDp = 390, heightDp = 844, showBackground = true)
+@Composable
+private fun PreviewOnboardingStep5Done() {
+    BitTheme(darkTheme = true) {
+        OnboardingScreenContent(
+            uiState = OnboardingUiState(step = OnboardingStep.Done, avatarColorId = "theme"),
+            onEvent = {}
+        )
+    }
+}
+
+@Preview(name = "Step 2 Mode 200% FontScale", widthDp = 390, heightDp = 844, fontScale = 2.0f, showBackground = true)
+@Composable
+private fun PreviewOnboardingLargeFontScale() {
+    BitTheme(darkTheme = true, fontScaleOverride = 2.0f) {
+        OnboardingScreenContent(
+            uiState = OnboardingUiState(step = OnboardingStep.Mode),
+            onEvent = {}
+        )
     }
 }

@@ -10,7 +10,24 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
+import androidx.activity.compose.PredictiveBackHandler
+import com.bit.ui.components.AnimatedContinuousLeftShape
+import com.bit.ui.theme.LocalBitHaptics
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.abs
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -80,9 +97,13 @@ fun HomeScreen(
     onSettingsClick: () -> Unit,
     onVaultManagerClick: () -> Unit,
     onWorkspaceClick: (String?) -> Unit = {},
-    onAutomationsClick: () -> Unit = {},
+    onOpenWorkspaceFiles: (String?) -> Unit = onWorkspaceClick,
+    onOpenWorkspaceTerminal: (String?) -> Unit = onWorkspaceClick,
+    onOpenAvatarSettings: () -> Unit = onSettingsClick,
+    onAutomationsClick: (String?) -> Unit = {},
     onImageGenSetupNeeded: () -> Unit,
     onModelSelectedNavigate: (Model) -> Unit = {},
+    onOpenSkillsClick: () -> Unit = onSettingsClick,
     chatViewModel: ChatViewModel,
     llmModelViewModel: LLMModelViewModel
 ) {
@@ -94,7 +115,7 @@ fun HomeScreen(
     val toolCallingEnabled by appSettings.toolCallingEnabled
          .collectAsStateWithLifecycle(initialValue = true)
     val showSiteIcons by appSettings.showSiteIcons
-         .collectAsStateWithLifecycle(initialValue = false)
+         .collectAsStateWithLifecycle(initialValue = true)
     val liquidState = rememberLiquidState()
     var showLiveVoiceMode by remember { mutableStateOf(false) }
     var showChangesSheet by remember { mutableStateOf(false) }
@@ -185,6 +206,31 @@ fun HomeScreen(
     var currentStepText by remember { mutableStateOf<String?>(null) }
 
     val isGenerating by chatViewModel.isGenerating.collectAsStateWithLifecycle()
+    val rumbleAppMode by appSettings.appMode.collectAsStateWithLifecycle(initialValue = com.bit.data.AppMode.BOTH)
+    val chatError by chatViewModel.error.collectAsStateWithLifecycle()
+    val pendingApprovalForRumble by chatViewModel.pendingApproval.collectAsStateWithLifecycle()
+    val activeQuestionBatchForRumble by chatViewModel.activeQuestionBatch.collectAsStateWithLifecycle()
+    val turnUiForRumble by chatViewModel.turnUi.collectAsStateWithLifecycle()
+    val reasoningTextForRumble by chatViewModel.reasoningText.collectAsStateWithLifecycle()
+    val streamingTextForRumble by chatViewModel.streamingAssistantMessage.collectAsStateWithLifecycle()
+    val executionStatusForRumble by chatViewModel.activeExecutionStatus.collectAsStateWithLifecycle()
+    val isThinkingRumble = isGenerating &&
+        (reasoningTextForRumble.isNotEmpty() ||
+            turnUiForRumble?.steps?.any { !it.done && it.tool.isBlank() } == true) &&
+        streamingTextForRumble.isEmpty()
+    val isStreamingRumble = isGenerating &&
+        (streamingTextForRumble.isNotEmpty() ||
+            executionStatusForRumble is com.bit.models.messages.MessageExecutionStatus.Streaming)
+    com.bit.ui.theme.BitRumbleDirector(
+        style = com.bit.ui.theme.LocalRumbleStyle.current,
+        busy = isGenerating,
+        failed = !chatError.isNullOrBlank(),
+        hasWaitingPrompt = pendingApprovalForRumble != null || activeQuestionBatchForRumble != null,
+        runningToolKeys = turnUiForRumble?.steps?.filter { !it.done && it.tool.isNotBlank() }?.map { it.id }.orEmpty(),
+        isAgentRun = rumbleAppMode != com.bit.data.AppMode.OFFLINE,
+        isThinking = isThinkingRumble,
+        isStreamingText = isStreamingRumble
+    )
     val activity = context as? android.app.Activity
     LaunchedEffect(isGenerating) {
         if (activity != null) {
@@ -245,28 +291,66 @@ fun HomeScreen(
         }
     }
     val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
-    val pageBackdropColor = MaterialTheme.colorScheme.background
+    val drawerSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val contentSurfaceColor = MaterialTheme.colorScheme.surface
+    val scrimColor = MaterialTheme.colorScheme.scrim
+    val haptics = LocalBitHaptics.current
     val layerBackdrop = rememberLayerBackdrop {
-        drawRect(pageBackdropColor)
+        drawRect(contentSurfaceColor)
         drawContent()
     }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(pageBackdropColor)
+            .background(drawerSurfaceColor)
     ) {
         val drawerWidth = min(maxWidth * DesignTokens.SidebarWidthFraction, DesignTokens.SidebarMaxWidth)
         val maxOffsetPx = with(density) { drawerWidth.toPx().coerceAtLeast(1f) }
+        val parallaxOffsetPx = with(density) { DesignTokens.SidebarParallaxOffsetDp.toPx() }
+        val edgeZonePx = with(density) { maxOf(DesignTokens.SidebarEdgeDragZoneDp.toPx(), 72.dp.toPx()) }
+        val composerBottomGuardPx = with(density) { 112.dp.toPx() }
         val drawerState = rememberRevealDrawerState(
             maxOffsetPx = maxOffsetPx,
             reduceMotion = reduceMotion,
             coroutineScope = scope
         )
         var searchFocusRequestTick by remember { mutableIntStateOf(0) }
+        val isDrawerOpen by remember(drawerState) {
+            androidx.compose.runtime.derivedStateOf { drawerState.isOpen }
+        }
+        val isDrawerShown by remember(drawerState) {
+            androidx.compose.runtime.derivedStateOf { drawerState.progress > 0.002f }
+        }
+        val revealLeftShape = remember(drawerState) {
+            AnimatedContinuousLeftShape(
+                progress = { drawerState.progress },
+                maxRadius = DesignTokens.MainCornerRadiusOnSidebarOpen
+            )
+        }
 
-        BackHandler(enabled = drawerState.isOpen || drawerState.offsetX.value > 2f) {
-            drawerState.close()
+        // Pre-warm the sidebar 250 ms after first frame so opening it is instant (0 cold composition/Hilt/DB jank)
+        var drawerWarm by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            kotlinx.coroutines.delay(250)
+            drawerWarm = true
+        }
+
+        LaunchedEffect(showLiveVoiceMode) {
+            if (showLiveVoiceMode && (drawerState.isOpen || drawerState.progress > 0.002f)) {
+                drawerState.close()
+            }
+        }
+
+        PredictiveBackHandler(enabled = !showLiveVoiceMode && (isDrawerOpen || isDrawerShown)) { progressFlow ->
+            try {
+                progressFlow.collect { backEvent ->
+                    drawerState.snapToProgress(1f - backEvent.progress)
+                }
+                drawerState.close { haptics.selection() }
+            } catch (_: CancellationException) {
+                drawerState.open { haptics.selection() }
+            }
         }
 
         val customUriHandler = remember(openBrowser) {
@@ -287,74 +371,170 @@ fun HomeScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(pageBackdropColor)
-                    .pointerInput(maxOffsetPx, reduceMotion) {
-                        var isDraggingDrawer = false
-                        val edgeThresholdPx = 40.dp.toPx()
-                        detectHorizontalDragGestures(
-                            onDragStart = { offset ->
-                                isDraggingDrawer = drawerState.isOpen ||
-                                    drawerState.offsetX.value > 0f ||
-                                    offset.x <= edgeThresholdPx
-                            },
-                            onHorizontalDrag = { change, dragAmount ->
-                                if (isDraggingDrawer) {
-                                    change.consume()
-                                    scope.launch {
-                                        drawerState.offsetX.snapTo(
-                                            (drawerState.offsetX.value + dragAmount).coerceIn(0f, maxOffsetPx)
-                                        )
-                                    }
-                                }
-                            },
-                            onDragEnd = {
-                                if (isDraggingDrawer) {
-                                    val finalProgress = (drawerState.offsetX.value / maxOffsetPx).coerceIn(0f, 1f)
-                                    if (finalProgress > 0.3f) drawerState.open() else drawerState.close()
-                                }
-                                isDraggingDrawer = false
-                            },
-                            onDragCancel = {
-                                isDraggingDrawer = false
+                    .background(drawerSurfaceColor)
+                    .pointerInput(maxOffsetPx, reduceMotion, showLiveVoiceMode) {
+                        if (showLiveVoiceMode) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startedClosed = !drawerState.isOpen && drawerState.offsetX.value <= 2f
+                            val inSwipeBandClosed = down.position.x <= edgeZonePx ||
+                                down.position.y < (size.height - composerBottomGuardPx)
+                            val isOpenContentDrag = !startedClosed && down.position.x >= (drawerState.offsetX.value - 24f)
+                            if (startedClosed && !inSwipeBandClosed) {
+                                return@awaitEachGesture
                             }
-                        )
+                            if (!startedClosed && !isOpenContentDrag) {
+                                return@awaitEachGesture
+                            }
+
+                            var dragPx = drawerState.offsetX.value
+                            var crossedThreshold = (dragPx / maxOffsetPx).coerceIn(0f, 1f) >= DesignTokens.SidebarSnapThreshold
+                            val velocityTracker = VelocityTracker()
+                            velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                            val sloppy = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                                // Respect horizontal-scrolling children (e.g. code blocks/tables) first
+                                val validDir = if (startedClosed) over > 0f else abs(over) > 0f
+                                if (validDir && !change.isConsumed) {
+                                    change.consume()
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    dragPx = (dragPx + over).coerceIn(0f, maxOffsetPx)
+                                    drawerState.dragTo(dragPx)
+                                }
+                            }
+                            if (sloppy == null) return@awaitEachGesture
+
+                            val completed = horizontalDrag(sloppy.id) { change ->
+                                val dx = change.positionChange().x
+                                if (abs(dx) > 0f) {
+                                    change.consume()
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    dragPx = (dragPx + dx).coerceIn(0f, maxOffsetPx)
+                                    val nextProgress = (dragPx / maxOffsetPx).coerceIn(0f, 1f)
+                                    val nowCrossed = nextProgress >= DesignTokens.SidebarSnapThreshold
+                                    if (nowCrossed != crossedThreshold) {
+                                        crossedThreshold = nowCrossed
+                                        haptics.selection()
+                                    }
+                                    drawerState.dragTo(dragPx)
+                                }
+                            }
+
+                            val vx = runCatching { velocityTracker.calculateVelocity().x }.getOrDefault(0f)
+                            drawerState.settle(
+                                velocityPxPerSec = if (completed) vx else 0f,
+                                startOffsetPx = dragPx,
+                                onSettled = { haptics.selection() }
+                            )
+                        }
                     }
             ) {
-                // ── LAYER 1: Main Chat Container (gently scales 0.96f, shifts 56 dp, rounds 28 dp, sampled by glass panel) ──
-                val openClipShape = DesignTokens.ShapeHero
-                val mainShiftDp = DesignTokens.MainShiftOnSidebarOpen.value
-                val minScale = DesignTokens.MainScaleOnSidebarOpen
-                val currentProgress = (drawerState.offsetX.value / maxOffsetPx).coerceIn(0f, 1f)
-
-                // Pre-warm the sidebar 250 ms after first frame so opening it is instant (0 cold composition/Hilt/DB jank)
-                var drawerWarm by remember { mutableStateOf(false) }
-                LaunchedEffect(Unit) {
-                    kotlinx.coroutines.delay(250)
-                    drawerWarm = true
+                // ── LAYER 2 (underneath in Full Motion; top fade overlay in Reduced Motion) ──
+                if (drawerWarm || isDrawerShown) {
+                    val drawerZ = if (reduceMotion && isDrawerShown) 2f else 0f
+                    Box(
+                        modifier = Modifier
+                            .zIndex(drawerZ)
+                            .align(Alignment.CenterStart)
+                            .width(drawerWidth)
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                val p = drawerState.progress
+                                if (reduceMotion) {
+                                    translationX = 0f
+                                    alpha = p
+                                } else {
+                                    translationX = if (p <= 0.001f) -maxOffsetPx else parallaxOffsetPx * (1f - p)
+                                    alpha = if (p <= 0.001f) 0f else lerp(DesignTokens.SidebarParallaxMinAlpha, 1f, p)
+                                }
+                            }
+                            .background(drawerSurfaceColor)
+                    ) {
+                        HomeDrawerScreen(
+                            onVaultManagerClick = {
+                                drawerState.close { haptics.selection() }
+                                onVaultManagerClick()
+                            },
+                            onSettingsClick = {
+                                drawerState.close { haptics.selection() }
+                                onSettingsClick()
+                            },
+                            onWorkspaceClick = {
+                                drawerState.close { haptics.selection() }
+                                onWorkspaceClick(chatViewModel.currentWorkspaceId.value)
+                            },
+                            onAutomationsClick = {
+                                drawerState.close { haptics.selection() }
+                                onAutomationsClick(null)
+                            },
+                            onNewChatClick = {
+                                drawerState.close { haptics.selection() }
+                            },
+                            searchFocusRequestTick = searchFocusRequestTick,
+                            onChatSelected = {
+                                chatViewModel.loadChat(it)
+                                drawerState.close { haptics.selection() }
+                            },
+                            onStoreClick = {
+                                drawerState.close { haptics.selection() }
+                                onStoreButtonClicked("models")
+                            },
+                            chatViewModel = chatViewModel,
+                            sharedTransitionScope = sharedTransitionScope,
+                            animatedVisibilityScope = animatedVisibilityScope
+                        )
+                    }
                 }
 
+                // Soft left-edge cast shadow hugging pushed Layer 1
+                if (!reduceMotion) {
+                    Box(
+                        modifier = Modifier
+                            .zIndex(0.5f)
+                            .fillMaxSize()
+                            .drawBehind {
+                                val p = drawerState.progress
+                                if (p > 0.005f) {
+                                    val shadowW = 22.dp.toPx()
+                                    val edgeX = drawerState.offsetX.value
+                                    drawRect(
+                                        brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                            colors = listOf(Color.Transparent, scrimColor.copy(alpha = 0.16f * p)),
+                                            startX = (edgeX - shadowW).coerceAtLeast(0f),
+                                            endX = edgeX.coerceAtLeast(1f)
+                                        ),
+                                        topLeft = Offset((edgeX - shadowW).coerceAtLeast(0f), 0f),
+                                        size = Size(shadowW, size.height)
+                                    )
+                                }
+                            }
+                    )
+                }
+
+                // ── LAYER 1: Main Chat Container (zero recompositions during drag/spring) ──
                 Box(
                     modifier = Modifier
+                        .zIndex(1f)
                         .fillMaxSize()
                         .graphicsLayer {
-                            if (currentProgress > 0.005f && !reduceMotion) {
-                                translationX = currentProgress * mainShiftDp.dp.toPx()
-                                val s = 1f - currentProgress * (1f - minScale)
+                            val p = drawerState.progress
+                            if (!reduceMotion && p > 0.002f) {
+                                translationX = drawerState.offsetX.value
+                                val s = lerp(1f, DesignTokens.MainScaleOnSidebarOpen, p)
                                 scaleX = s
                                 scaleY = s
-                                if (currentProgress > 0.04f) {
-                                    shape = openClipShape
-                                    clip = true
-                                } else {
-                                    clip = false
-                                }
+                                shape = revealLeftShape
+                                clip = true
+                                shadowElevation = 24.dp.toPx() * p
                             } else {
                                 translationX = 0f
                                 scaleX = 1f
                                 scaleY = 1f
                                 clip = false
+                                shadowElevation = 0f
                             }
                         }
+                        .background(contentSurfaceColor)
                 ) {
                     com.bit.ui.components.GlassPerformanceHost(enabled = true) {
                         Box(modifier = Modifier.fillMaxSize()) {
@@ -366,10 +546,12 @@ fun HomeScreen(
                                     TopBar(
                                         sharedTransitionScope = sharedTransitionScope,
                                         animatedVisibilityScope = animatedVisibilityScope,
-                                        onMenuClick = { drawerState.toggle() },
+                                        isDrawerOpen = isDrawerOpen,
+                                        drawerProgress = { drawerState.progress },
+                                        onMenuClick = { drawerState.toggle { haptics.selection() } },
                                         onSearchChatsClick = {
                                             searchFocusRequestTick += 1
-                                            drawerState.open()
+                                            drawerState.open { haptics.selection() }
                                         },
                                         showDynamicWindow = { chatViewModel.showDynamicWindow() },
                                         onNewChatClick = {
@@ -380,10 +562,11 @@ fun HomeScreen(
                                         onMemoryClick = onVaultManagerClick,
                                         onSettingsClick = onSettingsClick,
                                         onOpenBrowser = { openBrowser(null) },
-                                        onOpenFiles = { onWorkspaceClick(chatViewModel.currentWorkspaceId.value) },
-                                        onOpenTerminal = { onWorkspaceClick(chatViewModel.currentWorkspaceId.value) },
+                                        onOpenFiles = { onOpenWorkspaceFiles(chatViewModel.currentWorkspaceId.value) },
+                                        onOpenTerminal = { onOpenWorkspaceTerminal(chatViewModel.currentWorkspaceId.value) },
                                         onOpenChanges = { showChangesSheet = true },
                                         onOpenProjectPicker = { showProjectPickerSheet = true },
+                                        onAvatarClick = onOpenAvatarSettings,
                                         chatViewModel = chatViewModel,
                                         llmModelViewModel = llmModelViewModel,
                                         bit = bit,
@@ -401,7 +584,9 @@ fun HomeScreen(
                                     onOpenModelStore = { onStoreButtonClicked("models") },
                                     bit = bit,
                                     currentStepText = currentStepText,
-                                    composerReservedBottom = com.bit.ui.composer.ComposerMotion.ReservedCollapsedBottomPadding
+                                    composerReservedBottom = com.bit.ui.composer.ComposerMotion.ReservedCollapsedBottomPadding,
+                                    onEditAutomationSchedule = onAutomationsClick,
+                                    onOpenSkillsClick = onOpenSkillsClick
                                 )
                             }
 
@@ -499,102 +684,48 @@ fun HomeScreen(
                         }
                     }
 
-                    // 20% scrim overlay over main content to tap-to-dismiss floating sidebar
-                    if (currentProgress > 0.01f) {
+                    // 0..16% dim scrim (32% in reduced-motion) over pushed content + tap-to-close below top bar
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawBehind {
+                                val p = drawerState.progress
+                                if (p > 0.002f) {
+                                    val maxAlpha = if (reduceMotion) 0.32f else DesignTokens.SidebarScrimAlpha
+                                    drawRect(scrimColor.copy(alpha = p * maxAlpha))
+                                }
+                            }
+                    )
+                    if (isDrawerOpen) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(
-                                    MaterialTheme.colorScheme.scrim.copy(
-                                        alpha = currentProgress * DesignTokens.SidebarScrimAlpha
-                                    )
-                                )
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) {
-                                    drawerState.close()
+                                .padding(top = 84.dp)
+                                .pointerInput(drawerState) {
+                                    detectTapGestures {
+                                        drawerState.close { haptics.selection() }
+                                    }
                                 }
                         )
                     }
                 }
 
-                // ── LAYER 2: Floating Inset Liquid Glass Sidebar Panel (kept warm offscreen when closed; 0 backdrop GPU cost while hidden) ──
-                val isDrawerShown = currentProgress > 0.005f
-                if (drawerWarm || isDrawerShown) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(
-                                start = DesignTokens.SidebarInsetMargin,
-                                top = DesignTokens.SidebarInsetMargin,
-                                bottom = DesignTokens.SidebarInsetMargin
-                            )
-                            .width(drawerWidth)
-                            .fillMaxHeight()
-                            .graphicsLayer {
-                                if (!isDrawerShown) {
-                                    translationX = -(maxOffsetPx + 64.dp.toPx())
-                                    alpha = 0f
-                                } else if (reduceMotion) {
-                                    translationX = 0f
-                                    alpha = currentProgress
-                                } else {
-                                    translationX = (currentProgress - 1f) * (maxOffsetPx + 24.dp.toPx())
-                                    alpha = (currentProgress * 1.4f).coerceIn(0f, 1f)
-                                }
-                            }
+                // Live Voice Mode Overlay — elevated in a full-screen modal Dialog strictly above drawer, dock, and chat
+                if (showLiveVoiceMode) {
+                    androidx.compose.ui.window.Dialog(
+                        onDismissRequest = { showLiveVoiceMode = false },
+                        properties = androidx.compose.ui.window.DialogProperties(
+                            usePlatformDefaultWidth = false,
+                            decorFitsSystemWindows = false,
+                            dismissOnBackPress = true,
+                            dismissOnClickOutside = false
+                        )
                     ) {
-                        GlassSurface(
-                            shape = DesignTokens.ShapeSidebar,
-                            backdrop = null,
-                            isSheet = true,
-                            blurRadius = 0.dp,
-                            tint = MaterialTheme.colorScheme.surfaceContainerLow,
-                            elevation = if (isDrawerShown) GlassElevation.High else GlassElevation.None,
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            HomeDrawerScreen(
-                                onVaultManagerClick = onVaultManagerClick,
-                                onSettingsClick = onSettingsClick,
-                                onWorkspaceClick = {
-                                    drawerState.close()
-                                    onWorkspaceClick(chatViewModel.currentWorkspaceId.value)
-                                },
-                                onAutomationsClick = {
-                                    drawerState.close()
-                                    onAutomationsClick()
-                                },
-                                onNewChatClick = {
-                                    drawerState.close()
-                                },
-                                searchFocusRequestTick = searchFocusRequestTick,
-                                onChatSelected = {
-                                    chatViewModel.loadChat(it)
-                                    drawerState.close()
-                                },
-                                onStoreClick = {
-                                    drawerState.close()
-                                    onStoreButtonClicked("models")
-                                },
-                                chatViewModel = chatViewModel,
-                                sharedTransitionScope = sharedTransitionScope,
-                                animatedVisibilityScope = animatedVisibilityScope
-                            )
-                        }
+                        com.bit.ui.screen.live.LiveVoiceOverlay(
+                            chatViewModel = chatViewModel,
+                            onClose = { showLiveVoiceMode = false }
+                        )
                     }
-                }
-
-                // Live Voice Mode Overlay
-                AnimatedVisibility(
-                    visible = showLiveVoiceMode,
-                    enter = fadeIn(),
-                    exit = fadeOut()
-                ) {
-                    com.bit.ui.screen.live.LiveVoiceOverlay(
-                        chatViewModel = chatViewModel,
-                        onClose = { showLiveVoiceMode = false }
-                    )
                 }
 
                 // ── Interactive In-App Web Browser & Preview Sheet ──

@@ -1,836 +1,599 @@
 package com.bit.ui.screen.live
 
-import android.Manifest
-import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
-import android.os.Bundle
-import android.util.Log
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.runtime.snapshotFlow
-import com.bit.models.messages.ContentType
-import com.bit.models.messages.Messages
-import com.bit.models.messages.Role
-import com.bit.service.AudioCaptureService
-import com.bit.stt.SherpaSTTEngine
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.bit.data.LiveModeAccess
 import com.bit.tts.TTSManager
-import com.bit.tts.TTSSettings
+import com.bit.ui.bitbot.AvatarState
+import com.bit.ui.bitbot.BitExpression
+import com.bit.ui.bitbot.BitProportions
+import com.bit.ui.bitbot.CustomizableBitAvatar
+import com.bit.ui.bitbot.LiveAvatarMode
 import com.bit.ui.icons.TnIcons
+import com.bit.ui.motion.LocalBitMotionPolicy
+import com.bit.ui.theme.LocalDarkMode
 import com.bit.ui.theme.Motion
 import com.bit.ui.theme.MotionDuration
-import com.bit.ui.theme.MotionEasing
-import com.bit.ui.theme.bouncyClick
 import com.bit.viewmodel.ChatViewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
-// ── State Machine ─────────────────────────────────────────────────────────────
-
-sealed class LiveModeState {
-    object Idle : LiveModeState()
-    data class Listening(val userText: String = "") : LiveModeState()
-    data class Thinking(val prompt: String = "") : LiveModeState()
-    data class Speaking(val text: String, val userPrompt: String = "") : LiveModeState()
-    data class Error(val message: String) : LiveModeState()
-}
-
-// ── Live Mode Controller ─────────────────────────────────────────────────────
-
-class LiveModeController(
-    private val context: Context,
-    private val chatViewModel: ChatViewModel
-) {
-    private val scope = kotlinx.coroutines.CoroutineScope(Dispatchers.Main + Job())
-    private val audioCaptureService = AudioCaptureService(context)
-
-    private val _state = MutableStateFlow<LiveModeState>(LiveModeState.Idle)
-    val state: StateFlow<LiveModeState> = _state.asStateFlow()
-
-    private val _audioLevel = MutableStateFlow(0f)
-    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
-
-    private var captureJob: Job? = null
-    private var llmObserveJob: Job? = null
-    private val pcmStream = ByteArrayOutputStream()
-
-    private var currentPromptAccumulator = ""
-    private var silenceStartTime = 0L
-    private var hasSpokenInSession = false
-    private var previousMessages = setOf<Messages>()
-    private var bargeInConsecutiveFrames = 0
-    private var lastBargeInTimestamp = 0L
-    private var lastPartialDecodeTime = 0L
-
-    fun start() {
-        if (!audioCaptureService.hasRecordPermission()) {
-            _state.value = LiveModeState.Error("Microphone permission required")
-            return
-        }
-
-        previousMessages = chatViewModel.messages.toSet()
-        chatViewModel.isLiveVoiceModeActive.value = true
-        currentPromptAccumulator = ""
-        _state.value = LiveModeState.Listening()
-
-        // Pure on-device STT engine (Sherpa Whisper / ONNX)
-        scope.launch {
-            if (!SherpaSTTEngine.hasModelFiles(context)) {
-                SherpaSTTEngine.initialize(context)
-            }
-            if (SherpaSTTEngine.hasModelFiles(context)) {
-                SherpaSTTEngine.enterLiveSession(context)
-                startSherpaListeningLoop()
-            } else {
-                _state.value = LiveModeState.Error("STT model files not ready. Please download STT in Settings.")
-            }
-        }
-    }
-
-    fun stop() {
-        captureJob?.cancel()
-        captureJob = null
-        llmObserveJob?.cancel()
-        llmObserveJob = null
-        audioCaptureService.stopCapture()
-        TTSManager.stopPlayback()
-        SherpaSTTEngine.exitLiveSession()
-        chatViewModel.isLiveVoiceModeActive.value = false
-        _state.value = LiveModeState.Idle
-    }
-
-    fun interrupt() {
-        TTSManager.stopPlayback()
-        chatViewModel.stop()
-        llmObserveJob?.cancel()
-        llmObserveJob = null
-        currentPromptAccumulator = ""
-        _state.value = LiveModeState.Listening()
-        startSherpaListeningLoop()
-    }
-
-    private fun bargeInInterrupt() {
-        TTSManager.stopPlayback()
-        chatViewModel.stop()
-        llmObserveJob?.cancel()
-        llmObserveJob = null
-        hasSpokenInSession = true
-        silenceStartTime = 0L
-        currentPromptAccumulator = ""
-        _state.value = LiveModeState.Listening()
-        startSherpaListeningLoop()
-    }
-
-    fun stopAndTranscribe() {
-        if (_state.value is LiveModeState.Listening) {
-            if (currentPromptAccumulator.isNotBlank()) {
-                submitPrompt(currentPromptAccumulator)
-            } else {
-                _state.value = LiveModeState.Thinking("Processing speech…")
-                onUserSpeechFinished()
-            }
-        }
-    }
-
-    fun submitPrompt(prompt: String) {
-        if (prompt.isBlank()) return
-        TTSManager.stopPlayback()
-        captureJob?.cancel()
-        audioCaptureService.stopCapture()
-
-        previousMessages = chatViewModel.messages.toSet()
-        currentPromptAccumulator = prompt
-        _state.value = LiveModeState.Thinking(prompt)
-        chatViewModel.sendTextMessage(prompt)
-
-        observeLlmReply()
-    }
-
-    private fun startSherpaListeningLoop() {
-        captureJob?.cancel()
-        pcmStream.reset()
-        silenceStartTime = 0L
-        hasSpokenInSession = false
-        bargeInConsecutiveFrames = 0
-        lastPartialDecodeTime = 0L
-
-        captureJob = scope.launch(Dispatchers.IO) {
-            try {
-                audioCaptureService.startCapture().collect { chunk ->
-                    val rms = audioCaptureService.calculateRMS(chunk)
-                    _audioLevel.value = rms
-
-                    when (val currentState = _state.value) {
-                        is LiveModeState.Listening -> {
-                            pcmStream.write(chunk)
-                            if (rms > 0.015f) {
-                                hasSpokenInSession = true
-                                silenceStartTime = 0L
-
-                                // Live Partial Speech Recognition while listening!
-                                val now = System.currentTimeMillis()
-                                if (now - lastPartialDecodeTime > 350 && pcmStream.size() >= 16000) {
-                                    lastPartialDecodeTime = now
-                                    val currentBytes = pcmStream.toByteArray()
-                                    scope.launch(Dispatchers.Default) {
-                                        val partial = SherpaSTTEngine.transcribe(context, currentBytes).trim()
-                                        if (partial.isNotBlank() && _state.value is LiveModeState.Listening) {
-                                            currentPromptAccumulator = partial
-                                            _state.value = LiveModeState.Listening(partial)
-                                        }
-                                    }
-                                }
-                            } else if (hasSpokenInSession) {
-                                if (silenceStartTime == 0L) {
-                                    silenceStartTime = System.currentTimeMillis()
-                                } else if (System.currentTimeMillis() - silenceStartTime > 950) {
-                                    _state.value = LiveModeState.Thinking(currentPromptAccumulator)
-                                    onUserSpeechFinished()
-                                }
-                            }
-                        }
-                        is LiveModeState.Speaking -> {
-                            val now = System.currentTimeMillis()
-                            if (now - lastBargeInTimestamp > 800) {
-                                if (rms > 0.04f) {
-                                    bargeInConsecutiveFrames++
-                                    pcmStream.write(chunk)
-                                    if (bargeInConsecutiveFrames >= 3) {
-                                        bargeInConsecutiveFrames = 0
-                                        lastBargeInTimestamp = now
-                                        withContext(Dispatchers.Main) {
-                                            bargeInInterrupt()
-                                        }
-                                    }
-                                } else {
-                                    bargeInConsecutiveFrames = 0
-                                }
-                            }
-                        }
-                        else -> {}
-                    }
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    _state.value = LiveModeState.Error(e.message ?: "Audio capture error")
-                }
-            }
-        }
-    }
-
-    private fun onUserSpeechFinished() = scope.launch(Dispatchers.IO) {
-        audioCaptureService.stopCapture()
-        val audioBytes = pcmStream.toByteArray()
-        pcmStream.reset()
-
-        if (audioBytes.size < 14400) {
-            withContext(Dispatchers.Main) {
-                _state.value = LiveModeState.Idle
-                startListeningLoop()
-            }
-            return@launch
-        }
-
-        val overallRms = audioCaptureService.calculateRMS(audioBytes)
-        if (overallRms < 0.012f) {
-            withContext(Dispatchers.Main) {
-                _state.value = LiveModeState.Idle
-                startListeningLoop()
-            }
-            return@launch
-        }
-
-        withContext(Dispatchers.Main) {
-            _state.value = LiveModeState.Thinking(currentPromptAccumulator.ifBlank { "Processing speech…" })
-        }
-
-        val text = SherpaSTTEngine.transcribe(context, audioBytes).trim()
-        val finalText = if (text.isNotBlank()) text else currentPromptAccumulator
-        if (finalText.isBlank()) {
-            withContext(Dispatchers.Main) {
-                _state.value = LiveModeState.Idle
-                startListeningLoop()
-            }
-            return@launch
-        }
-
-        withContext(Dispatchers.Main) {
-            submitPrompt(finalText)
-        }
-    }
-
-    private fun startListeningLoop() {
-        startSherpaListeningLoop()
-    }
-
-    private fun cleanTextForLiveVoice(text: String): String {
-        var cleaned = text
-        
-        cleaned = cleaned.replace(Regex("<think>.*?</think>", RegexOption.DOT_MATCHES_ALL), "")
-        cleaned = cleaned.replace(Regex("<tool_call>.*?</tool_call>", RegexOption.DOT_MATCHES_ALL), "")
-        cleaned = cleaned.replace(Regex("<tool_response>.*?</tool_response>", RegexOption.DOT_MATCHES_ALL), "")
-        cleaned = cleaned.replace(Regex("<tool_results>.*?</tool_results>", RegexOption.DOT_MATCHES_ALL), "")
-        cleaned = cleaned.replace(Regex("\\{\\s*\"tool_calls\"\\s*:[^\\]]*\\]\\s*\\}", RegexOption.DOT_MATCHES_ALL), "")
-        cleaned = cleaned.replace(Regex("\\{\\s*\"tool_calls\"\\s*:[^}]*\\}\\s*", RegexOption.DOT_MATCHES_ALL), "")
-        cleaned = cleaned.replace(Regex("<[^>]+>.*?</[^>]+>", RegexOption.DOT_MATCHES_ALL), "")
-
-        cleaned = cleaned.replace(Regex("```[\\s\\S]*?```"), "")
-        cleaned = cleaned.replace(Regex("`[^`]*`"), "")
-
-        val indices = listOf(
-            cleaned.indexOf("<think"),
-            cleaned.indexOf("<tool_call"),
-            cleaned.indexOf("<tool_response"),
-            cleaned.indexOf("<tool_results"),
-            cleaned.indexOf("<call"),
-            cleaned.indexOf("{\"tool_calls"),
-            cleaned.indexOf("```"),
-            cleaned.indexOf("`")
-        ).filter { it != -1 }
-        
-        if (indices.isNotEmpty()) {
-            cleaned = cleaned.substring(0, indices.minOrNull()!!)
-        }
-
-        cleaned = cleaned.replace(Regex("[*_#~>]"), "")
-        cleaned = cleaned.replace(Regex("\\[([^]]+)]\\([^)]+\\)")) { it.groupValues[1] }
-        
-        return cleaned.trim()
-    }
-
-    private fun observeLlmReply() {
-        llmObserveJob?.cancel()
-        llmObserveJob = scope.launch {
-            var speakStarted = false
-
-            snapshotFlow {
-                Pair(chatViewModel.messages.lastOrNull(), chatViewModel.isGenerating.value)
-            }.collect { (lastMsg, isGenerating) ->
-                val isAssistantText = lastMsg != null && lastMsg !in previousMessages && lastMsg.role == Role.Assistant &&
-                        (lastMsg.content.contentType == ContentType.Text || lastMsg.content.contentType == ContentType.TextWithImage)
-
-                if (isAssistantText) {
-                    val fullText = lastMsg.content.content
-                    val cleanText = cleanTextForLiveVoice(fullText)
-
-                    if (cleanText.isNotBlank()) {
-                        if (!speakStarted) {
-                            speakStarted = true
-                            _state.value = LiveModeState.Speaking(cleanText, currentPromptAccumulator)
-                        } else {
-                            _state.value = LiveModeState.Speaking(cleanText, currentPromptAccumulator)
-                        }
-
-                        if (TTSManager.isModelLoaded.value && !TTSManager.isPlaying.value && isGenerating) {
-                            val settings = TTSSettings(
-                                speed = 1.0f,
-                                useNNAPI = false,
-                                voice = "0"
-                            )
-                            TTSManager.speak(cleanText, settings, lastMsg.msgId)
-                        }
-                    } else if (isGenerating) {
-                        _state.value = LiveModeState.Thinking(currentPromptAccumulator)
-                    }
-                } else if (isGenerating) {
-                    _state.value = LiveModeState.Thinking(currentPromptAccumulator)
-                }
-
-                if (!isGenerating && _state.value is LiveModeState.Speaking) {
-                    delay(700)
-                    if (!TTSManager.isPlaying.value) {
-                        currentPromptAccumulator = ""
-                        _state.value = LiveModeState.Listening()
-                        startListeningLoop()
-                    }
-                }
-            }
-        }
-    }
-
-    fun release() {
-        stop()
-    }
-}
-
-// ── Live Voice UI Overlay Composable ─────────────────────────────────────────
-
+/**
+ * Full-screen Live Mode overlay ported from AndroidHarness (`LiveModeOverlay`),
+ * paired with BIT's animated Bit Bot character, AEC barge-in, side-loop execution,
+ * and collapsible `LiveTranscriptCard` persistence.
+ */
 @Composable
 fun LiveVoiceOverlay(
     chatViewModel: ChatViewModel,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
-    val controller = remember { LiveModeController(context, chatViewModel) }
-    val state by controller.state.collectAsState()
-    val audioLevel by controller.audioLevel.collectAsState()
+    val scope = rememberCoroutineScope()
+    val session = remember { LiveModeSession(context, scope, chatViewModel) }
+    val ui by session.state.collectAsState()
+    val speechLevel by session.speechLevel.collectAsState()
+    val ttsAmp by TTSManager.playbackAmplitude.collectAsState()
+    val listener = session.listener
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        session.pause()
+    }
 
     DisposableEffect(Unit) {
-        controller.start()
+        session.start()
         onDispose {
-            controller.release()
+            session.close()
         }
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "glow_visual")
-
-    val breathingScale by infiniteTransition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 1.15f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "thinking_breathing_scale"
-    )
-    val breathingAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 0.7f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "thinking_breathing_alpha"
-    )
-
-    val idleBreathingScale by infiniteTransition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "idle_breathing_scale"
-    )
-    val idleBreathingAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.15f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "idle_breathing_alpha"
-    )
-
-    val playbackLevel by TTSManager.playbackAmplitude.collectAsState()
-
-    val effectiveAmp = when (state) {
-        is LiveModeState.Listening -> audioLevel.coerceIn(0f, 1f)
-        is LiveModeState.Speaking -> playbackLevel.coerceIn(0f, 1f)
+    val effectiveAmp = when (ui.phase) {
+        LivePhase.LISTENING -> if (ui.isMuted) 0f else listener.level.coerceIn(0f, 1f)
+        LivePhase.SPEAKING -> maxOf(ttsAmp, speechLevel).coerceIn(0f, 1f)
         else -> 0f
     }
 
-    val targetGlowScale = when (state) {
-        is LiveModeState.Thinking -> breathingScale
-        is LiveModeState.Listening, is LiveModeState.Speaking -> 0.9f + (effectiveAmp * 0.4f)
-        else -> idleBreathingScale
-    }
-
-    val targetGlowAlpha = when (state) {
-        is LiveModeState.Thinking -> breathingAlpha
-        is LiveModeState.Listening, is LiveModeState.Speaking -> (0.4f + (effectiveAmp * 0.4f)).coerceIn(0.4f, 0.8f)
-        else -> idleBreathingAlpha
-    }
+    val infiniteTransition = if (!reduceMotion) rememberInfiniteTransition(label = "live_glow") else null
+    val thinkingPulse by (infiniteTransition?.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.05f,
+        animationSpec = infiniteRepeatable(tween(1400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "thinking_glow"
+    ) ?: remember { mutableStateOf(0.95f) })
 
     val glowScale by animateFloatAsState(
-        targetValue = targetGlowScale,
-        animationSpec = tween(150, easing = FastOutSlowInEasing),
+        targetValue = when (ui.phase) {
+            LivePhase.THINKING -> thinkingPulse
+            LivePhase.LISTENING, LivePhase.SPEAKING -> 0.88f + effectiveAmp * 0.35f
+            else -> 0.78f
+        },
+        animationSpec = tween(if (reduceMotion) 60 else 150, easing = FastOutSlowInEasing),
         label = "glow_scale"
     )
-
     val glowAlpha by animateFloatAsState(
-        targetValue = targetGlowAlpha,
-        animationSpec = tween(150, easing = FastOutSlowInEasing),
+        targetValue = when (ui.phase) {
+            LivePhase.THINKING -> 0.45f
+            LivePhase.LISTENING, LivePhase.SPEAKING -> (0.32f + effectiveAmp * 0.45f).coerceIn(0.32f, 0.78f)
+            LivePhase.INTERRUPTED -> 0.65f
+            else -> 0.16f
+        },
+        animationSpec = tween(if (reduceMotion) 60 else 150, easing = FastOutSlowInEasing),
         label = "glow_alpha"
     )
 
-    val suggestions = remember {
-        listOf(
-            "Italian pasta dishes",
-            "Grilled chicken and vegetables",
-            "Stir fry with rice",
-            "Tacos or burrito bowls",
-            "Simple salad with protein"
-        )
-    }
-
-    val isDark = com.bit.ui.theme.LocalDarkMode.current
+    val isDark = LocalDarkMode.current
     val surfaceColor = MaterialTheme.colorScheme.surface
-    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
-    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
     val primaryColor = MaterialTheme.colorScheme.primary
-    val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
-    val surfaceContainerHigh = MaterialTheme.colorScheme.surfaceContainerHigh
-    val surfaceContainerHighest = MaterialTheme.colorScheme.surfaceContainerHighest
-    val outlineVariant = MaterialTheme.colorScheme.outlineVariant
+    val errorColor = MaterialTheme.colorScheme.error
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(surfaceColor)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                if (state is LiveModeState.Speaking) {
-                    controller.interrupt()
-                }
-            }
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = surfaceColor
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.6f)
-                .align(Alignment.BottomCenter)
-                .graphicsLayer {
-                    scaleY = glowScale
-                    alpha = glowAlpha
-                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1.0f)
-                }
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            primaryColor.copy(alpha = if (isDark) 0.28f else 0.14f)
-                        )
-                    )
-                )
-        )
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val fullBotSize = (maxWidth * BitProportions.LIVE_STAGE_SCREEN_WIDTH_FRACTION).coerceIn(136.dp, 220.dp)
+            val hasConversation = ui.exchanges.isNotEmpty() || ui.asking != null
+            val botSize by animateDpAsState(
+                targetValue = if (hasConversation) 68.dp else fullBotSize,
+                animationSpec = tween(if (reduceMotion) 60 else 240, easing = FastOutSlowInEasing),
+                label = "live_bot_size"
+            )
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp),
-                contentAlignment = Alignment.TopEnd
-            ) {
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .background(surfaceContainerHigh.copy(alpha = 0.85f), CircleShape)
-                ) {
-                    Icon(
-                        imageVector = TnIcons.X,
-                        contentDescription = "Close",
-                        tint = onSurfaceColor,
-                        modifier = Modifier.size(18.dp)
+                    .fillMaxHeight(0.48f)
+                    .align(Alignment.BottomCenter)
+                    .graphicsLayer {
+                        scaleY = glowScale
+                        alpha = glowAlpha
+                        transformOrigin = TransformOrigin(0.5f, 1.0f)
+                    }
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                (if (ui.phase == LivePhase.RETRY) errorColor else primaryColor)
+                                    .copy(alpha = if (isDark) 0.22f else 0.10f)
+                            )
+                        )
                     )
-                }
-            }
+            )
 
-            // Center: Mascot & Real-Time Gemini Live Spoken Captions
             Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
             ) {
-                val mood = when (state) {
-                    is LiveModeState.Idle -> com.bit.ui.bitbot.BitMood(com.bit.ui.bitbot.BitExpression.Neutral)
-                    is LiveModeState.Listening -> com.bit.ui.bitbot.BitMood(com.bit.ui.bitbot.BitExpression.Listening, com.bit.ui.bitbot.BitAccessory.DotGreen)
-                    is LiveModeState.Thinking -> com.bit.ui.bitbot.BitMood(com.bit.ui.bitbot.BitExpression.Thinking, com.bit.ui.bitbot.BitAccessory.ThoughtDots)
-                    is LiveModeState.Speaking -> com.bit.ui.bitbot.BitMood(com.bit.ui.bitbot.BitExpression.Speaking)
-                    is LiveModeState.Error -> com.bit.ui.bitbot.BitMood(com.bit.ui.bitbot.BitExpression.Error, com.bit.ui.bitbot.BitAccessory.DotRed)
+                LiveHeader(ui = ui, onClose = onClose)
+
+                val (avatarState, expression, liveVisualMode) = when (ui.phase) {
+                    LivePhase.STARTING -> Triple(AvatarState.Waking, BitExpression.Waking, LiveAvatarMode.Connecting)
+                    LivePhase.LISTENING -> Triple(AvatarState.Idle, BitExpression.Neutral, LiveAvatarMode.Listening)
+                    LivePhase.THINKING -> {
+                        val toolName = ui.tool?.lowercase().orEmpty()
+                        when {
+                            "web_search" in toolName || "search_web" in toolName || "web_fetch" in toolName || "browse" in toolName ->
+                                Triple(AvatarState.Searching, BitExpression.WebSearching, LiveAvatarMode.None)
+                            "search" in toolName || "list" in toolName ->
+                                Triple(AvatarState.Searching, BitExpression.Searching, LiveAvatarMode.None)
+                            "read" in toolName || "vault" in toolName || "memory" in toolName ->
+                                Triple(AvatarState.Reading, BitExpression.Reading, LiveAvatarMode.None)
+                            else -> Triple(AvatarState.Thinking, BitExpression.Thinking, LiveAvatarMode.None)
+                        }
+                    }
+                    LivePhase.SPEAKING -> Triple(AvatarState.Idle, BitExpression.Neutral, LiveAvatarMode.Speaking)
+                    LivePhase.INTERRUPTED -> Triple(AvatarState.Idle, BitExpression.Surprised, LiveAvatarMode.Interrupted)
+                    LivePhase.PAUSED -> Triple(AvatarState.Stalled, BitExpression.Muted, LiveAvatarMode.None)
+                    LivePhase.RETRY -> Triple(AvatarState.Error, BitExpression.Error, LiveAvatarMode.None)
                 }
 
-                com.bit.ui.bitbot.BitStage(
-                    mood = mood,
-                    audioLevel = effectiveAmp,
-                    modifier = Modifier.size(160.dp),
-                    bodyColor = if (isDark) Color.White else Color(0xFF1E293B),
-                    showBadge = false
-                )
-
-                Spacer(Modifier.height(32.dp))
-
-                // Gemini Live style real-time live captions
-                when (val currentState = state) {
-                    is LiveModeState.Listening -> {
-                        val text = currentState.userText
-                        if (text.isNotBlank()) {
-                            Text(
-                                text = text,
-                                style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 24.sp,
-                                    lineHeight = 32.sp
-                                ),
-                                color = onSurfaceColor,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier
-                                    .fillMaxWidth(0.9f)
-                                    .heightIn(min = 60.dp)
-                            )
-                        } else {
-                            val pulse by infiniteTransition.animateFloat(
-                                initialValue = 0.5f,
-                                targetValue = 1f,
-                                animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-                                label = "listening_pulse"
-                            )
-                            Text(
-                                text = "Listening…",
-                                style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontWeight = FontWeight.Normal,
-                                    fontSize = 22.sp
-                                ),
-                                color = onSurfaceVariant.copy(alpha = pulse),
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier
-                                    .fillMaxWidth(0.9f)
-                                    .heightIn(min = 60.dp)
-                            )
-                        }
-                    }
-
-                    is LiveModeState.Thinking -> {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth(0.9f)
-                        ) {
-                            if (currentState.prompt.isNotBlank()) {
-                                Text(
-                                    text = "“${currentState.prompt}”",
-                                    style = MaterialTheme.typography.bodyLarge.copy(
-                                        fontSize = 18.sp,
-                                        fontWeight = FontWeight.Normal
-                                    ),
-                                    color = onSurfaceColor,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Text(
-                                text = "Thinking…",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 16.sp
-                                ),
-                                color = primaryColor,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-
-                    is LiveModeState.Speaking -> {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .fillMaxWidth(0.9f)
-                                .heightIn(max = 240.dp)
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            if (currentState.userPrompt.isNotBlank()) {
-                                Text(
-                                    text = "“${currentState.userPrompt}”",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 12.sp
-                                    ),
-                                    color = onSurfaceVariant.copy(alpha = 0.6f),
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Text(
-                                text = currentState.text,
-                                style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontWeight = FontWeight.Normal,
-                                    fontSize = 20.sp,
-                                    lineHeight = 28.sp
-                                ),
-                                color = onSurfaceColor,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-
-                    is LiveModeState.Idle -> {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            Text(
-                                text = "How can I help you?",
-                                style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 24.sp
-                                ),
-                                color = onSurfaceColor,
-                                textAlign = TextAlign.Center
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(horizontal = 16.dp)
-                            ) {
-                                suggestions.take(2).forEach { suggestion ->
-                                    SuggestionChip(
-                                        onClick = { controller.submitPrompt(suggestion) },
-                                        label = { Text(suggestion, fontSize = 11.sp) },
-                                        colors = SuggestionChipDefaults.suggestionChipColors(
-                                            containerColor = surfaceContainerHigh.copy(alpha = 0.7f),
-                                            labelColor = onSurfaceColor
-                                        )
-                                    )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = if (hasConversation) 6.dp else 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { session.interrupt("avatar_tap") }
+                            .semantics {
+                                contentDescription = when (ui.phase) {
+                                    LivePhase.LISTENING -> "Pause listening"
+                                    LivePhase.PAUSED -> "Resume listening"
+                                    LivePhase.RETRY -> "Retry connection"
+                                    else -> "Stop and listen"
                                 }
-                            }
-                        }
-                    }
-
-                    is LiveModeState.Error -> {
-                        Text(
-                            text = currentState.message,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium
-                            ),
-                            color = MaterialTheme.colorScheme.error,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(0.85f)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CustomizableBitAvatar(
+                            expression = expression,
+                            avatarState = avatarState,
+                            size = botSize,
+                            liveAvatarMode = liveVisualMode,
+                            audioLevel = effectiveAmp,
+                            ambientBackgroundColor = surfaceColor,
+                            contentDescription = "BIT Live Mode bot"
                         )
                     }
                 }
+
+                LiveConversation(
+                    ui = ui,
+                    modifier = Modifier.weight(1f)
+                )
+
+                LiveStatus(
+                    ui = ui,
+                    hearing = listener.hearing,
+                    partial = listener.partial,
+                    listenerError = listener.error,
+                    onRetry = session::retry
+                )
+
+                LiveControls(
+                    ui = ui,
+                    reduceMotion = reduceMotion,
+                    session = session,
+                    onClose = onClose
+                )
             }
+        }
+    }
+}
 
-            // Bottom Floating Control Bar Pill (+ / Stop / X)
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(bottom = 16.dp)
+@Composable
+private fun LiveHeader(ui: LiveUi, onClose: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onClose) {
+            Icon(Icons.Filled.Close, contentDescription = "End Live Mode")
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val statusText = when (val s = state) {
-                    is LiveModeState.Speaking -> "Tap anywhere to interrupt"
-                    is LiveModeState.Listening -> if (s.userText.isNotBlank()) "Listening to you…" else "Listening…"
-                    is LiveModeState.Thinking -> "Thinking…"
-                    else -> ""
+                Text("Live Mode", style = MaterialTheme.typography.titleMedium)
+                ExperimentalTag()
+            }
+            if (ui.model.isNotBlank()) {
+                Text(
+                    text = ui.model,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Text(
+                text = accessLabel(ui.access),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ExperimentalTag() {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.tertiaryContainer
+    ) {
+        Text(
+            text = "Experimental",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onTertiaryContainer,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+        )
+    }
+}
+
+private fun accessLabel(access: LiveModeAccess): String = when (access) {
+    LiveModeAccess.TALK -> "Talk only"
+    LiveModeAccess.READ -> "Read only"
+    LiveModeAccess.START_TASKS -> "Can start tasks"
+}
+
+@Composable
+private fun LiveConversation(ui: LiveUi, modifier: Modifier) {
+    val list = rememberLazyListState()
+    val count = ui.exchanges.size + if (ui.asking != null) 1 else 0
+    LaunchedEffect(count, ui.streaming.length / 80) {
+        if (count > 0) list.animateScrollToItem(count - 1)
+    }
+    if (count == 0) {
+        Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Text(
+                text = "Just start talking. Live Mode listens, answers out loud, and saves the conversation to this chat.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 320.dp)
+            )
+        }
+        return
+    }
+    LazyColumn(
+        modifier = modifier.fillMaxWidth(),
+        state = list,
+        contentPadding = PaddingValues(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        items(ui.exchanges) { exchange ->
+            LiveExchangeItem(user = exchange.user, reply = exchange.reply)
+        }
+        ui.asking?.let { asking ->
+            item {
+                LiveExchangeItem(user = asking, reply = ui.streaming, pending = true)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveExchangeItem(
+    user: String,
+    reply: String,
+    pending: Boolean = false
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Surface(
+            modifier = Modifier
+                .align(Alignment.End)
+                .widthIn(max = 320.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Text(
+                text = user,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+            )
+        }
+        if (reply.isNotBlank()) {
+            Text(text = reply, style = MaterialTheme.typography.bodyLarge)
+        } else if (pending) {
+            Text(
+                text = "…",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveStatus(
+    ui: LiveUi,
+    hearing: LiveHearing,
+    partial: String,
+    listenerError: String?,
+    onRetry: () -> Unit
+) {
+    val error = ui.error ?: listenerError
+    val text = when {
+        error != null -> error
+        ui.phase == LivePhase.LISTENING && partial.isNotBlank() -> partial
+        else -> statusLabel(ui, hearing)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 68.dp)
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyLarge,
+            textAlign = TextAlign.Center,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (ui.phase == LivePhase.RETRY || (listenerError != null && ui.phase != LivePhase.STARTING)) {
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = onRetry,
+                shape = RoundedCornerShape(100.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+            ) {
+                Icon(TnIcons.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(8.dp))
+                Text("Retry")
+            }
+        }
+        ui.notice?.let { note ->
+            Spacer(Modifier.size(4.dp))
+            Text(
+                text = note,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+private fun statusLabel(ui: LiveUi, hearing: LiveHearing): String = when (ui.phase) {
+    LivePhase.STARTING -> "Getting ready…"
+    LivePhase.THINKING -> {
+        val t = ui.tool?.lowercase().orEmpty()
+        when {
+            "web_search" in t || "search_web" in t -> "Searching the web…"
+            "web_fetch" in t || "fetch_webpage" in t -> "Reading page…"
+            "read" in t || "vault" in t || "memory" in t -> "Reading files…"
+            t.isNotBlank() -> "Running ${ui.tool}…"
+            else -> "Thinking…"
+        }
+    }
+    LivePhase.SPEAKING -> "Speaking. Tap avatar to interrupt"
+    LivePhase.INTERRUPTED -> "Interrupted · Listening again…"
+    LivePhase.PAUSED -> if (ui.isMuted) "Muted. Tap mic or avatar to resume" else "Paused. Tap to keep talking"
+    LivePhase.RETRY -> "Didn't connect cleanly"
+    LivePhase.LISTENING -> when (hearing) {
+        LiveHearing.HEARING -> "Go on, I'm listening"
+        LiveHearing.TRANSCRIBING -> "Catching that…"
+        else -> "Listening"
+    }
+}
+
+@Composable
+private fun LiveControls(
+    ui: LiveUi,
+    reduceMotion: Boolean,
+    session: LiveModeSession,
+    onClose: () -> Unit
+) {
+    val paused = ui.phase == LivePhase.PAUSED
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceEvenly
+    ) {
+        FilledTonalIconButton(
+            onClick = { if (paused) session.resume() else session.pause() },
+            modifier = Modifier.size(56.dp)
+        ) {
+            Icon(
+                imageVector = if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                contentDescription = if (paused) "Resume listening" else "Pause listening"
+            )
+        }
+
+        FilledTonalIconButton(
+            onClick = { session.toggleMute() },
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = if (ui.isMuted) {
+                    MaterialTheme.colorScheme.errorContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                contentColor = if (ui.isMuted) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
                 }
-                if (statusText.isNotEmpty()) {
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = onSurfaceVariant.copy(alpha = 0.75f),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    )
+            ),
+            modifier = Modifier
+                .size(60.dp)
+                .semantics {
+                    contentDescription = if (ui.isMuted) "Unmute microphone" else "Mute microphone"
                 }
-
-                Surface(
-                    color = surfaceContainerHighest.copy(alpha = 0.95f),
-                    shape = RoundedCornerShape(100.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, outlineVariant.copy(alpha = 0.45f)),
-                    shadowElevation = 8.dp
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        // Plus (+) button
-                        IconButton(
-                            onClick = { /* Add prompt attachment */ },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .background(surfaceContainerHigh, CircleShape)
-                        ) {
-                            Icon(TnIcons.Plus, contentDescription = "Add", tint = onSurfaceColor)
-                        }
-
-                        // Center Stop / Mic button
-                        IconButton(
-                            onClick = {
-                                if (state is LiveModeState.Speaking || state is LiveModeState.Thinking) {
-                                    controller.interrupt()
-                                } else if (state is LiveModeState.Listening) {
-                                    controller.stopAndTranscribe()
-                                } else if (state is LiveModeState.Idle) {
-                                    controller.start()
-                                }
-                            },
-                            modifier = Modifier
-                                .size(56.dp)
-                                .background(primaryColor, CircleShape)
-                        ) {
-                            val isActionStop = state is LiveModeState.Speaking || state is LiveModeState.Thinking
-                            AnimatedContent(
-                                targetState = isActionStop,
-                                transitionSpec = {
-                                    (scaleIn(initialScale = 0.7f, animationSpec = Motion.interactive()) + fadeIn(tween(MotionDuration.stateChange))) togetherWith
-                                    (scaleOut(targetScale = 0.7f, animationSpec = Motion.exit()) + fadeOut(tween(MotionDuration.exit)))
-                                },
-                                label = "live_center_btn_icon"
-                            ) { stopIcon ->
-                                Icon(
-                                    imageVector = if (stopIcon) TnIcons.PlayerStop else TnIcons.LiveWaveform,
-                                    contentDescription = "Stop or Start",
-                                    tint = onPrimaryColor,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
-
-                        // Close (X) button
-                        IconButton(
-                            onClick = onClose,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .background(surfaceContainerHigh, CircleShape)
-                        ) {
-                            Icon(TnIcons.X, contentDescription = "Close Live Mode", tint = onSurfaceColor)
-                        }
+        ) {
+            AnimatedContent(
+                targetState = ui.isMuted,
+                transitionSpec = {
+                    if (reduceMotion) {
+                        fadeIn(tween(60)) togetherWith fadeOut(tween(60))
+                    } else {
+                        (scaleIn(initialScale = 0.8f, animationSpec = Motion.interactive()) +
+                            fadeIn(tween(MotionDuration.stateChange))) togetherWith
+                            (scaleOut(targetScale = 0.8f, animationSpec = Motion.exit()) +
+                                fadeOut(tween(MotionDuration.exit)))
                     }
-                }
+                },
+                label = "live_mute_toggle"
+            ) { muted ->
+                Icon(
+                    imageVector = if (muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                    contentDescription = if (muted) "Unmute" else "Mute",
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+
+        if (ui.access == LiveModeAccess.START_TASKS) {
+            FilledTonalIconButton(
+                onClick = session::sendPlan,
+                enabled = ui.exchanges.isNotEmpty(),
+                modifier = Modifier.size(56.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Send,
+                    contentDescription = "Send the plan to the agent"
+                )
+            }
+        } else {
+            FilledIconButton(
+                onClick = onClose,
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                ),
+                modifier = Modifier
+                    .size(56.dp)
+                    .semantics { contentDescription = "End Live Mode" }
+            ) {
+                Icon(
+                    imageVector = TnIcons.X,
+                    contentDescription = "End",
+                    modifier = Modifier.size(24.dp)
+                )
             }
         }
     }

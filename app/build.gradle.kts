@@ -39,8 +39,8 @@ android {
         applicationId = "com.bit.agent"
         minSdk = 29
         targetSdk = 36
-        versionCode = 93
-        versionName = "2.1.9"
+        versionCode = 94
+        versionName = "2.2.0-beta.1"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
@@ -214,10 +214,11 @@ dependencies {
     implementation(libs.okhttp.logging.interceptor)
     implementation(libs.jsoup)
 
-    // Document Parsing
+    // Document Parsing & On-Device OCR
     implementation(libs.pdfbox.android) {
         exclude(group = "org.bouncycastle")
     }
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation(libs.slf4j.android)
 
     // Markdown AST Parser & Renderer

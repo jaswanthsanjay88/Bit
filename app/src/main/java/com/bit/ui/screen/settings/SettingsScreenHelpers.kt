@@ -7,15 +7,18 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -29,31 +32,55 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.MenuBook
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.TravelExplore
-import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,12 +107,29 @@ import com.bit.viewmodel.ModelConfigEditorViewModel
 import com.bit.viewmodel.SettingsViewModel
 import com.kyant.backdrop.Backdrop
 
+internal fun isCategoryVisibleInMode(categoryId: String, appMode: AppMode): Boolean {
+    return if (appMode == AppMode.OFFLINE) {
+        categoryId !in setOf("agent_behavior", "skills", "mcp", "workspaces", "github", "automations")
+    } else {
+        categoryId !in setOf("services", "voice", "hardware", "benchmark", "web_access")
+    }
+}
+
 @Composable
 internal fun SettingsDashboardPane(
     activeKey: String?,
     appMode: AppMode,
-    showSiteIcons: Boolean,
+    rumbleEnabled: Boolean = true,
+    hapticsTrailing: String = if (rumbleEnabled) "Medium" else "Off",
+    aiMemoryEnabled: Boolean = true,
+    sensitiveMemoryConsentGranted: Boolean = false,
+    showRememberedActivity: Boolean = true,
+    memoryBiometricLockEnabled: Boolean = false,
     activeModelTrailing: String?,
+    skillsCount: Int = 0,
+    githubConnected: Boolean = false,
+    storageUsedTrailing: String? = null,
+    usageCostTrailing: String? = null,
     mcpConnectedCount: Int,
     mcpHasServers: Boolean,
     isIgnoringBattery: Boolean,
@@ -96,19 +140,23 @@ internal fun SettingsDashboardPane(
     searchPillNestedScroll: NestedScrollConnection,
     collapseProgress: Float = 0f,
     onSelectCategory: (String) -> Unit,
-    onSetAppMode: (AppMode) -> Unit,
-    onSetShowSiteIcons: (Boolean) -> Unit,
+    onSetAiMemoryEnabled: (Boolean) -> Unit = {},
+    onSetSensitiveMemoryConsent: (Boolean) -> Unit = {},
+    onSetShowRememberedActivity: (Boolean) -> Unit = {},
+    onSetMemoryBiometricLockEnabled: (Boolean) -> Unit = {},
+    onOpenMemoryFiles: () -> Unit = {},
+    onOpenNotesAndDocs: () -> Unit = {},
     onRequestBatteryExemption: () -> Unit,
     onUsageClick: () -> Unit,
     onLearnClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
-    val extColors = MaterialTheme.extendedColors
+    val isOfflineOnly = appMode == AppMode.OFFLINE
 
     LaunchedEffect(highlightedSettingId) {
-        if (highlightedSettingId == "privacy_operating_mode" || highlightedSettingId == "privacy_show_site_icons") {
-            dashboardListState.animateScrollToItem(0)
+        if (highlightedSettingId == "learn_bit" || highlightedSettingId == "system_background_runtime") {
+            dashboardListState.animateScrollToItem(if (highlightedSettingId == "learn_bit") 1 else 5)
         }
     }
 
@@ -124,7 +172,7 @@ internal fun SettingsDashboardPane(
                 .nestedScroll(searchPillNestedScroll)
                 .background(scheme.background),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 104.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
             item(key = "settings_large_title") {
                 com.bit.ui.components.LargePageTitle(
@@ -134,164 +182,123 @@ internal fun SettingsDashboardPane(
                 )
             }
 
-            // Top Learn BIT guide banner
+            // Learn BIT as the first grouped row without heavy icon tile chrome
             item(key = "banner_learn_bit") {
-                Surface(
-                    onClick = onLearnClick,
-                    shape = RoundedCornerShape(24.dp),
-                    color = scheme.primaryContainer.copy(alpha = 0.58f),
-                    border = BorderStroke(0.5.dp, scheme.primary.copy(alpha = 0.25f)),
-                    modifier = Modifier.fillMaxWidth()
+                SettingsSectionCard(
+                    modifier = Modifier.settingsHighlightPulse("learn_bit", highlightedSettingId, 20f)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                            .defaultMinSize(minHeight = 60.dp)
+                            .clickable(onClick = onLearnClick)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(scheme.primary),
-                            contentAlignment = Alignment.Center
+                        com.bit.ui.bitbot.CustomizableBitAvatar(
+                            expression = com.bit.ui.bitbot.BitExpression.Happy,
+                            size = 34.dp,
+                            staticBlinkOnly = true
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.MenuBook,
-                                contentDescription = null,
-                                tint = scheme.onPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Learn BIT",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = scheme.onSurface
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Your guide, at your pace · Available offline",
+                                text = "Your guide, at your pace",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurfaceVariant
+                                color = scheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Open Learn BIT",
-                            tint = scheme.onSurfaceVariant
+                            contentDescription = null,
+                            tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
             }
 
-            // 1. Mode and privacy
-            item(key = "group_mode_privacy") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val modeFooter = if (appMode == AppMode.OFFLINE) {
-                        "100% on-device. External network calls and cloud providers stay off."
-                    } else {
-                        "Full agentic mode with BYOK cloud keys, local models, and Linux workspaces."
-                    }
-                    SettingsSectionCard(
-                        header = "Mode and privacy",
-                        footer = modeFooter,
-                        modifier = Modifier.settingsHighlightPulse("privacy_operating_mode", highlightedSettingId, 20f)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                SettingsTile(
-                                    icon = Icons.Outlined.Shield,
-                                    tone = SettingsGroupTone.MODE_PRIVACY
-                                )
-                                Text(
-                                    text = "Operating mode",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    color = scheme.onSurface
-                                )
-                            }
-                            val selectedModeChoice = if (appMode == AppMode.OFFLINE) AppMode.OFFLINE else AppMode.BOTH
-                            SegmentedRow(
-                                options = listOf(
-                                    Triple(AppMode.BOTH, "BYOK and Agent", TnIcons.Sparkles),
-                                    Triple(AppMode.OFFLINE, "Offline only", Icons.Outlined.Shield)
-                                ),
-                                selectedOption = selectedModeChoice,
-                                onSelect = onSetAppMode
-                            )
-                        }
-                    }
-
-                    SettingsSectionCard(
-                        footer = "Off by default. Fetches site icons when displaying web sources.",
-                        modifier = Modifier.settingsHighlightPulse("privacy_show_site_icons", highlightedSettingId, 20f)
-                    ) {
-                        SwitchRow(
-                            title = "Show site icons",
-                            icon = Icons.Outlined.TravelExplore,
-                            tone = SettingsGroupTone.MODE_PRIVACY,
-                            checked = showSiteIcons,
-                            onCheckedChange = onSetShowSiteIcons,
-                            showDivider = false
+            // 1. BIT (Services & Voice appear ONLY in Offline only mode)
+            item(key = "group_bit") {
+                SettingsSectionCard(header = "BIT") {
+                    NavRow(
+                        title = "Operating mode",
+                        icon = if (isOfflineOnly) Icons.Rounded.CloudOff else Icons.Rounded.Shield,
+                        tone = SettingsGroupTone.MODELS_CHAT,
+                        trailingValue = if (isOfflineOnly) "Offline only" else "BYOK and Agent",
+                        isActivePaneItem = activeKey == "operating_mode",
+                        showDivider = true,
+                        onClick = { onSelectCategory("operating_mode") }
+                    )
+                    if (isOfflineOnly) {
+                        NavRow(
+                            title = "Services and models",
+                            icon = Icons.Rounded.AutoAwesome,
+                            tone = SettingsGroupTone.MODELS_CHAT,
+                            trailingValue = activeModelTrailing,
+                            isActivePaneItem = activeKey == "services",
+                            showDivider = true,
+                            onClick = { onSelectCategory("services") }
                         )
                     }
-                }
-            }
-
-            // 2. Models and chat
-            item(key = "group_models_chat") {
-                SettingsSectionCard(header = "Models and chat") {
                     NavRow(
                         title = "Responses and chat",
-                        icon = Icons.Outlined.ChatBubbleOutline,
+                        icon = Icons.Rounded.ChatBubble,
                         tone = SettingsGroupTone.MODELS_CHAT,
                         isActivePaneItem = activeKey == "chat",
+                        showDivider = true,
                         onClick = { onSelectCategory("chat") }
                     )
                     NavRow(
-                        title = "Services and models",
-                        icon = TnIcons.Sparkles,
-                        tone = SettingsGroupTone.MODELS_CHAT,
-                        trailingValue = activeModelTrailing,
-                        isActivePaneItem = activeKey == "services",
-                        onClick = { onSelectCategory("services") }
+                        title = "Live Mode",
+                        icon = Icons.Rounded.GraphicEq,
+                        tone = SettingsGroupTone.VOICE_CORAL,
+                        isActivePaneItem = activeKey == "live_mode",
+                        showDivider = isOfflineOnly,
+                        onClick = { onSelectCategory("live_mode") }
                     )
-                    NavRow(
-                        title = "Voice settings",
-                        icon = Icons.Outlined.Mic,
-                        tone = SettingsGroupTone.MODELS_CHAT,
-                        isActivePaneItem = activeKey == "voice",
-                        showDivider = false,
-                        onClick = { onSelectCategory("voice") }
-                    )
+                    if (isOfflineOnly) {
+                        NavRow(
+                            title = "Voice",
+                            icon = Icons.Rounded.GraphicEq,
+                            tone = SettingsGroupTone.MODELS_CHAT,
+                            isActivePaneItem = activeKey == "voice",
+                            showDivider = false,
+                            onClick = { onSelectCategory("voice") }
+                        )
+                    }
                 }
             }
 
-            // 3. Agent and tools
-            if (appMode != AppMode.OFFLINE) {
-                item(key = "group_agent_tools") {
-                    SettingsSectionCard(header = "Agent and tools") {
+            // 2. Agent (hidden when Offline only is selected)
+            if (!isOfflineOnly) {
+                item(key = "group_agent") {
+                    SettingsSectionCard(header = "Agent") {
                         NavRow(
-                            title = "Agent behavior",
-                            icon = Icons.Outlined.Tune,
+                            title = "Behavior",
+                            icon = Icons.Rounded.Tune,
                             tone = SettingsGroupTone.AGENT_TOOLS,
                             isActivePaneItem = activeKey == "agent_behavior",
                             onClick = { onSelectCategory("agent_behavior") }
                         )
                         NavRow(
-                            title = "Agent skills",
-                            icon = TnIcons.Code,
+                            title = "Skills",
+                            icon = Icons.Rounded.Code,
                             tone = SettingsGroupTone.AGENT_TOOLS,
+                            trailingValue = if (skillsCount > 0) "$skillsCount active" else null,
                             isActivePaneItem = activeKey == "skills",
                             onClick = { onSelectCategory("skills") }
                         )
@@ -304,89 +311,120 @@ internal fun SettingsDashboardPane(
                             onClick = { onSelectCategory("mcp") }
                         )
                         NavRow(
-                            title = "Linux workspaces",
-                            icon = Icons.Outlined.Terminal,
+                            title = "Workspaces",
+                            icon = Icons.Rounded.Terminal,
                             tone = SettingsGroupTone.AGENT_TOOLS,
                             isActivePaneItem = activeKey == "workspaces",
                             onClick = { onSelectCategory("workspaces") }
                         )
                         NavRow(
-                            title = "GitHub integration",
+                            title = "GitHub",
                             icon = TnIcons.BrandGithub,
                             tone = SettingsGroupTone.AGENT_TOOLS,
+                            trailingValue = if (githubConnected) "Connected" else "Not connected",
                             isActivePaneItem = activeKey == "github",
-                            onClick = { onSelectCategory("github") }
-                        )
-                        NavRow(
-                            title = "Web access",
-                            icon = Icons.Outlined.TravelExplore,
-                            tone = SettingsGroupTone.AGENT_TOOLS,
-                            isActivePaneItem = activeKey == "web_access",
                             showDivider = false,
-                            onClick = { onSelectCategory("web_access") }
+                            onClick = { onSelectCategory("github") }
                         )
                     }
                 }
             }
 
-            // 4. System
-            item(key = "group_system") {
+            // 3. Memory and privacy (pure navigation row -> dedicated sub-page)
+            item(key = "group_memory_privacy") {
+                SettingsSectionCard(header = "Memory and privacy") {
+                    NavRow(
+                        title = "Memory",
+                        icon = Icons.Rounded.Psychology,
+                        tone = SettingsGroupTone.MEMORY_PURPLE,
+                        trailingValue = if (aiMemoryEnabled) "On" else "Off",
+                        isActivePaneItem = activeKey == "memory",
+                        showDivider = false,
+                        onClick = { onSelectCategory("memory") }
+                    )
+                }
+            }
+
+            // 4. Personalization
+            item(key = "group_personalization") {
+                SettingsSectionCard(header = "Personalization") {
+                    NavRow(
+                        title = "Appearance",
+                        icon = Icons.Rounded.Palette,
+                        tone = SettingsGroupTone.APPEARANCE,
+                        trailingValue = appearanceTrailing,
+                        isActivePaneItem = activeKey == "theme",
+                        showDivider = true,
+                        onClick = { onSelectCategory("theme") }
+                    )
+                    NavRow(
+                        title = "Haptics",
+                        icon = Icons.Rounded.Vibration,
+                        tone = SettingsGroupTone.APPEARANCE,
+                        trailingValue = hapticsTrailing,
+                        isActivePaneItem = activeKey == "haptics",
+                        showDivider = false,
+                        onClick = { onSelectCategory("haptics") }
+                    )
+                }
+            }
+
+            // 5. Device (Hardware & Benchmark appear ONLY in Offline only mode)
+            item(key = "group_device") {
                 SettingsSectionCard(
-                    header = "System",
+                    header = "Device",
                     modifier = Modifier.settingsHighlightPulse("system_background_runtime", highlightedSettingId, 20f)
                 ) {
                     NavRow(
                         title = "Background runtime",
-                        icon = Icons.Outlined.Tune,
+                        icon = Icons.Rounded.Bolt,
                         tone = SettingsGroupTone.SYSTEM,
-                        trailingBadge = if (isIgnoringBattery) "Unrestricted" else "Optimized",
-                        trailingBadgeColors = if (isIgnoringBattery) {
-                            extColors.positiveContainer to extColors.onPositiveContainer
-                        } else {
-                            scheme.surfaceContainerHighest to scheme.onSurfaceVariant
-                        },
+                        trailingValue = if (isIgnoringBattery) "Unrestricted" else "Restricted",
                         onClick = onRequestBatteryExemption
                     )
                     NavRow(
                         title = "Notifications",
-                        icon = Icons.Outlined.Notifications,
+                        icon = Icons.Rounded.Notifications,
                         tone = SettingsGroupTone.SYSTEM,
                         isActivePaneItem = activeKey == "notifications",
                         onClick = { onSelectCategory("notifications") }
                     )
+                    if (isOfflineOnly) {
+                        NavRow(
+                            title = "Hardware",
+                            icon = Icons.Rounded.Memory,
+                            tone = SettingsGroupTone.SYSTEM,
+                            isActivePaneItem = activeKey == "hardware",
+                            onClick = { onSelectCategory("hardware") }
+                        )
+                        NavRow(
+                            title = "Benchmark",
+                            icon = Icons.Rounded.Speed,
+                            tone = SettingsGroupTone.SYSTEM,
+                            isActivePaneItem = activeKey == "benchmark",
+                            onClick = { onSelectCategory("benchmark") }
+                        )
+                        NavRow(
+                            title = "Web access",
+                            icon = Icons.Rounded.Public,
+                            tone = SettingsGroupTone.SYSTEM,
+                            isActivePaneItem = activeKey == "web_access",
+                            onClick = { onSelectCategory("web_access") }
+                        )
+                    }
                     NavRow(
-                        title = "Appearance and theming",
-                        icon = Icons.Outlined.Palette,
+                        title = "Storage",
+                        icon = Icons.Rounded.Storage,
                         tone = SettingsGroupTone.SYSTEM,
-                        trailingValue = appearanceTrailing,
-                        isActivePaneItem = activeKey == "theme",
-                        onClick = { onSelectCategory("theme") }
-                    )
-                    NavRow(
-                        title = "Hardware tuning",
-                        icon = Icons.Outlined.Memory,
-                        tone = SettingsGroupTone.SYSTEM,
-                        isActivePaneItem = activeKey == "hardware",
-                        onClick = { onSelectCategory("hardware") }
-                    )
-                    NavRow(
-                        title = "Model benchmark and eval",
-                        icon = Icons.Outlined.BarChart,
-                        tone = SettingsGroupTone.SYSTEM,
-                        isActivePaneItem = activeKey == "benchmark",
-                        onClick = { onSelectCategory("benchmark") }
-                    )
-                    NavRow(
-                        title = "Storage and diagnostics",
-                        icon = Icons.Outlined.Storage,
-                        tone = SettingsGroupTone.SYSTEM,
+                        trailingValue = storageUsedTrailing,
                         isActivePaneItem = activeKey == "storage",
                         onClick = { onSelectCategory("storage") }
                     )
                     NavRow(
-                        title = "Usage and statistics",
-                        icon = TnIcons.Gauge,
+                        title = "Usage",
+                        icon = Icons.Rounded.BarChart,
                         tone = SettingsGroupTone.SYSTEM,
+                        trailingValue = usageCostTrailing,
                         isActivePaneItem = activeKey == "usage",
                         showDivider = false,
                         onClick = onUsageClick
@@ -394,12 +432,12 @@ internal fun SettingsDashboardPane(
                 }
             }
 
-            // 5. About
+            // 6. About
             item(key = "group_about") {
                 SettingsSectionCard(header = "About") {
                     NavRow(
                         title = "About BIT",
-                        icon = Icons.Outlined.Info,
+                        icon = Icons.Rounded.Info,
                         tone = SettingsGroupTone.SYSTEM,
                         trailingValue = appVersion,
                         isActivePaneItem = activeKey == "about",
@@ -476,12 +514,25 @@ internal fun SettingsCategoryDetailContent(
     highlightedSettingId: String?,
     onHighlightConsumed: () -> Unit,
     onSelectCategory: (String?) -> Unit,
+    appMode: AppMode = AppMode.BOTH,
+    onSelectAppMode: (AppMode) -> Unit = { viewModel.setAppMode(it) },
+    aiMemoryEnabled: Boolean = true,
+    sensitiveMemoryConsentGranted: Boolean = false,
+    showRememberedActivity: Boolean = true,
+    memoryBiometricLockEnabled: Boolean = false,
+    onSetAiMemoryEnabled: (Boolean) -> Unit = {},
+    onSetSensitiveMemoryConsent: (Boolean) -> Unit = {},
+    onSetShowRememberedActivity: (Boolean) -> Unit = {},
+    onSetMemoryBiometricLockEnabled: (Boolean) -> Unit = {},
+    onOpenMemoryFiles: () -> Unit = {},
+    onOpenNotesAndDocs: () -> Unit = {},
     onEditModel: (Model) -> Unit,
     onModelSelected: ((Model) -> Unit)?,
     onEmbeddingSetupClick: () -> Unit,
     onModelEditor: () -> Unit,
     onNavigateToModelStore: () -> Unit,
     onTriggerCredits: () -> Unit,
+    onReplayWelcome: () -> Unit = {},
     installedModels: List<Model>,
     hardwareTuningEnabled: Boolean,
     hardwareProfile: HardwareProfile?,
@@ -549,6 +600,27 @@ internal fun SettingsCategoryDetailContent(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     when (categoryKey) {
+                        "operating_mode" -> operatingModeSettingsSection(
+                            appMode = appMode,
+                            onSelectMode = onSelectAppMode
+                        )
+                        "memory" -> memorySettingsSection(
+                            aiMemoryEnabled = aiMemoryEnabled,
+                            sensitiveMemoryConsentGranted = sensitiveMemoryConsentGranted,
+                            showRememberedActivity = showRememberedActivity,
+                            memoryBiometricLockEnabled = memoryBiometricLockEnabled,
+                            highlightedSettingId = highlightedSettingId,
+                            onSetAiMemoryEnabled = onSetAiMemoryEnabled,
+                            onSetSensitiveMemoryConsent = onSetSensitiveMemoryConsent,
+                            onSetShowRememberedActivity = onSetShowRememberedActivity,
+                            onSetMemoryBiometricLockEnabled = onSetMemoryBiometricLockEnabled,
+                            onOpenMemoryFiles = onOpenMemoryFiles,
+                            onOpenNotesAndDocs = onOpenNotesAndDocs
+                        )
+                        "haptics" -> hapticsSettingsSection(
+                            viewModel = viewModel,
+                            highlightedSettingId = highlightedSettingId
+                        )
                         "services" -> {
                             servicesAndModelsSection(
                                 hardwareTuningEnabled = hardwareTuningEnabled,
@@ -573,6 +645,12 @@ internal fun SettingsCategoryDetailContent(
                         }
                         "web_access" -> webAccessSection(webAccessManager = viewModel.webAccessManager)
                         "agent_behavior" -> agentBehaviorSection(viewModel = viewModel)
+                        "live_mode" -> liveModeSettingsSection(
+                            viewModel = viewModel,
+                            installedModels = installedModels,
+                            appMode = appMode,
+                            onOpenVoiceSettings = { onSelectCategory("voice") }
+                        )
                         "chat" -> {
                             llmSettingsSection(
                                 streamingEnabled = streamingEnabled,
@@ -631,7 +709,8 @@ internal fun SettingsCategoryDetailContent(
                         }
                         "about" -> aboutSection(
                             appVersion = viewModel.appVersion,
-                            onTriggerCredits = onTriggerCredits
+                            onTriggerCredits = onTriggerCredits,
+                            onReplayWelcome = onReplayWelcome
                         )
                     }
                 }
@@ -645,6 +724,7 @@ internal fun SettingsSearchOverlay(
     visible: Boolean,
     searchQuery: String,
     searchResults: List<SettingsSearchEntry>,
+    appMode: AppMode = AppMode.BOTH,
     settingsBackdrop: Backdrop,
     reduceMotion: Boolean,
     onQueryChange: (String) -> Unit,
@@ -751,7 +831,9 @@ internal fun SettingsSearchOverlay(
                     contentPadding = PaddingValues(bottom = 32.dp)
                 ) {
                     if (searchQuery.isBlank()) {
-                        val quickSuggestions = SETTINGS_SEARCH_INDEX.take(8)
+                        val quickSuggestions = SETTINGS_SEARCH_INDEX
+                            .filter { isCategoryVisibleInMode(it.categoryId, appMode) }
+                            .take(8)
                         item(key = "search_suggestions") {
                             SettingsSectionCard(header = "Suggested settings") {
                                 quickSuggestions.forEachIndexed { idx, result ->
@@ -815,5 +897,374 @@ internal fun SettingsSearchOverlay(
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+private fun androidx.compose.foundation.lazy.LazyListScope.operatingModeSettingsSection(
+    appMode: AppMode,
+    onSelectMode: (AppMode) -> Unit
+) {
+    item(key = "operating_mode_selector") {
+        val scheme = MaterialTheme.colorScheme
+        val isOfflineOnly = appMode == AppMode.OFFLINE
+        val haptics = LocalBitHaptics.current
+        var pendingConfirmMode by remember { mutableStateOf<AppMode?>(null) }
+
+        pendingConfirmMode?.let { target ->
+            val switchingToOffline = target == AppMode.OFFLINE
+            val confirmSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { pendingConfirmMode = null },
+                sheetState = confirmSheetState,
+                containerColor = scheme.surfaceContainerLow
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = if (switchingToOffline) "Switch to Offline only?" else "Switch to BYOK and Agent?",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface
+                    )
+                    Text(
+                        text = if (switchingToOffline) {
+                            "BIT will turn off cloud providers, web search, skills, MCP servers, and Linux sandboxes. Active API models will unload cleanly."
+                        } else {
+                            "BIT will unlock BYOK cloud models, agent tools, web access, skills, and Linux workspaces."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = {
+                            haptics.action()
+                            onSelectMode(target)
+                            pendingConfirmMode = null
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Text(if (switchingToOffline) "Use Offline only" else "Use BYOK and Agent")
+                    }
+                    TextButton(
+                        onClick = { pendingConfirmMode = null },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Cancel")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            SettingsSectionCard(header = "Mode") {
+                OperatingModeSelectCard(
+                    title = "BYOK and Agent",
+                    subtitle = "Cloud models with your keys, agent harness, web search, skills, and workspaces.",
+                    icon = TnIcons.Sparkles,
+                    tone = SettingsGroupTone.MODELS_CHAT,
+                    selected = !isOfflineOnly,
+                    showDivider = true,
+                    onClick = {
+                        haptics.selection()
+                        if (isOfflineOnly) pendingConfirmMode = AppMode.BOTH
+                    }
+                )
+                OperatingModeSelectCard(
+                    title = "Offline only",
+                    subtitle = "Pure local chat using on-device GGUF models with zero network traffic.",
+                    icon = Icons.Outlined.CloudOff,
+                    tone = SettingsGroupTone.MODE_PRIVACY,
+                    selected = isOfflineOnly,
+                    showDivider = false,
+                    onClick = {
+                        haptics.selection()
+                        if (!isOfflineOnly) pendingConfirmMode = AppMode.OFFLINE
+                    }
+                )
+            }
+
+            SettingsSectionCard(
+                header = "What changes",
+                footer = if (isOfflineOnly) {
+                    "0 bytes leave this phone in Offline only mode."
+                } else {
+                    "Data stays local unless you use a remote model or web tool."
+                }
+            ) {
+                val changesBullets = if (isOfflineOnly) {
+                    listOf(
+                        "Remote model endpoints and web tools are blocked.",
+                        "Agent tools, workspaces, skills, and MCP stay hidden.",
+                        "Local chat, on-device voice, and memory keep working offline."
+                    )
+                } else {
+                    listOf(
+                        "BYOK cloud providers and OpenRouter/Kilo models are available.",
+                        "Agent tools, Linux workspaces, skills, and web search run on demand.",
+                        "Local GGUF models and on-device memory continue working alongside cloud keys."
+                    )
+                }
+                changesBullets.forEachIndexed { idx, line ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = "•",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = scheme.primary
+                        )
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (idx < changesBullets.lastIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            color = scheme.outlineVariant.copy(alpha = 0.42f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OperatingModeSelectCard(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tone: SettingsGroupTone,
+    selected: Boolean,
+    showDivider: Boolean,
+    onClick: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(if (selected) scheme.primaryContainer.copy(alpha = 0.24f) else androidx.compose.ui.graphics.Color.Transparent)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            SettingsTile(icon = icon, tone = tone)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = scheme.onSurface
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Selected",
+                    tint = scheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 54.dp, end = 16.dp),
+                thickness = 0.5.dp,
+                color = scheme.outlineVariant.copy(alpha = 0.35f)
+            )
+        }
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.memorySettingsSection(
+    aiMemoryEnabled: Boolean,
+    sensitiveMemoryConsentGranted: Boolean,
+    showRememberedActivity: Boolean,
+    memoryBiometricLockEnabled: Boolean,
+    highlightedSettingId: String?,
+    onSetAiMemoryEnabled: (Boolean) -> Unit,
+    onSetSensitiveMemoryConsent: (Boolean) -> Unit,
+    onSetShowRememberedActivity: (Boolean) -> Unit,
+    onSetMemoryBiometricLockEnabled: (Boolean) -> Unit,
+    onOpenMemoryFiles: () -> Unit,
+    onOpenNotesAndDocs: () -> Unit
+) {
+    item(key = "memory_behavior_card") {
+        SettingsSectionCard(
+            header = "Behavior",
+            footer = "Memories stay encrypted on this device and are never shared unless you include them in a cloud chat."
+        ) {
+            SwitchRow(
+                title = "Generate memory from chats",
+                icon = Icons.Rounded.Psychology,
+                tone = SettingsGroupTone.MEMORY_PURPLE,
+                checked = aiMemoryEnabled,
+                showDivider = true,
+                modifier = Modifier.settingsHighlightPulse("memory_generate", highlightedSettingId, 0f),
+                onCheckedChange = onSetAiMemoryEnabled
+            )
+            SwitchRow(
+                title = "Include sensitive topics",
+                icon = Icons.Rounded.VerifiedUser,
+                tone = SettingsGroupTone.MEMORY_PURPLE,
+                checked = sensitiveMemoryConsentGranted,
+                showDivider = true,
+                modifier = Modifier.settingsHighlightPulse("memory_sensitive", highlightedSettingId, 0f),
+                onCheckedChange = onSetSensitiveMemoryConsent
+            )
+            SwitchRow(
+                title = "Show when BIT remembers",
+                icon = Icons.Rounded.NotificationsActive,
+                tone = SettingsGroupTone.MEMORY_PURPLE,
+                checked = showRememberedActivity,
+                showDivider = true,
+                modifier = Modifier.settingsHighlightPulse("memory_indicator", highlightedSettingId, 0f),
+                onCheckedChange = onSetShowRememberedActivity
+            )
+            SwitchRow(
+                title = "Biometric lock",
+                icon = Icons.Rounded.Fingerprint,
+                tone = SettingsGroupTone.MEMORY_PURPLE,
+                checked = memoryBiometricLockEnabled,
+                showDivider = false,
+                modifier = Modifier.settingsHighlightPulse("memory_biometric", highlightedSettingId, 0f),
+                onCheckedChange = onSetMemoryBiometricLockEnabled
+            )
+        }
+    }
+    item(key = "memory_files_card") {
+        SettingsSectionCard(header = "Manage") {
+            NavRow(
+                title = "Memory files",
+                icon = Icons.Rounded.Folder,
+                tone = SettingsGroupTone.MEMORY_PURPLE,
+                showDivider = true,
+                modifier = Modifier.settingsHighlightPulse("memory_files", highlightedSettingId, 0f),
+                onClick = onOpenMemoryFiles
+            )
+            NavRow(
+                title = "Notes and documents",
+                icon = Icons.Rounded.Description,
+                tone = SettingsGroupTone.MEMORY_PURPLE,
+                showDivider = false,
+                onClick = onOpenNotesAndDocs
+            )
+        }
+    }
+}
+
+@androidx.compose.ui.tooling.preview.Preview(showBackground = true, name = "Settings Root - Light")
+@Composable
+private fun PreviewSettingsRootLight() {
+    com.bit.ui.theme.BitTheme(
+        darkTheme = false,
+        appearanceOverride = com.bit.ui.theme.AppearancePrefs(colorMode = com.bit.ui.theme.ColorMode.LIGHT)
+    ) {
+        SettingsDashboardPane(
+            activeKey = null,
+            appMode = AppMode.BOTH,
+            rumbleEnabled = true,
+            activeModelTrailing = "Qwen 3.5",
+            mcpConnectedCount = 2,
+            mcpHasServers = true,
+            isIgnoringBattery = true,
+            appearanceTrailing = "Coral · System",
+            appVersion = "2.1.0",
+            highlightedSettingId = null,
+            dashboardListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+            searchPillNestedScroll = remember { object : NestedScrollConnection {} },
+            onSelectCategory = {},
+            onRequestBatteryExemption = {},
+            onUsageClick = {}
+        )
+    }
+}
+
+@androidx.compose.ui.tooling.preview.Preview(showBackground = true, name = "Settings Root - AMOLED Offline")
+@Composable
+private fun PreviewSettingsRootAmoledOffline() {
+    com.bit.ui.theme.BitTheme(
+        darkTheme = true,
+        amoled = true,
+        appearanceOverride = com.bit.ui.theme.AppearancePrefs(
+            colorMode = com.bit.ui.theme.ColorMode.AMOLED,
+            designStyle = com.bit.ui.theme.DesignStyle.LIQUID_GLASS
+        )
+    ) {
+        SettingsDashboardPane(
+            activeKey = null,
+            appMode = AppMode.OFFLINE,
+            rumbleEnabled = true,
+            activeModelTrailing = "Local 4B",
+            mcpConnectedCount = 0,
+            mcpHasServers = false,
+            isIgnoringBattery = false,
+            appearanceTrailing = "Ocean · AMOLED",
+            appVersion = "2.1.0",
+            highlightedSettingId = null,
+            dashboardListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+            searchPillNestedScroll = remember { object : NestedScrollConnection {} },
+            onSelectCategory = {},
+            onRequestBatteryExemption = {},
+            onUsageClick = {}
+        )
+    }
+}
+
+@androidx.compose.ui.tooling.preview.Preview(showBackground = true, fontScale = 2.0f, name = "Settings Root - 200% Font")
+@Composable
+private fun PreviewSettingsRootLargeFont() {
+    com.bit.ui.theme.BitTheme(
+        darkTheme = true,
+        fontScaleOverride = 2.0f,
+        appearanceOverride = com.bit.ui.theme.AppearancePrefs(
+            colorMode = com.bit.ui.theme.ColorMode.DARK,
+            fontScale = 2.0f
+        )
+    ) {
+        SettingsDashboardPane(
+            activeKey = null,
+            appMode = AppMode.BOTH,
+            rumbleEnabled = true,
+            activeModelTrailing = "Qwen",
+            mcpConnectedCount = 1,
+            mcpHasServers = true,
+            isIgnoringBattery = true,
+            appearanceTrailing = "Coral",
+            appVersion = "2.1.0",
+            highlightedSettingId = null,
+            dashboardListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+            searchPillNestedScroll = remember { object : NestedScrollConnection {} },
+            onSelectCategory = {},
+            onRequestBatteryExemption = {},
+            onUsageClick = {}
+        )
     }
 }

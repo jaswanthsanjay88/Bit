@@ -42,6 +42,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -167,17 +169,27 @@ internal fun findActiveSlash(text: String): SlashMatch? {
 
 internal class SlashCommandVisualTransformation(
     private val badgeBackground: Color,
-    private val badgeContentColor: Color
+    private val badgeContentColor: Color,
+    private val partialTailStart: Int = -1,
+    private val partialTailColor: Color = Color.Unspecified
 ) : VisualTransformation {
-    private val commandRegex = Regex("""(?<=^|\s)/(?:[a-zA-Z0-9_-]*)""")
+    private val commandRegex = Regex("""(?<=^|\s)(?:/[a-zA-Z0-9_-]*|@[A-Za-z0-9._\-/]*)""")
 
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
-        if (!raw.contains("/")) {
+        val hasPartialTail = partialTailStart in 0 until raw.length && partialTailColor != Color.Unspecified
+        if (!raw.contains("/") && !raw.contains("@") && !hasPartialTail) {
             return TransformedText(text, OffsetMapping.Identity)
         }
 
         val builder = AnnotatedString.Builder(raw)
+        if (hasPartialTail) {
+            builder.addStyle(
+                SpanStyle(color = partialTailColor),
+                partialTailStart.coerceIn(0, raw.length),
+                raw.length
+            )
+        }
         for (match in commandRegex.findAll(raw)) {
             val start = match.range.first
             val end = match.range.last + 1
@@ -230,6 +242,7 @@ internal fun BottomBar(
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val planModeEnabled by chatViewModel.planModeEnabled.collectAsStateWithLifecycle()
     val dualPlanningEnabled by chatViewModel.dualPlanningEnabled.collectAsStateWithLifecycle()
+    val isIncognitoChat by chatViewModel.isIncognitoChat.collectAsStateWithLifecycle()
     val isPlanMode = planModeEnabled && !dualPlanningEnabled
     val activePlan by chatViewModel.activePlanUiState.collectAsStateWithLifecycle()
     val composerFocusRequestCount by chatViewModel.composerFocusRequestCount.collectAsStateWithLifecycle()
@@ -246,47 +259,54 @@ internal fun BottomBar(
     }
 
     val allSkills by remember { com.bit.skills.SkillManager.getInstance(context).skills }.collectAsStateWithLifecycle(emptyList())
+    val workspaceSkills by chatViewModel.workspaceAgentSkills.collectAsStateWithLifecycle()
+    val workspaceMentionFiles by chatViewModel.workspaceMentionFiles.collectAsStateWithLifecycle()
     val activeSlash = remember(value) { findActiveSlash(value) }
-    val showSlashSuggestions = remember(activeSlash, attachedSkill) {
-        attachedSkill == null && activeSlash != null
+    val activeMenuQuery = remember(value) { com.bit.skills.SlashCommandResolver.menuQuery(value) }
+    val activeMention = remember(value) { com.bit.ui.components.MentionToken.parse(value) }
+    val showSlashSuggestions = remember(activeSlash, activeMenuQuery, activeMention, attachedSkill) {
+        attachedSkill == null && activeMention == null && (activeSlash != null || activeMenuQuery != null)
     }
-    val slashQuery = remember(activeSlash) { activeSlash?.query ?: "" }
-    val filteredBuiltins = remember(slashQuery) {
-        val builtins = com.bit.skills.SlashCommandResolver.BUILTIN_COMMANDS
-        if (slashQuery.isBlank()) builtins
-        else builtins.filter {
-            it.command.removePrefix("/").contains(slashQuery, ignoreCase = true) ||
-                it.description.contains(slashQuery, ignoreCase = true)
-        }
-    }
-    val filteredSkills = remember(allSkills, slashQuery) {
-        val active = allSkills.filter { it.enabled }.distinctBy { it.id }
-        if (slashQuery.isBlank()) {
-            active.take(8)
-        } else {
-            active.filter { skill ->
-                com.bit.skills.SkillManager.getSkillSlug(skill).contains(slashQuery, ignoreCase = true) ||
-                skill.id.removePrefix("skill-").contains(slashQuery, ignoreCase = true) ||
-                skill.name.contains(slashQuery, ignoreCase = true) ||
-                skill.description.contains(slashQuery, ignoreCase = true)
-            }.take(8)
-        }
-    }
+    val showMentionSuggestions = remember(activeMention) { activeMention != null }
 
+    val liveDictation by chatViewModel.liveDictationState.collectAsStateWithLifecycle()
     val badgeBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
     val badgeFg = MaterialTheme.colorScheme.primary
-    val slashVisualTransformation = remember(badgeBg, badgeFg) {
-        SlashCommandVisualTransformation(badgeBg, badgeFg)
+    val partialTailColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val slashVisualTransformation = remember(badgeBg, badgeFg, liveDictation.partialStartIndex, liveDictation.partial, partialTailColor) {
+        val startIdx = if (liveDictation.partial.isNotBlank()) liveDictation.partialStartIndex else -1
+        SlashCommandVisualTransformation(badgeBg, badgeFg, startIdx, partialTailColor)
     }
     val isSttRecording by chatViewModel.isSttRecording.collectAsStateWithLifecycle()
     val isSttTranscribing by chatViewModel.isSttTranscribing.collectAsStateWithLifecycle()
     val sttAmplitude by chatViewModel.sttAmplitude.collectAsStateWithLifecycle()
+    var showMicPermissionExplainer by remember { mutableStateOf(false) }
 
+    var offlineFlagForMic by remember { mutableStateOf(false) }
+    var pendingLaunchLiveMode by remember { mutableStateOf(false) }
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
+        val launchLive = pendingLaunchLiveMode
+        pendingLaunchLiveMode = false
         if (isGranted) {
-            chatViewModel.startSttRecording()
+            if (launchLive) {
+                onLiveVoiceClick()
+            } else {
+                chatViewModel.startSttRecording(
+                    initialDraft = chatViewModel.composerDraft.value,
+                    offlineOnly = offlineFlagForMic
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(liveDictation.committed, liveDictation.partial, isSttRecording) {
+        if ((isSttRecording || isSttTranscribing) &&
+            (liveDictation.committed.length + liveDictation.partial.length) > 28 &&
+            composerState == com.bit.ui.composer.ComposerState.Collapsed
+        ) {
+            composerState = com.bit.ui.composer.ComposerState.Expanded
         }
     }
     val installedModels by llmModelViewModel.installedModels.collectAsStateWithLifecycle(emptyList())
@@ -300,16 +320,22 @@ internal fun BottomBar(
     val isAgentMode by chatViewModel.isAgentMode.collectAsStateWithLifecycle()
     val currentTodos by chatViewModel.currentTodos.collectAsStateWithLifecycle()
     val activeQuestionBatch by chatViewModel.activeQuestionBatch.collectAsStateWithLifecycle()
+    val isQuestionPanelCollapsed by chatViewModel.isQuestionPanelCollapsed.collectAsStateWithLifecycle()
     val approvalMode by chatViewModel.approvalMode.collectAsStateWithLifecycle()
     val steeringMode by chatViewModel.currentSteeringMode.collectAsStateWithLifecycle()
     val appMode by chatViewModel.appMode.collectAsStateWithLifecycle(initialValue = com.bit.data.AppMode.BOTH)
     val isOfflineOnly = appMode == com.bit.data.AppMode.OFFLINE
+    offlineFlagForMic = isOfflineOnly
     var showOfflineNoticeBanner by remember { mutableStateOf(false) }
 
     val currentModelName = remember(currentModelID, installedModels) {
-        val id = currentModelID
+        val id = currentModelID.trim()
         when {
-            id.isBlank() || id.contains("auto", ignoreCase = true) -> "Select model"
+            id.isBlank() -> "Select model"
+            id.equals("kilo-auto/free", ignoreCase = true) ||
+                id.equals("free-kilo-auto-free", ignoreCase = true) -> "Auto Free"
+            id.equals("openrouter/free", ignoreCase = true) ||
+                id.equals("free-openrouter-free", ignoreCase = true) -> "OpenRouter Free"
             else -> com.bit.api.free.FreeModelCatalog.find(id)?.modelName
                 ?: installedModels.firstOrNull { it.id == id }?.modelName
                 ?: id
@@ -330,32 +356,22 @@ internal fun BottomBar(
     }
 
     var showAttachmentSheet by remember { mutableStateOf(false) }
-    var attachedImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var attachedFiles by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var lastSendTime by remember { mutableLongStateOf(0L) }
+
+    val pendingImages by chatViewModel.pendingImageAttachments.collectAsStateWithLifecycle()
+    val pendingFiles by chatViewModel.pendingFileAttachments.collectAsStateWithLifecycle()
+    val isAttachmentImporting by chatViewModel.isAttachmentImporting.collectAsStateWithLifecycle()
 
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let {
-            attachedImages = attachedImages + it
+            chatViewModel.attachImage(it)
             showAttachmentSheet = false
         }
     }
 
     val isRagProcessing by chatViewModel.isRagProcessing.collectAsStateWithLifecycle()
-    
-    val documentMimeTypes = remember {
-        arrayOf(
-            "application/pdf",
-            "text/plain",
-            "text/markdown",
-            "text/csv",
-            "text/html",
-            "application/json",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        )
-    }
 
     val fileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -367,17 +383,6 @@ internal fun BottomBar(
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             } catch (_: Exception) {}
-            val fileName = com.bit.util.DocumentParser.getFileName(context, selectedUri)
-            val mimeType = context.contentResolver.getType(selectedUri)
-            if (com.bit.util.DocumentParser.isBlockedMediaOrBinary(fileName, mimeType)) {
-                android.widget.Toast.makeText(
-                    context,
-                    "Media files (images/videos) cannot be imported as documents. Use Gallery for images.",
-                    android.widget.Toast.LENGTH_LONG
-                ).show()
-                return@rememberLauncherForActivityResult
-            }
-            attachedFiles = attachedFiles + selectedUri
             chatViewModel.attachDocument(selectedUri)
             showAttachmentSheet = false
         }
@@ -449,7 +454,7 @@ internal fun BottomBar(
         onDismiss = { memoryViewModel.dismissMemoryOverlay() },
         onMemoryEnabledChange = { memoryViewModel.setMemoryEnabled(it) },
         onAddFact = { memoryViewModel.addFact(it) },
-        onUploadDocument = { fileLauncher.launch(documentMimeTypes) },
+        onUploadDocument = { fileLauncher.launch(arrayOf("*/*")) },
         onDeleteNote = { memoryViewModel.deleteNote(it) },
         onRefreshStats = { memoryViewModel.refreshStats() }
     )
@@ -457,15 +462,10 @@ internal fun BottomBar(
     // Model attachment capabilities
     val hasAnyModel = isTextModelLoaded || isImageModelLoaded || isVlmLoaded
 
-    val canAttachImages = when {
-        !hasAnyModel -> false
-        isVlmLoaded || isImageModelLoaded -> true
-        else -> false
-    }
+    val canAttachImages = hasAnyModel
 
     val imagesDisabledReason = when {
         !hasAnyModel -> "Please load a model first"
-        !canAttachImages -> "Vision model or projector required for image input"
         else -> null
     }
 
@@ -482,21 +482,25 @@ internal fun BottomBar(
         else -> null
     }
 
+    val liveModeConfig by chatViewModel.liveModeSettings.collectAsStateWithLifecycle()
     val launchLiveVoice: () -> Unit = {
-        val hasPermission = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (hasPermission) {
-            if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context) &&
-                !android.speech.SpeechRecognizer.isRecognitionAvailable(context)
-            ) {
-                showSttDownloadDialog = true
-            } else {
-                onLiveVoiceClick()
-            }
+        if (!liveModeConfig.enabled) {
+            android.widget.Toast.makeText(
+                context,
+                "Enable Live Mode in Settings > Live Mode",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
         } else {
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            val hasPermission = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasPermission) {
+                onLiveVoiceClick()
+            } else {
+                pendingLaunchLiveMode = true
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
         }
     }
 
@@ -519,7 +523,7 @@ internal fun BottomBar(
             showAttachmentSheet = false
         },
         onFilesClick = {
-            fileLauncher.launch(documentMimeTypes)
+            fileLauncher.launch(arrayOf("*/*"))
             showAttachmentSheet = false
         },
         canAttachImages = canAttachImages,
@@ -546,6 +550,15 @@ internal fun BottomBar(
         },
         isThinkingEnabled = chatState.thinkingEnabled,
         onThinkingToggle = { chatViewModel.setThinkingMode(it) },
+        isDualPlanning = dualPlanningEnabled,
+        onDualPlanningToggle = { chatViewModel.toggleDualPlanning() },
+        isIncognito = isIncognitoChat,
+        onIncognitoToggle = { chatViewModel.toggleIncognitoChat() },
+        approvalModeLabel = approvalMode.shortLabel,
+        onPermissionClick = {
+            showAttachmentSheet = false
+            showPermissionPicker = true
+        },
         isOfflineOnly = isOfflineOnly,
         onOperatingModeChange = { mode ->
             chatViewModel.setAppMode(mode)
@@ -605,21 +618,28 @@ internal fun BottomBar(
     val noModelsInstalled = installedModels.isEmpty() &&
         activeProviderType != com.bit.models.enums.ProviderType.API &&
         activityState.modelName.isBlank() &&
-        (currentModelID.isBlank() || currentModelID.contains("auto", ignoreCase = true))
+        currentModelID.isBlank()
 
                 // ── Send Handler & Capabilities ──
-                val canSend = value.isNotBlank() || attachedSkill != null || attachedImages.isNotEmpty() || attachedFiles.isNotEmpty()
+                val canSend = value.isNotBlank() || attachedSkill != null || pendingImages.isNotEmpty() || pendingFiles.isNotEmpty()
                 val handleSendMessage: () -> Unit = handleSendMessage@{
                     val now = System.currentTimeMillis()
                     if (now - lastSendTime >= 1000L) {
-                        if (attachedImages.isNotEmpty() && !canAttachImages) {
+                        if (isAttachmentImporting) {
                             haptics.action()
                             android.widget.Toast.makeText(
                                 context,
-                                imagesDisabledReason ?: "Current model does not support image input",
+                                "Still preparing attachment…",
                                 android.widget.Toast.LENGTH_SHORT
                             ).show()
-                        } else if (attachedFiles.isNotEmpty() && !canAttachDocuments) {
+                        } else if (pendingImages.isNotEmpty() && !canAttachImages) {
+                            haptics.action()
+                            android.widget.Toast.makeText(
+                                context,
+                                imagesDisabledReason ?: "Please load a model first",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        } else if (pendingFiles.isNotEmpty() && !canAttachDocuments) {
                             haptics.action()
                             android.widget.Toast.makeText(
                                 context,
@@ -639,8 +659,6 @@ internal fun BottomBar(
                                     }
                                     updateValue("")
                                     attachedSkill = null
-                                    attachedImages = emptyList()
-                                    attachedFiles = emptyList()
                                     focusManager.clearFocus(force = true)
                                     keyboardController?.hide()
                                     composerState = com.bit.ui.composer.ComposerState.Collapsed
@@ -677,29 +695,11 @@ internal fun BottomBar(
                                     else -> effectivePrompt
                                 }.removePrefix(":").removePrefix(" ").trim()
 
-                                var inputImagePath: String? = null
-                                if (attachedImages.isNotEmpty()) {
-                                    try {
-                                        val uri = attachedImages.first()
-                                        val tempFile = java.io.File(context.cacheDir, "sd_input_${System.currentTimeMillis()}.png")
-                                        context.contentResolver.openInputStream(uri)?.use { input ->
-                                            tempFile.outputStream().use { output ->
-                                                input.copyTo(output)
-                                            }
-                                        }
-                                        if (tempFile.exists() && tempFile.length() > 0) {
-                                            inputImagePath = tempFile.absolutePath
-                                        }
-                                    } catch (e: Exception) {
-                                        android.util.Log.e("HomeBottomBar", "Failed to cache attached image for SD: ${e.message}")
-                                    }
-                                }
-
+                                val inputImagePath = pendingImages.firstOrNull()?.storedFilePath
+                                chatViewModel.clearPendingAttachments()
                                 chatViewModel.sendImageRequest(cleanPrompt, inputImage = inputImagePath)
                                 updateValue("")
                                 attachedSkill = null
-                                attachedImages = emptyList()
-                                attachedFiles = emptyList()
                                 focusManager.clearFocus(force = true)
                                 keyboardController?.hide()
                                 composerState = com.bit.ui.composer.ComposerState.Collapsed
@@ -708,32 +708,25 @@ internal fun BottomBar(
                                 val hasPackages = loadedRags.isNotEmpty() && isRagEnabledForChat
                                 val hasActiveKnowledge = unifiedSources.any { it.isEnabled }
                                 val hasRags = (loadedRags.isNotEmpty() || hasActiveKnowledge) && isRagEnabledForChat
-                                val hasAttachedDoc = attachedFiles.isNotEmpty() || chatViewModel.attachedFileName.value != null
+                                val hasAttachedDoc = pendingFiles.isNotEmpty() || chatViewModel.attachedFileName.value != null
+                                val imagesSnap = pendingImages
 
                                 // 1. Instant UI update: clear text field, dismiss expanded input immediately (0ms UI latency)
                                 val promptToSend = finalPrompt
                                 android.util.Log.i("PERF_TRACE", "send_tapped t=${System.currentTimeMillis()} prompt=\"$promptToSend\"")
-                                val imagesToProcess = attachedImages
                                 updateValue("")
                                 attachedSkill = null
-                                attachedImages = emptyList()
-                                attachedFiles = emptyList()
                                 focusManager.clearFocus(force = true)
                                 keyboardController?.hide()
                                 composerState = com.bit.ui.composer.ComposerState.Collapsed
 
-                                if (imagesToProcess.isNotEmpty()) {
+                                val isLocalVlmDirect = com.bit.worker.ActiveModelSession.currentModelType.value != com.bit.models.enums.ProviderType.API &&
+                                    isVlmLoaded && imagesSnap.isNotEmpty()
+                                if (isLocalVlmDirect) {
                                     scope.launch(Dispatchers.IO) {
-                                        val imageBytesList = imagesToProcess.mapNotNull { uri ->
-                                            try {
-                                                context.contentResolver.openInputStream(uri)?.use { stream ->
-                                                    stream.readBytes()
-                                                }
-                                            } catch (e: Exception) {
-                                                null
-                                            }
-                                        }
-
+                                        val store = com.bit.data.ImageStore.getInstance(context)
+                                        val imageBytesList = imagesSnap.mapNotNull { store.resolveBytes(it.storedFileName) }
+                                        chatViewModel.clearPendingAttachments()
                                         if (hasPackages) {
                                             val ragContext = ragViewModel.queryAndStoreResults(promptToSend)
                                             withContext(Dispatchers.Main) {
@@ -768,8 +761,11 @@ internal fun BottomBar(
                                         if (!hasAttachedDoc && !hasRags) {
                                             chatViewModel.clearRagContext()
                                         }
-                                        // Send immediately on the main thread so user bubble renders instantaneously (0ms frame drop)
-                                        chatViewModel.sendTextMessage(promptToSend)
+                                        // Yield one frame so composer collapse & IME hide commit smoothly without jank
+                                        scope.launch {
+                                            kotlinx.coroutines.yield()
+                                            chatViewModel.sendTextMessage(promptToSend)
+                                        }
                                     }
                                 }
                             }
@@ -782,7 +778,15 @@ internal fun BottomBar(
 
     val displayModelLabel = remember(currentModelName, activityState.modelName) {
         if (currentModelName != "Select model") currentModelName
-        else activityState.modelName.ifBlank { "Select model" }
+        else activityState.modelName.takeIf { it.isNotBlank() }?.let { activeId ->
+            when {
+                activeId.equals("kilo-auto/free", ignoreCase = true) ||
+                    activeId.equals("free-kilo-auto-free", ignoreCase = true) -> "Auto Free"
+                activeId.equals("openrouter/free", ignoreCase = true) ||
+                    activeId.equals("free-openrouter-free", ignoreCase = true) -> "OpenRouter Free"
+                else -> com.bit.api.free.FreeModelCatalog.find(activeId)?.modelName ?: activeId
+            }
+        } ?: "Select model"
     }
 
     val allMessages = chatViewModel.messages
@@ -822,9 +826,12 @@ internal fun BottomBar(
         onExpand = { composerState = com.bit.ui.composer.ComposerState.Expanded },
         onCollapse = { composerState = com.bit.ui.composer.ComposerState.Collapsed },
         value = value,
-        onValueChange = updateValue,
+        onValueChange = { next ->
+            updateValue(next)
+            chatViewModel.syncDictationManualEdit(next)
+        },
         isRunning = isRunActive,
-        hasAttachments = attachedImages.isNotEmpty() || attachedFiles.isNotEmpty(),
+        hasAttachments = pendingImages.isNotEmpty() || pendingFiles.isNotEmpty(),
         attachedSkillName = attachedSkill?.name,
         isImageMode = isImageInputMode,
         isPlanMode = isPlanMode,
@@ -841,25 +848,31 @@ internal fun BottomBar(
         isTurboApproval = approvalMode == com.bit.agent.approval.ApprovalMode.TURBO,
         onPermissionClick = { showPermissionPicker = true },
         isOfflineOnly = isOfflineOnly,
-        onToggleOperatingMode = {
-            val next = if (isOfflineOnly) com.bit.data.AppMode.BOTH else com.bit.data.AppMode.OFFLINE
-            chatViewModel.setAppMode(next)
-            if (next != com.bit.data.AppMode.OFFLINE) showOfflineNoticeBanner = false
-        },
+        onToggleOperatingMode = null,
         onAttachClick = { showAttachmentSheet = true },
         onMicClick = {
-            val hasPermission = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasPermission) {
-                if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(context)) {
-                    showSttDownloadDialog = true
-                } else {
-                    chatViewModel.startSttRecording()
-                }
+            if (isSttRecording) {
+                chatViewModel.stopSttRecording { }
             } else {
-                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                val hasPermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasPermission) {
+                    val hasPlatform = !isOfflineOnly && android.speech.SpeechRecognizer.isRecognitionAvailable(context)
+                    if (!hasPlatform && !com.bit.stt.SherpaSTTEngine.hasModelFiles(context)) {
+                        showSttDownloadDialog = true
+                    } else {
+                        chatViewModel.startSttRecording(initialDraft = value, offlineOnly = isOfflineOnly)
+                    }
+                } else {
+                    val prefs = context.getSharedPreferences("bit_ui_prefs", android.content.Context.MODE_PRIVATE)
+                    if (!prefs.getBoolean("mic_explainer_shown", false)) {
+                        showMicPermissionExplainer = true
+                    } else {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
             }
         },
         onLiveVoiceClick = launchLiveVoice,
@@ -869,6 +882,58 @@ internal fun BottomBar(
         visualTransformation = slashVisualTransformation,
         topBanners = {
             val reduceMotionBanners = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
+            val pixelBoardConfig by chatViewModel.pixelBoardSettings.collectAsStateWithLifecycle()
+            val isRamblerPolishing by chatViewModel.isRamblerPolishing.collectAsStateWithLifecycle()
+
+            AnimatedVisibility(
+                visible = pixelBoardConfig.ramblerEnabled &&
+                    pixelBoardConfig.showTypedPolishButton &&
+                    value.trim().length >= 8 &&
+                    !isRunActive,
+                enter = if (reduceMotionBanners) EnterTransition.None else fadeIn(tween(150)) + expandVertically(),
+                exit = if (reduceMotionBanners) ExitTransition.None else fadeOut(tween(120)) + shrinkVertically()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Surface(
+                        onClick = {
+                            if (!isRamblerPolishing) {
+                                chatViewModel.polishTypedDraftWithRambler()
+                            }
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (isRamblerPolishing) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 1.6.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = TnIcons.Sparkles,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Text(
+                                text = if (isRamblerPolishing) "Polishing…" else "Rambler · ${pixelBoardConfig.writingTone.label}",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                }
+            }
 
             AnimatedVisibility(
                 visible = showOfflineNoticeBanner && isOfflineOnly,
@@ -975,9 +1040,10 @@ internal fun BottomBar(
                 }
             }
 
-            // Plan Ready Card: floats directly above composer; hides while keyboard/expanded card is up
+            // Plan Ready Card: floats directly above composer; hides while keyboard/expanded card is up or in Offline Chatbot mode
             AnimatedVisibility(
-                visible = activePlan?.isPlanReady == true &&
+                visible = !isOfflineOnly &&
+                    activePlan?.isPlanReady == true &&
                     !isRunActive &&
                     !isImeVisible &&
                     composerState == com.bit.ui.composer.ComposerState.Collapsed,
@@ -1034,7 +1100,7 @@ internal fun BottomBar(
             }
 
             AnimatedVisibility(
-                visible = activeQuestionBatch != null,
+                visible = activeQuestionBatch != null && !isQuestionPanelCollapsed,
                 enter = fadeIn(tween(180)) + expandVertically(tween(200)),
                 exit = fadeOut(tween(140)) + shrinkVertically(tween(180))
             ) {
@@ -1044,198 +1110,63 @@ internal fun BottomBar(
                         onSubmit = { answers, skipped ->
                             chatViewModel.submitQuestionBatch(answers, skipped)
                         },
+                        onCollapse = { chatViewModel.collapseQuestionPanel() },
                         modifier = Modifier.padding(bottom = Standards.SpacingSm)
                     )
                 }
             }
 
-            AnimatedVisibility(
-                visible = composerState == com.bit.ui.composer.ComposerState.Expanded &&
-                    showSlashSuggestions &&
-                    (filteredSkills.isNotEmpty() || filteredBuiltins.isNotEmpty()),
-                enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
-                exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { it / 2 }
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp)
-                        .background(
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = RoundedCornerShape(16.dp)
-                        )
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                        .clip(RoundedCornerShape(16.dp))
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f))
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = TnIcons.Terminal,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = "Agent Skills & Commands",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+            if (composerState == com.bit.ui.composer.ComposerState.Expanded && showMentionSuggestions && activeMention != null) {
+                com.bit.ui.components.MentionSuggestionsSheet(
+                    files = workspaceMentionFiles,
+                    query = activeMention.second,
+                    visible = true,
+                    onPick = { pickedPath ->
+                        val start = activeMention.first.coerceIn(0, value.length)
+                        val prefix = value.substring(0, start)
+                        updateValue("$prefix@$pickedPath ")
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else if (composerState == com.bit.ui.composer.ComposerState.Expanded && showSlashSuggestions) {
+                com.bit.ui.components.SlashSuggestionsSheet(
+                    menu = activeMenuQuery,
+                    skills = allSkills,
+                    workspaceSkills = workspaceSkills,
+                    expanded = true,
+                    onPick = { entry ->
+                        val typing = activeMenuQuery as? com.bit.skills.SlashCommandResolver.MenuQuery.Typing
+                        val rest = if (typing != null) {
+                            com.bit.skills.SlashCommandResolver.textAround(value, typing.start, typing.end)
+                        } else {
+                            ""
                         }
-                        Text(
-                            text = "${filteredBuiltins.size + filteredSkills.size} available",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 220.dp)
-                    ) {
-                        items(filteredBuiltins, key = { "cmd_${it.command}" }) { spec ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        val currentSlash = findActiveSlash(value)
-                                        updateValue(if (currentSlash != null) {
-                                            val before = value.substring(0, currentSlash.slashIndex)
-                                            val after = value.substring((currentSlash.range.last + 1).coerceAtMost(value.length))
-                                            "$before${spec.command} $after"
-                                        } else {
-                                            if (value.isNotBlank()) "$value ${spec.command} " else "${spec.command} "
-                                        })
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(8.dp)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = TnIcons.Terminal,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSecondaryContainer
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = spec.command,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        Text(
-                                            text = "command",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Text(
-                                        text = spec.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                        when (val decision = com.bit.skills.SlashCommandResolver.pick(entry.command, rest, entry.kind)) {
+                            is com.bit.skills.SlashCommandResolver.Pick.Send -> {
+                                updateValue(decision.keep)
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                composerState = com.bit.ui.composer.ComposerState.Collapsed
+                                chatViewModel.sendChat(decision.text)
+                            }
+                            is com.bit.skills.SlashCommandResolver.Pick.AttachSkill -> {
+                                val backing = entry.backingSkill
+                                if (backing != null) {
+                                    attachedSkill = backing
+                                    updateValue(decision.leftover)
+                                } else {
+                                    updateValue(
+                                        if (decision.leftover.isNotBlank()) "/${decision.slug} ${decision.leftover}" else "/${decision.slug} "
                                     )
                                 }
                             }
-                        }
-                        items(filteredSkills, key = { it.id }) { skill ->
-                            val slug = com.bit.skills.SkillManager.getSkillSlug(skill)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        val currentSlash = findActiveSlash(value)
-                                        if (currentSlash != null) {
-                                            val before = value.substring(0, currentSlash.slashIndex)
-                                            val after = value.substring((currentSlash.range.last + 1).coerceAtMost(value.length))
-                                            updateValue("$before/$slug $after")
-                                        } else {
-                                            updateValue(if (value.isNotBlank()) "$value /$slug " else "/$slug ")
-                                        }
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(8.dp)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    val iconVector = when (skill.icon) {
-                                        "mcp" -> TnIcons.Mcp
-                                        "search" -> TnIcons.Search
-                                        "storage" -> TnIcons.Database
-                                        "terminal" -> TnIcons.Terminal
-                                        else -> TnIcons.Sparkles
-                                    }
-                                    Icon(
-                                        imageVector = iconVector,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = skill.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "/$slug",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    }
-                                    if (skill.description.isNotBlank()) {
-                                        Text(
-                                            text = skill.description,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
+                            is com.bit.skills.SlashCommandResolver.Pick.Insert -> {
+                                updateValue(decision.text)
                             }
                         }
-                    }
-                }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             openInProjectSuggestion?.let { suggestion ->
@@ -1248,18 +1179,14 @@ internal fun BottomBar(
             }
         },
         expandedAttachments = {
-            if (attachedImages.isNotEmpty() || attachedFiles.isNotEmpty() || isRagProcessing) {
+            if (pendingImages.isNotEmpty() || pendingFiles.isNotEmpty() || isRagProcessing || isAttachmentImporting) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) {
                     AttachmentRow(
-                        context = context,
-                        attachedImages = attachedImages,
-                        attachedFiles = attachedFiles,
-                        isRagProcessing = isRagProcessing,
-                        onRemoveImage = { attachedImages = attachedImages - it },
-                        onRemoveFile = {
-                            attachedFiles = attachedFiles - it
-                            chatViewModel.clearAttachedDocument()
-                        }
+                        attachedImages = pendingImages,
+                        attachedFiles = pendingFiles,
+                        isProcessing = isRagProcessing || isAttachmentImporting,
+                        onRemoveImage = { chatViewModel.removePendingImage(it) },
+                        onRemoveFile = { chatViewModel.removePendingFile(it) }
                     )
                 }
             }
@@ -1271,85 +1198,181 @@ internal fun BottomBar(
                 )
             }
         },
-        sttActiveContent = if (isSttRecording || isSttTranscribing) {
+        sttActiveContent = if (isSttRecording || isSttTranscribing || !liveDictation.errorMessage.isNullOrBlank()) {
             {
+                val reduceMotionStt = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
+                val dictationErr = liveDictation.errorMessage
                 Surface(
-                    shape = RoundedCornerShape(com.bit.ui.composer.ComposerMotion.CollapsedCornerRadius),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = com.bit.ui.composer.ComposerMotion.CollapsedPillHeight)
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (dictationErr != null) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    border = androidx.compose.foundation.BorderStroke(
+                        0.5.dp,
+                        if (dictationErr != null) {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        ActionButton(
-                            onClickListener = { chatViewModel.cancelSttRecording() },
-                            icon = TnIcons.X,
-                            contentDescription = "Cancel recording",
-                            modifier = Modifier.size(36.dp),
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                        )
-
+                    if (dictationErr != null) {
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (isSttTranscribing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Transcribing...",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1
-                                )
-                            } else {
-                                Text(
-                                    text = "Listening",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1
-                                )
-                                EqualizerBars(
-                                    amplitude = sttAmplitude,
-                                    modifier = Modifier.weight(1f).height(24.dp),
-                                    activeColor = MaterialTheme.colorScheme.primary
+                            Text(
+                                text = dictationErr,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                            TextButton(
+                                onClick = {
+                                    chatViewModel.dismissDictationError()
+                                    chatViewModel.startSttRecording(initialDraft = value, offlineOnly = isOfflineOnly)
+                                }
+                            ) {
+                                Text("Retry", color = MaterialTheme.colorScheme.onErrorContainer)
+                            }
+                            IconButton(
+                                onClick = { chatViewModel.dismissDictationError() },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = TnIcons.X,
+                                    contentDescription = "Dismiss error",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            ActionButton(
+                                onClickListener = { chatViewModel.cancelSttRecording() },
+                                icon = TnIcons.X,
+                                contentDescription = "Cancel dictation",
+                                modifier = Modifier.size(34.dp),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            )
 
-                        ActionButton(
-                            onClickListener = {
-                                chatViewModel.stopSttRecording { transcribedText ->
-                                    updateValue((value + " " + transcribedText).trim())
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 12.dp)
+                            ) {
+                                if (isSttTranscribing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "Finishing...",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                } else {
+                                    if (reduceMotionStt) {
+                                        val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "stt_dot")
+                                        val dotAlpha by infiniteTransition.animateFloat(
+                                            initialValue = 0.45f,
+                                            targetValue = 1f,
+                                            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                                                animation = tween(900),
+                                                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+                                            ),
+                                            label = "stt_dot_alpha"
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(9.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = dotAlpha))
+                                        )
+                                    } else {
+                                        EqualizerBars(
+                                            amplitude = sttAmplitude,
+                                            modifier = Modifier.width(26.dp).height(18.dp),
+                                            activeColor = MaterialTheme.colorScheme.primary,
+                                            barCount = 4,
+                                            barWindowMs = 75L
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isOfflineOnly) "Listening offline" else "Listening",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
                                 }
-                            },
-                            icon = TnIcons.Check,
-                            contentDescription = "Stop and transcribe",
-                            modifier = Modifier.size(36.dp),
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            enabled = !isSttTranscribing
-                        )
+                            }
+
+                            ActionButton(
+                                onClickListener = { chatViewModel.stopSttRecording { } },
+                                icon = TnIcons.Check,
+                                contentDescription = "Finish dictation",
+                                modifier = Modifier.size(34.dp),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                enabled = !isSttTranscribing
+                            )
+                        }
                     }
                 }
             }
         } else null
     )
+
+    if (showMicPermissionExplainer) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showMicPermissionExplainer = false },
+            title = { Text("Voice dictation") },
+            text = { Text("BIT uses your microphone to stream your voice directly into the message box so you can edit before sending.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        showMicPermissionExplainer = false
+                        context.getSharedPreferences("bit_ui_prefs", android.content.Context.MODE_PRIVATE)
+                            .edit()
+                            .putBoolean("mic_explainer_shown", true)
+                            .apply()
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                ) {
+                    Text("Continue")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showMicPermissionExplainer = false }) {
+                    Text("Not now")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1621,6 +1644,12 @@ fun AddAttachmentBottomSheet(
     onPluginClick: () -> Unit,
     isThinkingEnabled: Boolean,
     onThinkingToggle: (Boolean) -> Unit,
+    isDualPlanning: Boolean = false,
+    onDualPlanningToggle: () -> Unit = {},
+    isIncognito: Boolean = false,
+    onIncognitoToggle: () -> Unit = {},
+    approvalModeLabel: String = "Ask",
+    onPermissionClick: () -> Unit = {},
     isOfflineOnly: Boolean = false,
     onOperatingModeChange: (com.bit.data.AppMode) -> Unit = {},
     onOfflineNetworkAttempt: () -> Unit = {}
@@ -1641,58 +1670,60 @@ fun AddAttachmentBottomSheet(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Mode segmented control: Build (default) vs Plan
-                Text(
-                    text = "Mode",
-                    style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                )
-                SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
-                ) {
-                    SegmentedButton(
-                        selected = !isPlanMode,
-                        onClick = {
-                            onSelectPlanMode(false)
-                            onDismiss()
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                        label = { Text("Build") }
+                if (!isOfflineOnly) {
+                    // Mode segmented control: Build (default) vs Plan
+                    Text(
+                        text = "Mode",
+                        style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
                     )
-                    SegmentedButton(
-                        selected = isPlanMode,
-                        onClick = {
-                            onSelectPlanMode(true)
-                            onDismiss()
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                        label = { Text("Plan") }
-                    )
-                }
-
-                // Operating mode segmented control: BYOK and Agent vs Offline only
-                Text(
-                    text = "Operating mode",
-                    style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                )
-                SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
-                ) {
-                    SegmentedButton(
-                        selected = !isOfflineOnly,
-                        onClick = { onOperatingModeChange(com.bit.data.AppMode.BOTH) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                        label = { Text("BYOK & Agent") }
-                    )
-                    SegmentedButton(
-                        selected = isOfflineOnly,
-                        onClick = { onOperatingModeChange(com.bit.data.AppMode.OFFLINE) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                        label = { Text("Offline only") }
-                    )
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
+                    ) {
+                        SegmentedButton(
+                            selected = !isPlanMode,
+                            onClick = {
+                                onSelectPlanMode(false)
+                                onDismiss()
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                            label = { Text("Build") }
+                        )
+                        SegmentedButton(
+                            selected = isPlanMode,
+                            onClick = {
+                                onSelectPlanMode(true)
+                                onDismiss()
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                            label = { Text("Plan") }
+                        )
+                    }
+                } else {
+                    androidx.compose.material3.Surface(
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CloudOff,
+                                contentDescription = null,
+                                tint = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Offline chatbot · Local conversation only (change in Settings)",
+                                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
 
                 // Zone 1: instant-action grid (includes Voice mode moved from collapsed pill)
@@ -1720,27 +1751,27 @@ fun AddAttachmentBottomSheet(
                 Spacer(Modifier.height(8.dp))
 
                 // Zone 2: persistent toggles
-                if (toolCallingEnabled) {
+                if (!isOfflineOnly && toolCallingEnabled) {
                     ToggleRow(
                         icon = TnIcons.World,
                         title = "Web search",
-                        checked = !isOfflineOnly && isWebSearchEnabled,
-                        onCheckedChange = { wantEnable ->
-                            if (isOfflineOnly && wantEnable) {
-                                onOfflineNetworkAttempt()
-                                onDismiss()
-                            } else {
-                                onWebSearchToggle(wantEnable)
-                            }
-                        }
+                        checked = isWebSearchEnabled,
+                        onCheckedChange = onWebSearchToggle
                     )
                 }
-                if (toolCallingEnabled) {
+                if (!isOfflineOnly && toolCallingEnabled) {
                     ToggleRow(icon = TnIcons.Wrench, title = "Tool access", subtitle = if (activePluginCount > 0) "$activePluginCount active" else "Auto", onClick = onPluginClick)
                 }
                 ToggleRow(icon = TnIcons.Brain, title = "Memory", subtitle = if (isMemoryEnabled) "On" else "Off", onClick = onMemoryClick)
                 ToggleRow(icon = TnIcons.Database, title = "Knowledge & RAG", subtitle = if (isRagEnabled) "Active" else "Off", checked = isRagEnabled, onCheckedChange = { onRagClick() })
                 ToggleRow(icon = TnIcons.BulbFilled, title = "Reasoning", checked = isThinkingEnabled, onCheckedChange = onThinkingToggle)
+                if (!isOfflineOnly) {
+                    ToggleRow(icon = TnIcons.GitBranch, title = "Dual planning", checked = isDualPlanning, onCheckedChange = { onDualPlanningToggle() })
+                }
+                ToggleRow(icon = TnIcons.Lock, title = "Private chat (no memory)", checked = isIncognito, onCheckedChange = { onIncognitoToggle() })
+                if (!isOfflineOnly) {
+                    ToggleRow(icon = TnIcons.Shield, title = "Permission", subtitle = approvalModeLabel, onClick = onPermissionClick)
+                }
             }
         }
     }
@@ -1821,14 +1852,13 @@ private fun ToggleRow(
 
 @Composable
 private fun AttachmentRow(
-    context: android.content.Context,
-    attachedImages: List<Uri>,
-    attachedFiles: List<Uri>,
-    isRagProcessing: Boolean,
-    onRemoveImage: (Uri) -> Unit,
-    onRemoveFile: (Uri) -> Unit
+    attachedImages: List<com.bit.util.FileAttachments.ImageAttachment>,
+    attachedFiles: List<com.bit.util.FileAttachments.FileAttachment>,
+    isProcessing: Boolean,
+    onRemoveImage: (String) -> Unit,
+    onRemoveFile: (String) -> Unit
 ) {
-    if (attachedImages.isNotEmpty() || attachedFiles.isNotEmpty()) {
+    if (attachedImages.isNotEmpty() || attachedFiles.isNotEmpty() || isProcessing) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1837,27 +1867,23 @@ private fun AttachmentRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            attachedImages.forEach { uri ->
+            attachedImages.forEach { img ->
                 Box(
                     modifier = Modifier
                         .size(56.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                 ) {
-                    val resolver = context.contentResolver
-                    val bitmap = remember(uri) {
-                        try {
-                            resolver.openInputStream(uri)?.use { stream ->
-                                android.graphics.BitmapFactory.decodeStream(stream)
-                            }
-                        } catch (e: Exception) {
-                            null
-                        }
+                    val bitmap = remember(img.storedFilePath) {
+                        runCatching {
+                            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+                            android.graphics.BitmapFactory.decodeFile(img.storedFilePath, opts)
+                        }.getOrNull()
                     }
                     if (bitmap != null) {
                         Image(
                             bitmap = bitmap.asImageBitmap(),
-                            contentDescription = "Attachment",
+                            contentDescription = img.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -1868,21 +1894,14 @@ private fun AttachmentRow(
                         modifier = Modifier
                             .size(16.dp)
                             .align(Alignment.TopEnd)
-                            .clickable { onRemoveImage(uri) }
+                            .clickable { onRemoveImage(img.id) }
                             .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.7f), CircleShape)
                             .padding(2.dp),
                         tint = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
-            attachedFiles.forEach { uri ->
-                val fileName = remember(uri) {
-                    val cursor = context.contentResolver.query(uri, null, null, null, null)
-                    cursor?.use {
-                        val nameIndex = it.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                        if (nameIndex != -1 && it.moveToFirst()) it.getString(nameIndex) else "File"
-                    } ?: "File"
-                }
+            attachedFiles.forEach { file ->
                 Row(
                     modifier = Modifier
                         .height(32.dp)
@@ -1891,38 +1910,58 @@ private fun AttachmentRow(
                         .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
                         .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
-                        imageVector = TnIcons.FileText,
+                        imageVector = if (file.workspacePath != null) TnIcons.Folder else TnIcons.FileText,
                         contentDescription = null,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(15.dp),
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = fileName,
+                        text = file.name,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 100.dp)
+                        modifier = Modifier.widthIn(max = 120.dp)
                     )
-                    if (isRagProcessing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        Icon(
-                            imageVector = TnIcons.X,
-                            contentDescription = "Remove",
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clickable { onRemoveFile(uri) },
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = file.sizeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                    Icon(
+                        imageVector = TnIcons.X,
+                        contentDescription = "Remove",
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clickable { onRemoveFile(file.id) },
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (isProcessing) {
+                Row(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Reading…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

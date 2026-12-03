@@ -8,62 +8,54 @@ import org.junit.Test
 
 /**
  * Verifies process-death restoration via [OnboardingSavedStateCodec] and offline/error state
- * transitions across both Full power and Private onboarding flows.
+ * transitions across the 5-step onboarding flow.
  */
 class OnboardingSavedStateAndFlowTest {
 
     @Test
-    fun savedStateCodec_roundTripsStepModeTogglesAndWifiDecision() {
+    fun savedStateCodec_roundTripsStepModeWifiAndSelectedModel() {
         val handle = SavedStateHandle()
         val original = OnboardingUiState(
-            step = OnboardingStep.Permissions,
+            step = OnboardingStep.GetReady,
             thinkingMode = ThinkingMode.OfflineOnly,
             modeLocked = true,
+            wifiOnlyDownloads = true,
             waitingForWifi = true,
-            meteredDecisionMade = true,
-            voiceToggleOn = false,
-            notificationsToggleOn = true,
-            backgroundToggleOn = false,
             selectedOfflineModelId = "qwen2.5-1.5b-q4km"
         )
 
         OnboardingSavedStateCodec.persist(handle, original)
         val restored = OnboardingSavedStateCodec.restore(handle)
 
-        assertEquals(OnboardingStep.Permissions, restored.step)
+        assertEquals(OnboardingStep.GetReady, restored.step)
         assertEquals(ThinkingMode.OfflineOnly, restored.thinkingMode)
         assertTrue(restored.modeLocked)
+        assertTrue(restored.wifiOnlyDownloads)
         assertTrue(restored.waitingForWifi)
-        assertTrue(restored.meteredDecisionMade)
-        assertFalse(restored.voiceToggleOn)
-        assertTrue(restored.notificationsToggleOn)
-        assertFalse(restored.backgroundToggleOn)
         assertEquals("qwen2.5-1.5b-q4km", restored.selectedOfflineModelId)
     }
 
     @Test
-    fun offlineErrorInFullPower_showsPausedCapsuleButAllowsFinishingChat() {
-        val state = OnboardingUiState(
-            step = OnboardingStep.Done,
+    fun offlineErrorInBothModes_keepsPrimaryContinueUnblocked() {
+        val agentState = OnboardingUiState(
+            step = OnboardingStep.GetReady,
             thinkingMode = ThinkingMode.BYOK,
             modeLocked = true,
-            essentialsError = "No internet connection",
+            essentialsError = OnboardingViewModel.OFFLINE_ERROR_COPY,
             errorShakeKey = 1
         )
-        assertTrue(state.hasAnyInstallError)
-        assertTrue(state.isChatReadyToOpen)
-    }
+        assertTrue(agentState.hasAnyInstallError)
+        assertTrue(agentState.isChatReadyToOpen)
 
-    @Test
-    fun offlineErrorInPrivateMode_marksPausedRetryOnDoneCta() {
-        val state = OnboardingUiState(
-            step = OnboardingStep.Done,
+        val offlineState = OnboardingUiState(
+            step = OnboardingStep.GetReady,
             thinkingMode = ThinkingMode.OfflineOnly,
             modeLocked = true,
-            modelState = ModelSetupState.Failed("No internet connection"),
+            modelState = ModelSetupState.Failed(OnboardingViewModel.OFFLINE_ERROR_COPY),
             errorShakeKey = 1
         )
-        assertTrue(state.hasAnyInstallError)
-        assertFalse(state.isChatReadyToOpen)
+        assertTrue(offlineState.hasAnyInstallError)
+        assertTrue(offlineState.isChatReadyToOpen)
+        assertFalse(offlineState.recommendedOfflineModel.id.isBlank())
     }
 }

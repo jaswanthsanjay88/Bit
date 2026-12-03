@@ -391,8 +391,17 @@ object ShadowGitManager {
                 .directory(projectRoot)
                 .redirectErrorStream(true)
                 .start()
-            val exit = process.waitFor()
-            exit == 0
+            val drainFuture = java.util.concurrent.CompletableFuture.runAsync {
+                runCatching { process.inputStream.bufferedReader().use { it.readText() } }
+            }
+            val finished = process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                drainFuture.cancel(true)
+                return false
+            }
+            runCatching { drainFuture.get(1, java.util.concurrent.TimeUnit.SECONDS) }
+            process.exitValue() == 0
         } catch (_: Exception) {
             false
         }
@@ -411,8 +420,20 @@ object ShadowGitManager {
                 .directory(projectRoot)
                 .redirectErrorStream(true)
                 .start()
-            val text = process.inputStream.bufferedReader().use { it.readText() }
-            process.waitFor()
+            val readerFuture = java.util.concurrent.CompletableFuture.supplyAsync {
+                process.inputStream.bufferedReader().use { it.readText() }
+            }
+            val finished = process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                readerFuture.cancel(true)
+                return ""
+            }
+            val text = try {
+                readerFuture.get(2, java.util.concurrent.TimeUnit.SECONDS)
+            } catch (_: Exception) {
+                ""
+            }
             text.trim()
         } catch (_: Exception) {
             ""

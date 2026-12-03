@@ -1,13 +1,11 @@
 package com.bit.notification
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.drawable.Icon
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
@@ -325,7 +323,7 @@ object NotificationHelper {
         NotificationManagerCompat.from(context).cancel(chatNotificationId(chatId, kind))
     }
 
-    // ── Live Progress (Android 16 ProgressStyle + Compat Fallback) ──
+    // ── Live Progress (Android 16 Live Updates / ProgressStyle + Compat Fallback) ──
 
     fun buildLiveProgressNotification(
         context: Context,
@@ -337,69 +335,42 @@ object NotificationHelper {
         smallIconRes: Int = R.drawable.ic_stat_bit,
         contentIntent: PendingIntent? = null,
         stopPendingIntent: PendingIntent? = null,
-        ongoing: Boolean = true
+        ongoing: Boolean = true,
+        promotedOngoing: Boolean = false,
+        shortCriticalText: String? = null,
+        extraActions: List<NotificationCompat.Action> = emptyList()
     ): Notification {
-        if (Build.VERSION.SDK_INT >= 36) {
-            return buildApi36ProgressStyleNotification(
-                context = context,
-                channelId = channelId,
-                title = title,
-                contentText = contentText,
-                progressPercent = progressPercent,
-                indeterminate = indeterminate,
-                smallIconRes = smallIconRes,
-                contentIntent = contentIntent,
-                stopPendingIntent = stopPendingIntent,
-                ongoing = ongoing
-            )
-        }
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(smallIconRes)
             .setColor(BIT_ACCENT_ARGB)
             .setContentTitle(title)
             .setContentText(contentText)
-            .setProgress(100, progressPercent.coerceIn(0, 100), indeterminate)
             .setOngoing(ongoing)
+            .setAutoCancel(false)
             .setSilent(true)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
         contentIntent?.let { builder.setContentIntent(it) }
         stopPendingIntent?.let { builder.addAction(0, "Stop", it) }
-        return builder.build()
-    }
+        extraActions.forEach { builder.addAction(it) }
 
-    @SuppressLint("NewApi")
-    private fun buildApi36ProgressStyleNotification(
-        context: Context,
-        channelId: String,
-        title: String,
-        contentText: String,
-        progressPercent: Int,
-        indeterminate: Boolean,
-        smallIconRes: Int,
-        contentIntent: PendingIntent?,
-        stopPendingIntent: PendingIntent?,
-        ongoing: Boolean
-    ): Notification {
-        val style = Notification.ProgressStyle()
-            .setStyledByProgress(true)
-            .setProgressIndeterminate(indeterminate)
-            .setProgressTrackerIcon(Icon.createWithResource(context, smallIconRes))
-        if (!indeterminate) {
-            style.addProgressSegment(Notification.ProgressStyle.Segment(100))
-            style.setProgress(progressPercent.coerceIn(0, 100))
-        }
-        val builder = Notification.Builder(context, channelId)
-            .setSmallIcon(smallIconRes)
-            .setColor(BIT_ACCENT_ARGB)
-            .setContentTitle(title)
-            .setContentText(contentText)
-            .setStyle(style)
-            .setOngoing(ongoing)
-            .setOnlyAlertOnce(true)
-        contentIntent?.let { builder.setContentIntent(it) }
-        stopPendingIntent?.let {
-            builder.addAction(Notification.Action.Builder(null, "Stop", it).build())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            val style = NotificationCompat.ProgressStyle()
+                .setProgressIndeterminate(indeterminate)
+            if (!indeterminate) {
+                style.addProgressSegment(NotificationCompat.ProgressStyle.Segment(100))
+                style.setProgress(progressPercent.coerceIn(0, 100))
+            }
+            builder.setStyle(style)
+            if (promotedOngoing && !shortCriticalText.isNullOrBlank()) {
+                builder
+                    .setRequestPromotedOngoing(true)
+                    .setShortCriticalText(shortCriticalText)
+            }
+        } else {
+            builder.setProgress(100, progressPercent.coerceIn(0, 100), indeterminate)
         }
         return builder.build()
     }

@@ -370,9 +370,21 @@ class AutomationManager(
     }
 
     fun delete(id: String) {
-        cancel(id)
+        work.cancelUniqueWork("automation-run-$id")
+        work.cancelUniqueWork("automation-sched-$id")
         runBlocking(Dispatchers.IO) {
+            val task = repository.task(id)
+            task?.activeRun?.let { active ->
+                repository.updateHistory(active.historyId) {
+                    it.copy(
+                        status = AutomationStatus.CANCELLED,
+                        message = "Cancelled",
+                        finishedAt = System.currentTimeMillis()
+                    )
+                }
+            }
             repository.deleteTask(id)
+            taskLocks.remove(id)
         }
     }
 
@@ -618,10 +630,7 @@ class AutomationManager(
 
                     if (task.checkCommand.isBlank()) {
                         val dur = System.currentTimeMillis() - startTime
-                        val preview = processedResponse.lines().firstOrNull { it.isNotBlank() }?.take(120)
-                            ?: "Task '${task.title}' finished."
                         recordSuccess(task, occurrence, dedicatedChatId, stepCount, tokensUsed, dur, filesChangedCount, verifiedUrls.toList())
-                        postNotification(task, task.title, preview, dedicatedChatId)
                         com.bit.state.AppStateManager.chatRefreshed()
                         return@withTimeout AutomationOutcome.DONE
                     }
@@ -674,7 +683,6 @@ class AutomationManager(
                             passed = true,
                             completionMsg = "Verification check passed.\n$lastCheckOutput"
                         )
-                        postNotification(task, "${task.title} Passed", lastCheckOutput.lines().firstOrNull().orEmpty(), dedicatedChatId)
                         com.bit.state.AppStateManager.chatRefreshed()
                         return@withTimeout AutomationOutcome.DONE
                     }
@@ -803,10 +811,31 @@ class AutomationManager(
         return repository.history.value.count { it.taskId == taskId && it.startedAt >= startOfDay }
     }
 
+    private fun formatPlainSchedule(task: AutomationTask): String {
+        val timeFmt = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault())
+        val cal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, task.hour)
+            set(java.util.Calendar.MINUTE, task.minute)
+        }
+        val atTime = timeFmt.format(cal.time)
+        return when (task.schedule) {
+            AutomationSchedule.ONCE -> "one time"
+            AutomationSchedule.HOURLY -> "every hour"
+            AutomationSchedule.DAILY -> "every day at $atTime"
+            AutomationSchedule.WEEKLY -> {
+                val day = when (task.dayOfWeek.coerceIn(1, 7)) {
+                    1 -> "Mon"; 2 -> "Tue"; 3 -> "Wed"; 4 -> "Thu"; 5 -> "Fri"; 6 -> "Sat"; else -> "Sun"
+                }
+                "every $day at $atTime"
+            }
+            AutomationSchedule.MANUAL -> "manual"
+        }
+    }
+
     private suspend fun createDedicatedAutomationChat(task: AutomationTask): String {
         val chatId = UUID.randomUUID().toString()
-        val sdf = java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.getDefault())
-        val title = "${task.title} · ${sdf.format(java.util.Date())}"
+        val sdf = java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault())
+        val title = "${task.title}, ${sdf.format(java.util.Date())}"
         chatRepo.createChat(
             chatId = chatId,
             kind = "AGENT",
@@ -814,6 +843,11 @@ class AutomationManager(
             origin = "automation"
         )
         chatRepo.updateChatTitle(chatId, title)
+        chatRepo.updateChatAutomationMeta(
+            chatId = chatId,
+            automationId = task.id,
+            scheduleSummary = formatPlainSchedule(task)
+        )
         chatRepo.addMessage(
             chatId,
             Messages(
@@ -949,6 +983,8 @@ class AutomationManager(
     }
 
     private fun postNotification(task: AutomationTask, title: String, content: String, chatId: String?) {
+        // Never pop top-of-screen banners while the user is actively in chat in the foreground.
+        if (com.bit.agent.runtime.AgentRuntimeCoordinator.isAppForeground) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val channelId = "automations_results"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1014,8 +1050,7 @@ class AutomationManager(
                         com.bit.data.VaultManager.initPlaintext(appContext)
                     }
                     val ums = com.bit.data.VaultManager.ums
-                    val chatRepo = UmsChatRepository(ums)
-                    chatRepo.init()
+                    val chatRepo = com.bit.data.VaultManager.chatRepo ?: UmsChatRepository(ums).also { it.init() }
                     val repo = AutomationRepository(appContext, ums, chatRepo)
                     AutomationManager(appContext, repo, chatRepo, ums).also {
                         instance = it

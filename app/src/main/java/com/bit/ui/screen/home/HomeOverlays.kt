@@ -83,7 +83,7 @@ internal fun QuickLookChipRow(
     onMemoryChipClick: () -> Unit,
     onWebSearchChipClick: () -> Unit = {}
 ) {
-    val hasAnyActive = (loadedRagCount > 0 && isRagEnabled) || isMemoryEnabled || isWebSearchEnabled || activePluginName != null
+    val hasAnyActive = isMemoryEnabled || isWebSearchEnabled || activePluginName != null
 
     AnimatedVisibility(visible = hasAnyActive) {
         Row(
@@ -93,13 +93,6 @@ internal fun QuickLookChipRow(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(Standards.ChipSpacing)
         ) {
-            if (loadedRagCount > 0 && isRagEnabled) {
-                StatusChip(
-                    label = "$loadedRagCount RAG",
-                    color = Glass.AccentTertiary,
-                    onClick = onRagChipClick
-                )
-            }
             if (isWebSearchEnabled) {
                 StatusChip(
                     label = "Web Search",

@@ -41,6 +41,15 @@ enum class AvatarRendererMode(val id: String, val label: String) {
 }
 
 @Immutable
+enum class LiveAvatarMode {
+    None,
+    Connecting,
+    Listening,
+    Speaking,
+    Interrupted
+}
+
+@Immutable
 data class AvatarRenderParams(
     val state: AvatarState,
     val shape: AvatarShape,
@@ -51,8 +60,17 @@ data class AvatarRenderParams(
     val moodTint: Color? = null,
     val todoProgress: TodoRingProgress? = null,
     val reduceMotion: Boolean = false,
+    val staticBlinkOnly: Boolean = false,
     val isVisibleAndResumed: Boolean = true,
-    val contentDescription: String? = null
+    val contentDescription: String? = null,
+    val externalGazeOffset: androidx.compose.ui.geometry.Offset = androidx.compose.ui.geometry.Offset.Zero,
+    val nodTriggerKey: Int = 0,
+    val starHalfTurnKey: Int = 0,
+    val wakeBlinkTriggerKey: Int = 0,
+    val ambientBackgroundColor: Color? = null,
+    val liveAvatarMode: LiveAvatarMode = LiveAvatarMode.None,
+    val audioLevel: Float = 0f,
+    val isWebSearch: Boolean = false
 )
 
 interface AvatarRenderer {
@@ -258,7 +276,7 @@ object RiveAvatarRenderer : AvatarRenderer {
         view.setNumberState("Run", "state", params.state.index.toFloat())
         view.setNumberState("Run", "shape", params.shape.ordinal.toFloat())
         view.setNumberState("Run", "progress", params.workProgress.coerceIn(0f, 1f))
-        view.setBooleanState("Run", "reduced", params.reduceMotion)
+        view.setBooleanState("Run", "reduced", params.reduceMotion || params.staticBlinkOnly)
         if (triggerPop) {
             view.fireState("Run", "pop")
         }

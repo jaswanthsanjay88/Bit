@@ -51,7 +51,11 @@ class PkgInstallTool(
             description = "Install one or more Linux packages inside the workspace environment (apt-get on Ubuntu/Debian or apk on Alpine). Requires approval.",
             parameters = ToolParameters(
                 properties = mapOf(
-                    "packages" to ToolProperty(type = "array", description = "Package names to install, e.g. [\"ripgrep\", \"jq\"]"),
+                    "packages" to ToolProperty(
+                        type = "array",
+                        description = "Package names to install, e.g. [\"ripgrep\", \"jq\"]",
+                        items = ToolProperty(type = "string", description = "Linux package name")
+                    ),
                     "reason" to ToolProperty(type = "string", description = "Short reason why these packages are needed")
                 ),
                 required = listOf("packages")

@@ -173,40 +173,21 @@ object AvatarShapeGeometry {
         )
     )
 
-    // Wide cloud with flat rounded bottom and upper left-center crown carrying the face, 8 clockwise segments.
+    // Extra cute, plump, symmetrical 8-cubic Cloud with pillowy side cheeks and softly rounded bottom belly.
     private val cloudContour = ClosedCubicShape(
-        startX = 0.44f,
-        startY = 0.10f,
+        startX = 0.50f,
+        startY = 0.08f,
         segments = listOf(
-            CubicSeg(0.59f, 0.10f, 0.69f, 0.26f, 0.71f, 0.46f),
-            CubicSeg(0.76f, 0.44f, 0.81f, 0.44f, 0.86f, 0.47f),
-            CubicSeg(0.95f, 0.52f, 1.00f, 0.61f, 1.00f, 0.72f),
-            CubicSeg(1.00f, 0.83f, 0.95f, 0.92f, 0.84f, 0.92f),
-            CubicSeg(0.68f, 0.92f, 0.56f, 0.92f, 0.48f, 0.92f),
-            CubicSeg(0.36f, 0.92f, 0.25f, 0.92f, 0.15f, 0.92f),
-            CubicSeg(0.04f, 0.92f, 0.00f, 0.81f, 0.00f, 0.72f),
-            CubicSeg(0.00f, 0.58f, 0.10f, 0.50f, 0.23f, 0.52f).let {
-                // Smooth merge into left shoulder up to crown (0.44, 0.10) is split across segments 7 & 8
-                it
-            }
+            CubicSeg(0.64f, 0.08f, 0.74f, 0.14f, 0.76f, 0.25f),
+            CubicSeg(0.90f, 0.24f, 0.97f, 0.37f, 0.96f, 0.54f),
+            CubicSeg(0.95f, 0.72f, 0.84f, 0.87f, 0.68f, 0.88f),
+            CubicSeg(0.62f, 0.93f, 0.56f, 0.95f, 0.50f, 0.95f),
+            CubicSeg(0.44f, 0.95f, 0.38f, 0.93f, 0.32f, 0.88f),
+            CubicSeg(0.16f, 0.87f, 0.05f, 0.72f, 0.04f, 0.54f),
+            CubicSeg(0.03f, 0.37f, 0.10f, 0.24f, 0.24f, 0.25f),
+            CubicSeg(0.26f, 0.14f, 0.36f, 0.08f, 0.50f, 0.08f)
         )
-    ).let {
-        // Re-parameterize Cloud cleanly with 8 segments starting at crown (0.42, 0.10) so segment 7 finishes the shoulder and segment 0 starts clockwise.
-        ClosedCubicShape(
-            startX = 0.42f,
-            startY = 0.10f,
-            segments = listOf(
-                CubicSeg(0.56f, 0.10f, 0.66f, 0.26f, 0.68f, 0.45f),
-                CubicSeg(0.74f, 0.43f, 0.80f, 0.43f, 0.86f, 0.46f),
-                CubicSeg(0.95f, 0.50f, 1.00f, 0.60f, 1.00f, 0.72f),
-                CubicSeg(1.00f, 0.82f, 0.96f, 0.92f, 0.86f, 0.92f),
-                CubicSeg(0.66f, 0.92f, 0.34f, 0.92f, 0.14f, 0.92f),
-                CubicSeg(0.04f, 0.92f, 0.00f, 0.80f, 0.00f, 0.72f),
-                CubicSeg(0.00f, 0.60f, 0.08f, 0.52f, 0.21f, 0.53f),
-                CubicSeg(0.22f, 0.30f, 0.30f, 0.10f, 0.42f, 0.10f)
-            )
-        )
-    }
+    )
 
     fun contourOf(shape: AvatarShape): ClosedCubicShape = when (shape) {
         AvatarShape.ROUND -> roundContour
@@ -222,7 +203,7 @@ object AvatarShapeGeometry {
         AvatarShape.ROUND -> FaceCircle(centerX = 0.50f, centerY = 0.50f, diameter = 1.00f)
         AvatarShape.SQUIRCLE -> FaceCircle(centerX = 0.50f, centerY = 0.50f, diameter = 0.84f)
         AvatarShape.HEART -> FaceCircle(centerX = 0.50f, centerY = 0.42f, diameter = 0.66f)
-        AvatarShape.CLOUD -> FaceCircle(centerX = 0.42f, centerY = 0.32f, diameter = 0.50f)
+        AvatarShape.CLOUD -> FaceCircle(centerX = 0.50f, centerY = 0.53f, diameter = 0.62f)
     }
 
     fun lerpFaceCircle(from: AvatarShape, to: AvatarShape, t: Float): FaceCircle {

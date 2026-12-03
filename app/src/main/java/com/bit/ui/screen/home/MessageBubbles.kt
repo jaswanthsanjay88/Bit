@@ -59,32 +59,60 @@ import androidx.compose.ui.text.PlaceholderVerticalAlign
 
 private val userImageBitmapCache = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(50)
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun UserMessageBubble(
     message: Messages,
     editable: Boolean = false,
     onLongClick: ((Messages) -> Unit)? = null
 ) {
-    val imageBitmap = remember(message.content.imageData) {
-        message.content.imageData?.let { base64 ->
-            synchronized(userImageBitmapCache) {
-                userImageBitmapCache.get(base64)?.let { return@remember it }
-            }
-            try {
-                val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
-                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                val imgBmp = bitmap?.asImageBitmap()
-                if (imgBmp != null) {
-                    synchronized(userImageBitmapCache) {
-                        userImageBitmapCache.put(base64, imgBmp)
-                    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val storeNames = remember(message.content.imageData, message.content.imageRefNames) {
+        message.content.resolvedImageStoreNames()
+    }
+    val imageBitmaps = remember(message.content.imageData, storeNames) {
+        if (storeNames.isNotEmpty()) {
+            val store = com.bit.data.ImageStore.getInstance(context)
+            storeNames.mapNotNull { name ->
+                synchronized(userImageBitmapCache) {
+                    userImageBitmapCache.get(name)?.let { return@mapNotNull it }
                 }
-                imgBmp
-            } catch (e: Exception) {
-                null
+                val file = store.savedImageFile(name) ?: return@mapNotNull null
+                runCatching {
+                    val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return@mapNotNull null
+                    bmp.asImageBitmap().also { imgBmp ->
+                        synchronized(userImageBitmapCache) {
+                            userImageBitmapCache.put(name, imgBmp)
+                        }
+                    }
+                }.getOrNull()
+            }
+        } else {
+            val b64 = message.content.imageData?.takeIf { it.isNotBlank() }
+            if (b64 != null) {
+                val cached = synchronized(userImageBitmapCache) { userImageBitmapCache.get(b64) }
+                if (cached != null) listOf(cached)
+                else {
+                    val decoded = try {
+                        val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()?.also { imgBmp ->
+                            synchronized(userImageBitmapCache) {
+                                userImageBitmapCache.put(b64, imgBmp)
+                            }
+                        }
+                    } catch (_: Exception) {
+                        null
+                    }
+                    listOfNotNull(decoded)
+                }
+            } else {
+                emptyList()
             }
         }
+    }
+
+    val (visibleText, attachmentChips) = remember(message.content.content) {
+        com.bit.util.FileAttachments.splitForDisplay(message.content.content.trim())
     }
 
     val chatLayout = com.bit.ui.theme.LocalChatLayoutPrefs.current
@@ -118,9 +146,9 @@ internal fun UserMessageBubble(
                 contentColor = MaterialTheme.colorScheme.onSurface
             ) {
             Column {
-                imageBitmap?.let { bmp ->
+                if (imageBitmaps.size == 1) {
                     Image(
-                        bitmap = bmp,
+                        bitmap = imageBitmaps.first(),
                         contentDescription = "User attached image",
                         modifier = Modifier
                             .fillMaxWidth()
@@ -128,9 +156,72 @@ internal fun UserMessageBubble(
                             .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
                         contentScale = ContentScale.Crop
                     )
+                } else if (imageBitmaps.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .padding(start = 10.dp, end = 10.dp, top = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        imageBitmaps.forEach { bmp ->
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = "User attached image",
+                                modifier = Modifier
+                                    .size(96.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
+                                contentScale = ContentScale.Crop
+                            )
+                        }
+                    }
                 }
-                val rawText = message.content.content.trim()
-                if (rawText.isNotBlank()) {
+                if (attachmentChips.isNotEmpty()) {
+                    FlowRow(
+                        modifier = Modifier.padding(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = if (imageBitmaps.isNotEmpty()) 8.dp else 10.dp,
+                            bottom = if (visibleText.isNotBlank()) 0.dp else 10.dp
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        attachmentChips.forEach { chip ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (chip.workspacePath != null) TnIcons.Folder else TnIcons.FileText,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(13.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = chip.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                    if (chip.sizeLabel.isNotBlank()) {
+                                        Text(
+                                            text = "· ${chip.sizeLabel}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (visibleText.isNotBlank()) {
                     SelectionContainer {
                         val userBody = MaterialTheme.typography.bodyLarge
                         androidx.compose.material3.ProvideTextStyle(
@@ -140,7 +231,7 @@ internal fun UserMessageBubble(
                             )
                         ) {
                             UserMessageContent(
-                                text = rawText,
+                                text = visibleText,
                                 modifier = Modifier.padding(
                                     horizontal = 15.dp,
                                     vertical = 10.dp
@@ -283,13 +374,6 @@ internal fun AssistantStreamingBubble(
     tokenRate: Float = 0f,
     reasoningTokens: Int = 0
 ) {
-    val haptics = com.bit.ui.theme.LocalBitHaptics.current
-    LaunchedEffect(text.isNotEmpty()) {
-        if (text.isNotEmpty()) {
-            haptics.generationStart()
-        }
-    }
-
     if (text.isEmpty()) {
         if (!suppressThinking) {
             GeneratingIndicator(thinkingEnabled = thinkingEnabled)

@@ -232,9 +232,21 @@ object DocumentParser {
     }
 
     /**
-     * Parse a PDF document using PDFBox-Android safely from byte array.
+     * Parse a PDF document via [PdfTextExtractor] (Android 15 PdfRenderer -> PDFBox-Android ->
+     * pure-Kotlin stream fallback) and return both text and page count.
+     */
+    fun parsePdfWithPageCount(bytes: ByteArray, context: Context): PdfTextExtractor.ExtractionResult? {
+        return PdfTextExtractor.extract(bytes, context, maxChars = Int.MAX_VALUE)
+    }
+
+    /**
+     * Parse a PDF document safely from byte array.
      */
     private fun parsePdf(bytes: ByteArray, context: Context): String {
+        val extracted = runCatching { parsePdfWithPageCount(bytes, context) }.getOrNull()
+        if (extracted != null && extracted.text.isNotBlank()) {
+            return extracted.text
+        }
         return try {
             if (!pdfBoxInitialized) {
                 synchronized(this) {

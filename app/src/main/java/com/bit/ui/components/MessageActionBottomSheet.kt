@@ -25,6 +25,9 @@ fun MessageActionBottomSheet(
     show: Boolean,
     onDismiss: () -> Unit,
     onEditRequest: ((Messages) -> Unit)? = null,
+    onRegenerate: (() -> Unit)? = null,
+    onReadAloud: (() -> Unit)? = null,
+    isReadingAloud: Boolean = false,
     onSaveToMemory: ((String) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -67,6 +70,28 @@ fun MessageActionBottomSheet(
                         text = "Edit Prompt",
                         onClick = {
                             onEditRequest(message)
+                            onDismiss()
+                        }
+                    )
+                }
+
+                if (onReadAloud != null) {
+                    ActionItem(
+                        icon = if (isReadingAloud) TnIcons.PlayerStop else TnIcons.Volume,
+                        text = if (isReadingAloud) "Stop reading" else "Read aloud",
+                        onClick = {
+                            onReadAloud()
+                            onDismiss()
+                        }
+                    )
+                }
+
+                if (onRegenerate != null) {
+                    ActionItem(
+                        icon = TnIcons.Refresh,
+                        text = "Regenerate",
+                        onClick = {
+                            onRegenerate()
                             onDismiss()
                         }
                     )

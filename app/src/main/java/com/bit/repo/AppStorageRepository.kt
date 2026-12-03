@@ -12,6 +12,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class StorageCategoryUsage(
@@ -515,24 +518,72 @@ class AppStorageRepository(
         }
     }
 
+    /**
+     * Walks app-owned storage without following symlinks (prevents Linux rootfs/proot `/proc`,
+     * `/sys`, `/sdcard` or circular bind links from inflating size to tens of GB) and deduplicates
+     * hardlinks via inode `fileKey()` when supported.
+     */
     private fun calculateDirectorySize(directory: File): Long {
         if (!directory.exists()) return 0L
-        if (directory.isFile) return directory.length()
+        val rootPath = directory.toPath()
+        if (Files.isSymbolicLink(rootPath)) return 0L
+        val seenFileKeys = HashSet<Any>()
+        val seenDirs = HashSet<String>()
+        return walkSizeInternal(directory, seenFileKeys, seenDirs)
+    }
+
+    private fun walkSizeInternal(
+        node: File,
+        seenFileKeys: HashSet<Any>,
+        seenDirs: HashSet<String>
+    ): Long {
+        val path = node.toPath()
+        if (Files.isSymbolicLink(path)) return 0L
+        val attrs = runCatching {
+            Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        }.getOrNull() ?: return 0L
+
+        if (attrs.isSymbolicLink) return 0L
+        if (attrs.isRegularFile) {
+            val fk = attrs.fileKey()
+            if (fk != null && !seenFileKeys.add(fk)) return 0L
+            return attrs.size()
+        }
+        if (!attrs.isDirectory) return 0L
+
+        val canonical = runCatching { node.canonicalPath }.getOrNull() ?: node.absolutePath
+        if (!seenDirs.add(canonical)) return 0L
+
         var length = 0L
-        val files = directory.listFiles() ?: return 0L
-        for (file in files) {
-            length += if (file.isFile) file.length() else calculateDirectorySize(file)
+        val files = node.listFiles() ?: return 0L
+        for (child in files) {
+            length += walkSizeInternal(child, seenFileKeys, seenDirs)
         }
         return length
     }
 
     private fun countFiles(directory: File): Int {
         if (!directory.exists()) return 0
-        if (directory.isFile) return 1
+        if (Files.isSymbolicLink(directory.toPath())) return 0
+        val seenDirs = HashSet<String>()
+        return walkCountInternal(directory, seenDirs)
+    }
+
+    private fun walkCountInternal(node: File, seenDirs: HashSet<String>): Int {
+        val path = node.toPath()
+        if (Files.isSymbolicLink(path)) return 0
+        val attrs = runCatching {
+            Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        }.getOrNull() ?: return 0
+        if (attrs.isSymbolicLink) return 0
+        if (attrs.isRegularFile) return 1
+        if (!attrs.isDirectory) return 0
+        val canonical = runCatching { node.canonicalPath }.getOrNull() ?: node.absolutePath
+        if (!seenDirs.add(canonical)) return 0
         var count = 0
-        val files = directory.listFiles() ?: return 0
-        for (file in files) {
-            count += if (file.isFile) 1 else countFiles(file)
+        val files = node.listFiles() ?: return 0
+        for (child in files) {
+            count += walkCountInternal(child, seenDirs)
         }
         return count
     }

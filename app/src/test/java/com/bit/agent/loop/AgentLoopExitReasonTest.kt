@@ -350,6 +350,95 @@ class AgentLoopExitReasonTest {
         assertTrue((result.executionStatus as com.bit.models.messages.MessageExecutionStatus.Failed).reason.contains("Stopped: request timed out"))
     }
 
+    @Test
+    fun testStreamWatchdog_allowsLongActiveStreamWithoutTotalDurationCutoff() = runBlocking {
+        val activeProvider = object : LlmProvider {
+            override val name: String = "slow-active-mock"
+            override val defaultBaseUrl: String = "https://mock.ai"
+
+            override fun generateResponse(
+                messages: List<ChatMessage>,
+                config: ProviderConfig
+            ): Flow<StreamEvent> = flow {
+                emit(StreamEvent.ThoughtChunk("Planning "))
+                kotlinx.coroutines.delay(90L)
+                emit(StreamEvent.TextChunk("Building "))
+                kotlinx.coroutines.delay(90L)
+                emit(StreamEvent.TextChunk("complete script."))
+                kotlinx.coroutines.delay(90L)
+                emit(StreamEvent.Finish("stop", 200))
+            }
+
+            override suspend fun fetchModels(apiKey: String, baseUrl: String?): List<String> = listOf("mock")
+        }
+
+        // Total duration ~270ms exceeds both firstTokenTimeoutMs (140ms) and streamIdleTimeoutMs (140ms),
+        // but each inter-chunk gap (90ms) stays below streamIdleTimeoutMs so it completes cleanly.
+        val loop = AgentLoop(
+            provider = activeProvider,
+            stepCap = 5,
+            firstTokenTimeoutMs = 140L,
+            streamIdleTimeoutMs = 140L
+        )
+
+        val result = loop.run(prompt = "Build Sudoku")
+
+        assertEquals(AgentLoopExitReason.FINAL_ANSWER, result.exitReason)
+        assertEquals("Building complete script.", result.finalText)
+    }
+
+    @Test
+    fun testStreamWatchdog_stalledAfterFirstTokenRetriesAndExitsWithTimeout() = runBlocking {
+        var attempts = 0
+        val stallingProvider = object : LlmProvider {
+            override val name: String = "stalling-after-first-token-mock"
+            override val defaultBaseUrl: String = "https://mock.ai"
+
+            override fun generateResponse(
+                messages: List<ChatMessage>,
+                config: ProviderConfig
+            ): Flow<StreamEvent> = flow {
+                attempts++
+                emit(StreamEvent.TextChunk("I'll create script.js now."))
+                kotlinx.coroutines.delay(2_000L)
+                emit(StreamEvent.TextChunk("Unreachable after idle timeout"))
+            }
+
+            override suspend fun fetchModels(apiKey: String, baseUrl: String?): List<String> = listOf("mock")
+        }
+
+        val loop = AgentLoop(
+            provider = stallingProvider,
+            stepCap = 5,
+            firstTokenTimeoutMs = 80L,
+            streamIdleTimeoutMs = 120L
+        )
+
+        val result = loop.run(prompt = "Fix this")
+
+        assertEquals("Should retry once on mid-stream idle timeout", 2, attempts)
+        assertEquals(AgentLoopExitReason.TIMEOUT, result.exitReason)
+        assertNotNull(result.stoppedNotice)
+        assertTrue(result.executionStatus is com.bit.models.messages.MessageExecutionStatus.Failed)
+    }
+
+    @Test
+    fun testGlobTool_zeroMatchesReturnsSuccessInsteadOfFailure() = runBlocking {
+        val tempDir = File.createTempFile("glob_empty_", "").apply {
+            delete()
+            mkdirs()
+        }
+        try {
+            File(tempDir, "index.html").writeText("<html/>")
+            val globTool = com.bit.agent.harness.coding.GlobTool(workspaceRoot = tempDir)
+            val obs = globTool.execute("""{"pattern":"**/*.js"}""")
+            assertTrue("0-match glob should succeed cleanly", obs.isSuccess)
+            assertTrue(obs.payload.orEmpty().contains("0 files matched"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     // ─────────────────────────────────────────────────────────────────────────────
     // 7. CONTEXT COMPACTION: Truncates large tool results (> 1,000 chars) when budget > 70%
     // ─────────────────────────────────────────────────────────────────────────────

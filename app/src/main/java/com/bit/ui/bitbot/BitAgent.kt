@@ -52,21 +52,19 @@ import kotlinx.coroutines.launch
  *   BitStatusRow    small avatar + "Reading context..." line shown while the agent works
  */
 
-private val TintBlue = Color(0xFF8CC8FF)
-private val TintRed = Color(0xFFFFB3B3)
-
 enum class AgentPhase(val label: String, val mood: BitMood) {
     Idle("", BitMood(BitExpression.Neutral)),
     Listening("Listening\u2026", BitMood(BitExpression.Listening, BitAccessory.DotGreen)),
     ReadingContext("Reading context\u2026", BitMood(BitExpression.Reading)),
-    Thinking("Thinking\u2026", BitMood(BitExpression.Thinking, BitAccessory.ThoughtDots)),
-    Searching("Searching the web\u2026", BitMood(BitExpression.Searching, badge = "Searching")),
-    Browsing("Browsing\u2026", BitMood(BitExpression.Browsing, BitAccessory.Cursor, badge = "Browsing")),
-    Working("Working\u2026", BitMood(BitExpression.Working, BitAccessory.Orbit, tint = TintBlue, badge = "Working")),
+    Thinking("Thinking\u2026", BitMood(BitExpression.Thinking)),
+    Searching("Searching\u2026", BitMood(BitExpression.Searching, badge = "Searching")),
+    WebSearching("Searching the web\u2026", BitMood(BitExpression.WebSearching, badge = "Searching")),
+    Browsing("Browsing\u2026", BitMood(BitExpression.WebSearching, BitAccessory.Cursor, badge = "Browsing")),
+    Working("Working\u2026", BitMood(BitExpression.Working, BitAccessory.Orbit, badge = "Working")),
     Replying("Replying\u2026", BitMood(BitExpression.Speaking)),
     Done("", BitMood(BitExpression.Happy)),
-    Error("Something went wrong", BitMood(BitExpression.Error, BitAccessory.DotRed, tint = TintRed)),
-    Muted("Mic off", BitMood(BitExpression.Muted, BitAccessory.DotRed, tint = TintRed)),
+    Error("Something went wrong", BitMood(BitExpression.Error, BitAccessory.DotRed)),
+    Muted("Mic off", BitMood(BitExpression.Muted, BitAccessory.DotRed)),
     Sleeping("", BitMood(BitExpression.Sleepy)),
     Offline("", BitMood(BitExpression.Off)),
 }
@@ -74,7 +72,8 @@ enum class AgentPhase(val label: String, val mood: BitMood) {
 /** True while the agent is busy, so you know when to show the status row. */
 val AgentPhase.isBusy: Boolean
     get() = this == AgentPhase.ReadingContext || this == AgentPhase.Thinking ||
-        this == AgentPhase.Searching || this == AgentPhase.Browsing || this == AgentPhase.Working || this == AgentPhase.Replying
+        this == AgentPhase.Searching || this == AgentPhase.WebSearching ||
+        this == AgentPhase.Browsing || this == AgentPhase.Working || this == AgentPhase.Replying
 
 sealed class BitAgentEvent {
     object UserSend : BitAgentEvent()
@@ -91,6 +90,9 @@ class BitController(private val scope: CoroutineScope) {
     var phase by mutableStateOf(AgentPhase.Idle)
         private set
 
+    var activeToolAvatarState by mutableStateOf<AvatarState?>(null)
+        private set
+
     /** 0..1 pulse. Kicked on every streamed token so Speaking breathes with the text. Feed mic/TTS amplitude here too. */
     var level by mutableStateOf(0f)
         private set
@@ -105,8 +107,8 @@ class BitController(private val scope: CoroutineScope) {
         val elapsed = now - lastPhaseChangeMs
         if (p == phase) return
 
-        // Instant transitions for immediate user events (Idle / Error / Stop)
-        if (p == AgentPhase.Idle || p == AgentPhase.Error || elapsed >= 600L) {
+        // Instant transitions for immediate user events (Idle / Thinking on Send / Error / Stop)
+        if (p == AgentPhase.Idle || p == AgentPhase.Thinking || p == AgentPhase.Error || elapsed >= 600L) {
             settleJob?.cancel()
             phase = p
             lastPhaseChangeMs = now
@@ -124,27 +126,44 @@ class BitController(private val scope: CoroutineScope) {
         onUserSend()
     }
 
-    fun onUserSend() = set(AgentPhase.ReadingContext)
-    fun onThinking() = set(AgentPhase.Thinking)
+    fun onUserSend() {
+        activeToolAvatarState = null
+        set(AgentPhase.Thinking)
+    }
+
+    fun onThinking() {
+        activeToolAvatarState = null
+        set(AgentPhase.Thinking)
+    }
 
     /** Map BIT's real tool names to operational phases */
     fun onToolStart(name: String) {
         val n = name.lowercase().trim()
-        set(
-            when {
-                // Web Search
-                "web_search" in n || "search_web" in n || "search" in n -> AgentPhase.Searching
-                // Interactive WebView & Browsing
-                "browser" in n || "browse" in n || "click" in n || "eval" in n || "screenshot" in n || "fetch_page" in n -> AgentPhase.Browsing
-                // Code reading, RAG, memory inspection
-                "read" in n || "grep" in n || "glob" in n || "slice" in n || "list" in n || "memory" in n || "vault" in n || "rag" in n -> AgentPhase.ReadingContext
-                // Coding, file editing, shell executions, other tools
-                else -> AgentPhase.Working
-            }
-        )
+        val (nextPhase, toolState) = when {
+            // Web Search -> Binoculars
+            "web_search" in n || "search_web" in n ->
+                AgentPhase.WebSearching to AvatarState.Searching
+            // Interactive WebView & Browsing -> Binoculars
+            "browser" in n || "browse" in n || "click" in n || "eval" in n || "screenshot" in n || "fetch_page" in n || "web_fetch" in n ->
+                AgentPhase.Browsing to AvatarState.Searching
+            // Local Search -> Magnifying glass
+            "search" in n ->
+                AgentPhase.Searching to AvatarState.Searching
+            // Code reading, RAG, memory inspection
+            "read" in n || "grep" in n || "glob" in n || "slice" in n || "list" in n || "memory" in n || "vault" in n || "rag" in n ->
+                AgentPhase.ReadingContext to AvatarState.Reading
+            // File editing / writing
+            "write" in n || "edit" in n || "patch" in n || "create_file" in n ->
+                AgentPhase.Working to AvatarState.Writing
+            // Coding, shell executions, other tools
+            else -> AgentPhase.Working to AvatarState.Running
+        }
+        activeToolAvatarState = toolState
+        set(nextPhase)
     }
 
     fun onToken() {
+        activeToolAvatarState = null
         if (phase != AgentPhase.Replying) set(AgentPhase.Replying)
         kick(1f)
     }
@@ -153,6 +172,7 @@ class BitController(private val scope: CoroutineScope) {
     fun onAudioLevel(v: Float) { level = v.coerceIn(0f, 1f) }
 
     fun onDone() {
+        activeToolAvatarState = null
         set(AgentPhase.Done)
         settleJob = scope.launch {
             delay(2200)
@@ -161,11 +181,29 @@ class BitController(private val scope: CoroutineScope) {
     }
 
     fun onError() {
+        activeToolAvatarState = null
         set(AgentPhase.Error)
         settleJob = scope.launch {
             delay(4000)
             phase = AgentPhase.Idle
         }
+    }
+
+    fun avatarState(): AvatarState = when (phase) {
+        AgentPhase.Idle, AgentPhase.Sleeping, AgentPhase.Offline -> AvatarState.Idle
+        AgentPhase.Thinking -> AvatarState.Thinking
+        AgentPhase.ReadingContext -> AvatarState.Reading
+        AgentPhase.Searching, AgentPhase.WebSearching, AgentPhase.Browsing -> AvatarState.Searching
+        AgentPhase.Working -> activeToolAvatarState ?: AvatarState.Running
+        AgentPhase.Replying -> AvatarState.Writing
+        AgentPhase.Done -> AvatarState.Success
+        AgentPhase.Error, AgentPhase.Muted -> AvatarState.Error
+        AgentPhase.Listening -> AvatarState.Idle
+    }
+
+    fun expression(): BitExpression = when (phase) {
+        AgentPhase.WebSearching, AgentPhase.Browsing -> BitExpression.WebSearching
+        else -> phase.mood.expression
     }
 
     private fun kick(v: Float) {

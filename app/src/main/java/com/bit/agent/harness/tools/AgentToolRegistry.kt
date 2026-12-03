@@ -8,6 +8,10 @@ import com.bit.api.ToolDefinition
 import com.bit.data.AiMemoryWriter
 import com.bit.database.dao.MemoryNoteDao
 import com.bit.mcp.McpManager
+import com.bit.mcp.isEnabled
+import com.bit.mcp.name
+import com.bit.mcp.serverUrl
+import com.bit.mcp.tools
 import com.bit.plugins.PluginManager
 import com.bit.worker.GlobalRagOrchestrator
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -48,6 +52,9 @@ open class AgentToolRegistry {
 
     @Volatile
     private var cachedTools: List<AgentTool>? = null
+
+    @Volatile
+    private var cachedSnapshotKey: String? = null
 
     var subagentExecutor: SubagentExecutor? = null
 
@@ -105,15 +112,33 @@ open class AgentToolRegistry {
         this.cachedTools = customTools
     }
 
+    private fun computeSnapshotKey(): String {
+        val mgr = mcpManager
+        val mcpSig = if (mgr == null) {
+            "nomcp"
+        } else {
+            mgr.servers.value.filter { it.isEnabled }.joinToString("|") { srv ->
+                val tSig = srv.tools.filter { it.isEnabled }.joinToString(",") { it.name }
+                "${srv.id}:${srv.name}:$tSig"
+            }
+        }
+        return "${PluginManager.cacheVersion}::$mcpSig"
+    }
+
     /** All currently available tools. */
     open fun tools(): List<AgentTool> {
-        cachedTools?.let { return it }
-        val ctx = context ?: return emptyList()
+        val snapKey = if (context != null) computeSnapshotKey() else null
+        val currentCached = cachedTools
+        if (currentCached != null && (snapKey == null || snapKey == cachedSnapshotKey)) {
+            return currentCached
+        }
+        val ctx = context ?: return currentCached ?: emptyList()
         val tools: List<AgentTool> = buildList<AgentTool> {
             ragOrchestrator?.let { add(VaultQueryTool(ragOrchestrator = it, context = ctx, logger = logger)) }
             add(com.bit.agent.rsi.tools.DiscoveryQueryTool(discoveryTreeStore))
             add(com.bit.agent.rsi.tools.OptimizeExplorationPolicyTool(dreamingOptimizer))
             add(AskUserTool(logger))
+            add(CreatePlanTool())
             add(TimeInfoTool("get_time"))
             add(WebSearchTool(ctx))
             add(WebFetchTool(ctx))
@@ -279,16 +304,38 @@ open class AgentToolRegistry {
                     stepsCompleted = 1
                 )
             }
+            add(SpawnSubagentTool(exec))
             add(InvokeSubagentTool(exec))
             add(RalphTool(exec))
             add(SubagentStatusTool())
             add(SubagentWaitTool())
             add(SubagentStopTool())
 
-            // 5. Plugin & MCP Tools
+            // 5. Direct Live MCP Server Tools (with full nested object/array schema & coercion) + Plugins
+            val registeredMcpNames = mutableSetOf<String>()
+            mcpManager?.servers?.value?.filter { it.isEnabled }?.forEach { srv ->
+                srv.tools.filter { it.isEnabled }.forEach { mcpTool ->
+                    val tool = McpAgentTool(
+                        serverId = srv.id,
+                        serverName = srv.name.ifBlank { "MCP Server" },
+                        serverUrl = srv.serverUrl,
+                        mcpTool = mcpTool,
+                        mcpManager = mcpManager
+                    )
+                    registeredMcpNames += tool.definition.function.name.lowercase()
+                    add(tool)
+                }
+            }
+
             bridge?.let { b ->
                 try {
                     PluginManager.getEnabledToolDefinitions().forEach { builder ->
+                        val toolNameLower = builder.name.lowercase()
+                        val prefixedLower = if (toolNameLower.startsWith("mcp_")) toolNameLower else "mcp_$toolNameLower"
+                        // Skip McpPlugin flattened stubs when live McpAgentTool from mcpManager already covers them
+                        if (mcpManager != null && (toolNameLower in registeredMcpNames || prefixedLower in registeredMcpNames || toolNameLower.startsWith("mcp_"))) {
+                            return@forEach
+                        }
                         runCatching {
                             val defJson = builder.build().toOpenAIFormat().toString()
                             val definition = json.decodeFromString<ToolDefinition>(defJson)
@@ -303,6 +350,7 @@ open class AgentToolRegistry {
             }
         }
         cachedTools = tools
+        cachedSnapshotKey = snapKey
         return tools
     }
 
@@ -349,6 +397,7 @@ open class AgentToolRegistry {
 
     fun refresh() {
         cachedTools = null
+        cachedSnapshotKey = null
     }
 
     /**

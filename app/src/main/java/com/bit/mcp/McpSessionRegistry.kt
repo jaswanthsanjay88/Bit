@@ -73,7 +73,8 @@ class McpSessionRegistry(
 
             val mustReconnect = existing.config.url != newConfig.url ||
                 existing.config.headers != newConfig.headers ||
-                existing.config.commonOptions.oauth?.accessToken != newConfig.commonOptions.oauth?.accessToken
+                existing.config.commonOptions.oauth?.accessToken != newConfig.commonOptions.oauth?.accessToken ||
+                existing.config.commonOptions.oauth?.enabled != newConfig.commonOptions.oauth?.enabled
 
             existing.config = newConfig
             if (mustReconnect) {
@@ -84,12 +85,14 @@ class McpSessionRegistry(
 
     suspend fun syncServer(config: McpServerConfig): Result<List<McpTool>> {
         val session = sessions.computeIfAbsent(config.id) { McpSession(config) }
+        session.config = config
         return connectSession(session)
     }
 
     suspend fun syncAll(configs: List<McpServerConfig>) {
         configs.filter { it.isEnabled }.forEach { config ->
             val session = sessions.computeIfAbsent(config.id) { McpSession(config) }
+            session.config = config
             scope.launch { connectSession(session) }
         }
     }
@@ -99,33 +102,88 @@ class McpSessionRegistry(
         val freshConfig = oauthCoordinator.ensureFreshToken(session.config)
         session.config = freshConfig
 
-        val client = session.client ?: McpClient(freshConfig).also { session.client = it }
-        return client.callTool(toolName, args)
+        val activeClient = if (
+            session.client == null ||
+            session.client?.serverConfig?.commonOptions?.oauth?.accessToken != freshConfig.commonOptions.oauth?.accessToken
+        ) {
+            McpClient(freshConfig).also { session.client = it }
+        } else {
+            session.client!!
+        }
+
+        return try {
+            activeClient.callTool(toolName, args)
+        } catch (unauth: McpUnauthorizedException) {
+            val retriedConfig = oauthCoordinator.ensureFreshToken(session.config, forceRefresh = true)
+            session.config = retriedConfig
+            val freshAccess = freshConfig.commonOptions.oauth?.accessToken
+            val retriedAccess = retriedConfig.commonOptions.oauth?.accessToken
+            if (retriedAccess != null && retriedAccess != freshAccess) {
+                val refreshedClient = McpClient(retriedConfig).also { session.client = it }
+                try {
+                    return refreshedClient.callTool(toolName, args)
+                } catch (secondUnauth: McpUnauthorizedException) {
+                    session.client = null
+                    statusStore.update(config.id, McpStatus.NeedsAuthorization(retriedConfig.serverUrl))
+                    throw secondUnauth
+                }
+            }
+            session.client = null
+            statusStore.update(config.id, McpStatus.NeedsAuthorization(retriedConfig.serverUrl))
+            throw unauth
+        }
     }
 
     private suspend fun connectSession(session: McpSession): Result<List<McpTool>> =
         session.lifecycleMutex.withLock {
             session.reconnectJob?.cancel()
-            val config = session.config
-            statusStore.update(config.id, McpStatus.Connecting)
+            val freshConfig = oauthCoordinator.ensureFreshToken(session.config)
+            session.config = freshConfig
+            statusStore.update(freshConfig.id, McpStatus.Connecting)
 
             try {
-                val client = McpClient(config)
+                val client = McpClient(freshConfig)
                 val tools = client.listTools()
                 session.client = client
                 session.reconnectAttempt = 0
-                statusStore.update(config.id, McpStatus.Connected)
-                onToolsDiscovered(config.id, tools)
-                Log.i(TAG, "Connected to MCP server '${config.name}' with ${tools.size} tools.")
+                statusStore.update(freshConfig.id, McpStatus.Connected)
+                onToolsDiscovered(freshConfig.id, tools)
+                Log.i(TAG, "Connected to MCP server '${freshConfig.name}' with ${tools.size} tools.")
                 Result.success(tools)
             } catch (e: CancellationException) {
                 throw e
+            } catch (unauth: McpUnauthorizedException) {
+                if (!freshConfig.commonOptions.oauth?.refreshToken.isNullOrBlank()) {
+                    val retriedConfig = oauthCoordinator.ensureFreshToken(freshConfig, forceRefresh = true)
+                    session.config = retriedConfig
+                    val freshAccess = freshConfig.commonOptions.oauth?.accessToken
+                    val retriedAccess = retriedConfig.commonOptions.oauth?.accessToken
+                    if (retriedAccess != null && retriedAccess != freshAccess) {
+                        val retryResult = runCatching {
+                            val retryClient = McpClient(retriedConfig)
+                            val retryTools = retryClient.listTools()
+                            session.client = retryClient
+                            session.reconnectAttempt = 0
+                            statusStore.update(retriedConfig.id, McpStatus.Connected)
+                            onToolsDiscovered(retriedConfig.id, retryTools)
+                            retryTools
+                        }
+                        if (retryResult.isSuccess) {
+                            return@withLock Result.success(retryResult.getOrThrow())
+                        }
+                    }
+                }
+                session.client = null
+                Log.w(TAG, "Authorization required for MCP server '${freshConfig.name}': ${unauth.message}")
+                statusStore.update(freshConfig.id, McpStatus.NeedsAuthorization(freshConfig.serverUrl))
+                Result.failure(unauth)
             } catch (e: Exception) {
-                Log.w(TAG, "Connection failed for MCP server '${config.name}': ${e.message}")
+                Log.w(TAG, "Connection failed for MCP server '${freshConfig.name}': ${e.message}")
                 if (e.message?.contains("401") == true || e.message?.contains("Unauthorized") == true) {
-                    statusStore.update(config.id, McpStatus.NeedsAuthorization(config.serverUrl))
+                    session.client = null
+                    statusStore.update(freshConfig.id, McpStatus.NeedsAuthorization(freshConfig.serverUrl))
                 } else {
-                    statusStore.update(config.id, McpStatus.Error.from(e))
+                    statusStore.update(freshConfig.id, McpStatus.Error.from(e))
                     scheduleReconnect(session)
                 }
                 Result.failure(e)

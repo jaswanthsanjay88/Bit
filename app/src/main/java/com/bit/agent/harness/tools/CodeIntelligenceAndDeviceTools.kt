@@ -547,7 +547,11 @@ class CodeGraphAffectedTool(
             description = "Find tests affected by changed source files via CodeGraph.",
             parameters = ToolParameters(
                 properties = mapOf(
-                    "files" to ToolProperty(type = "array", description = "Changed workspace file paths"),
+                    "files" to ToolProperty(
+                        type = "array",
+                        description = "Changed workspace file paths",
+                        items = ToolProperty(type = "string", description = "Workspace file path")
+                    ),
                     "depth" to ToolProperty(type = "integer", description = "Traversal depth 1..10 (default 5)")
                 ),
                 required = listOf("files")

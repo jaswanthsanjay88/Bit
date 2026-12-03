@@ -26,7 +26,7 @@ enum class ApprovalMode(
     TURBO(
         title = "Turbo (No Approvals)",
         shortLabel = "Turbo",
-        description = "No approvals and no sandbox restrictions. Resets to Standard Safety on app restart."
+        description = "No approvals and no sandbox restrictions. Requires fingerprint verification to enable."
     );
 
     companion object {
@@ -38,10 +38,8 @@ enum class ApprovalMode(
         }
 
         /**
-         * Enforces the safety invariant: TURBO resets to DEFAULT on application restart.
-         * Non-TURBO modes retain their state.
+         * Preserves the selected permission mode (including fingerprint-verified TURBO) across restarts.
          */
-        fun resetTurboOnRestart(mode: ApprovalMode): ApprovalMode =
-            if (mode == TURBO) DEFAULT else mode
+        fun resetTurboOnRestart(mode: ApprovalMode): ApprovalMode = mode
     }
 }

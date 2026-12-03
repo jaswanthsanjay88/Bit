@@ -177,6 +177,8 @@ fun MemoryVaultScreen(
     var showCreateFileDialog by remember { mutableStateOf(false) }
     var showConsentConfirm by remember { mutableStateOf(false) }
     var showForgetConfirm by remember { mutableStateOf(false) }
+    var showRecentChangesSheet by remember { mutableStateOf(false) }
+    var sortByRecent by remember { mutableStateOf(false) }
     var showAllRecent by remember { mutableStateOf(false) }
     var showDocumentsSheet by remember { mutableStateOf(false) }
 
@@ -269,19 +271,21 @@ fun MemoryVaultScreen(
     val inspectedFile = remember(v2Files, inspectingFilePath) {
         inspectingFilePath?.let { p -> v2Files.firstOrNull { it.relativePath == p } }
     }
-    if (inspectedFile != null) {
-        MemoryV2FileDetailDialog(
+    if (inspectedFile != null && (!biometricLockEnabled || unlocked)) {
+        MemoryFileDetailPage(
             file = inspectedFile,
-            onDismiss = { inspectingFilePath = null },
+            allChanges = v2Changes,
+            onBack = { inspectingFilePath = null },
             onSave = { body, title -> viewModel.saveV2File(inspectedFile.relativePath, body, title, inspectedFile.versionToken) },
             onAppendLine = { line, stated -> viewModel.appendV2Line(inspectedFile.relativePath, line, stated) },
-            onToggleLineStated = { idx -> viewModel.toggleV2LineStated(inspectedFile.relativePath, idx) },
-            onDeleteLine = { line -> viewModel.deleteV2FileOrLine(inspectedFile.relativePath, line) },
+            onDeleteLine = { rawLine -> viewModel.deleteV2FileOrLine(inspectedFile.relativePath, rawLine) },
             onDeleteFile = {
                 viewModel.deleteV2FileOrLine(inspectedFile.relativePath, null)
                 inspectingFilePath = null
-            }
+            },
+            onUndoChange = { changeId -> viewModel.undoV2Change(changeId) }
         )
+        return
     }
 
     if (showMemoryIndexSheet) {
@@ -475,7 +479,7 @@ fun MemoryVaultScreen(
 
     val listState = rememberLazyListState()
     val collapseProgress by rememberCollapseProgress(listState)
-    val collapsedTitleAlpha = ((collapseProgress - 0.58f) / 0.42f).coerceIn(0f, 1f)
+    val collapsedTitleAlpha = if (collapseProgress > 0.68f) ((collapseProgress - 0.68f) / 0.32f).coerceIn(0f, 1f) else 0f
 
     val pageBackdropBg = scheme.background
     val vaultBackdrop = rememberLayerBackdrop {
@@ -490,36 +494,51 @@ fun MemoryVaultScreen(
     val validRecent = remember(v2Changes) {
         v2Changes.filter { !it.undone && it.action != "undo" && !it.summary.contains("failed", ignoreCase = true) }
     }
-    val visibleRecent = remember(validRecent, showAllRecent) {
-        if (showAllRecent) validRecent.take(20) else validRecent.take(4)
-    }
-
-    val availableCategories = remember(sensitiveConsentGranted, v2Files) {
-        val base = listOf(
-            MemoryVaultCategory.PROFILE,
-            MemoryVaultCategory.PREFERENCES,
-            MemoryVaultCategory.AREAS,
-            MemoryVaultCategory.TOPICS,
-            MemoryVaultCategory.PEOPLE
-        )
-        if (sensitiveConsentGranted || v2Files.any { it.frontmatter.category == MemoryVaultCategory.SENSITIVE }) {
-            base + MemoryVaultCategory.SENSITIVE
-        } else base
-    }
-
-    val displayedFiles = remember(v2Files, selectedCategoryFilter, sensitiveConsentGranted) {
-        val consentFiltered = if (sensitiveConsentGranted) v2Files else v2Files.filter { it.frontmatter.category != MemoryVaultCategory.SENSITIVE }
-        if (selectedCategoryFilter == null) consentFiltered else consentFiltered.filter { it.frontmatter.category == selectedCategoryFilter }
-    }
 
     val q = searchQuery.trim().lowercase()
+    val filteredFiles = remember(v2Files, sensitiveConsentGranted, q, sortByRecent) {
+        val visible = if (sensitiveConsentGranted) {
+            v2Files
+        } else {
+            v2Files.filter { it.frontmatter.category != MemoryVaultCategory.SENSITIVE }
+        }
+        val searched = if (q.isBlank()) {
+            visible
+        } else {
+            visible.filter { file ->
+                humanizeMemoryTitle(file).lowercase().contains(q) ||
+                    file.relativePath.lowercase().contains(q) ||
+                    file.frontmatter.description.lowercase().contains(q) ||
+                    file.lines.any { cleanFactBulletText(it.text).lowercase().contains(q) }
+            }
+        }
+        if (sortByRecent) {
+            searched.sortedByDescending { it.lastModifiedMs }
+        } else {
+            searched.sortedBy { humanizeMemoryTitle(it).lowercase(Locale.getDefault()) }
+        }
+    }
+
+    val sectionGroups = remember(filteredFiles) {
+        listOf(
+            "You" to filteredFiles.filter {
+                it.frontmatter.category == MemoryVaultCategory.PROFILE ||
+                    it.frontmatter.category == MemoryVaultCategory.PREFERENCES
+            },
+            "Topics" to filteredFiles.filter {
+                it.frontmatter.category == MemoryVaultCategory.TOPICS ||
+                    it.frontmatter.category == MemoryVaultCategory.SENSITIVE
+            },
+            "Areas" to filteredFiles.filter { it.frontmatter.category == MemoryVaultCategory.AREAS },
+            "People" to filteredFiles.filter { it.frontmatter.category == MemoryVaultCategory.PEOPLE }
+        ).filter { (_, items) -> items.isNotEmpty() }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(pageBackdropBg)
     ) {
-        // Scrollable Mac / Apple inset grouped content (zero bottom occlusion)
         CompositionLocalProvider(LocalBackdrop provides null) {
             Box(
                 modifier = Modifier
@@ -546,7 +565,7 @@ fun MemoryVaultScreen(
                                 Icon(Icons.Outlined.Lock, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(36.dp))
                                 Text("Memory locked", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "Authenticate with biometrics or passcode to view saved memories.",
+                                    "Authenticate with biometrics or passcode to view memory files.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = scheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -570,518 +589,147 @@ fun MemoryVaultScreen(
                             start = 20.dp,
                             end = 20.dp,
                             top = topBarInset,
-                            bottom = navBottomPadding + 32.dp
+                            bottom = navBottomPadding + 96.dp
                         )
                     ) {
-                        // Large title + Inline Apple Search pill (zero floating text collision)
-                        item(key = "memory_header_and_search") {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                LargePageTitle(
-                                    title = "Memory",
-                                    collapseProgress = collapseProgress,
-                                    subtitle = "${v2Stats.fileCount} ${if (v2Stats.fileCount == 1) "file" else "files"} · ${formatMemoryBytes(v2Stats.totalBytes)}"
-                                )
-                                InlineAppleSearchField(
-                                    query = searchQuery,
-                                    onQueryChange = { viewModel.setSearchQuery(it) },
-                                    isGlass = isGlass
-                                )
-                            }
+                        item(key = "memory_large_title") {
+                            LargePageTitle(
+                                title = "Memory files",
+                                collapseProgress = collapseProgress
+                            )
                         }
 
-                        // Live search matches when searching
-                        if (q.isNotBlank()) {
-                            val matchingLines = v2Files.flatMap { file ->
-                                file.lines
-                                    .map { cleanMemoryDisplayText(it.text) }
-                                    .filter {
-                                        it.isNotBlank() && (
-                                            it.lowercase().contains(q) ||
-                                                file.frontmatter.title.lowercase().contains(q) ||
-                                                file.relativePath.lowercase().contains(q)
-                                            )
-                                    }
-                                    .map { line -> file to line }
-                            }.take(15)
-
-                            item(key = "search_results_v2") {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    AppleMemoryGroupHeader("Matches")
-                                    AppleMemorySectionCard(isGlass = isGlass) {
-                                        if (matchingLines.isEmpty() && filteredNotes.isEmpty()) {
-                                            Text(
-                                                "No matching memories or notes",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = scheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(16.dp)
-                                            )
-                                        } else {
-                                            matchingLines.forEachIndexed { idx, (file, cleanLine) ->
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clickable { inspectingFilePath = file.relativePath }
-                                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                                ) {
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(cleanLine, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                                        Text("${file.frontmatter.title} · ${file.relativePath}", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-                                                    }
-                                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = scheme.onSurfaceVariant)
-                                                }
-                                                if (idx < matchingLines.lastIndex || filteredNotes.isNotEmpty()) {
-                                                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp), color = scheme.outlineVariant.copy(alpha = 0.25f))
-                                                }
-                                            }
-                                            filteredNotes.take(10).forEachIndexed { idx, note ->
-                                                AppleNoteRow(note = note, onClick = { onNoteClick(note.id, note.noteType) })
-                                                if (idx < minOf(9, filteredNotes.lastIndex)) {
-                                                    HorizontalDivider(modifier = Modifier.padding(start = 64.dp), color = scheme.outlineVariant.copy(alpha = 0.25f))
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 1. Primary Memory switch card
-                        item(key = "memory_toggle_group") {
-                            AppleMemorySectionCard(isGlass = isGlass) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 58.dp)
-                                        .clickable {
-                                            haptics.selection()
-                                            viewModel.setGlobalMemoryEnabled(!isGlobalMemoryEnabled)
-                                        }
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text("Memory", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = scheme.onSurface)
-                                        Text(
-                                            text = if (isGlobalMemoryEnabled) "Remembers preferences & context across chats" else "Paused — BIT won't read or write memory files",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = scheme.onSurfaceVariant
-                                        )
-                                    }
-                                    BitSwitch(
-                                        checked = isGlobalMemoryEnabled,
-                                        onCheckedChange = { viewModel.setGlobalMemoryEnabled(it) }
-                                    )
-                                }
-                            }
-                        }
-
-                        // 2. MEMORY.md — Always-loaded Claude Memory Index card
-                        item(key = "claude_memory_index_card") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                AppleMemoryGroupHeader("Memory Index")
+                        if (sectionGroups.isEmpty()) {
+                            item(key = "memory_empty_state") {
                                 AppleMemorySectionCard(isGlass = isGlass) {
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable {
-                                                haptics.selection()
-                                                showMemoryIndexSheet = true
-                                            }
-                                            .padding(16.dp),
+                                            .padding(horizontal = 24.dp, vertical = 32.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = scheme.primaryContainer
-                                            ) {
-                                                Text(
-                                                    text = "MEMORY.md",
-                                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = MapleMonoFontFamily),
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = scheme.onPrimaryContainer,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                )
-                                            }
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = scheme.surfaceContainerHighest
-                                            ) {
-                                                Text(
-                                                    text = "Always loaded",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = scheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                                )
-                                            }
-                                            Spacer(Modifier.weight(1f))
-                                            Icon(
-                                                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                                contentDescription = "Inspect MEMORY.md",
-                                                tint = scheme.onSurfaceVariant
-                                            )
-                                        }
-
-                                        val indexPreviewLines = remember(v2IndexMarkdown) {
-                                            v2IndexMarkdown.lines()
-                                                .filter { it.startsWith("- ") }
-                                                .take(3)
-                                                .map { it.removePrefix("- ").trim() }
-                                        }
-                                        if (indexPreviewLines.isEmpty()) {
-                                            Text(
-                                                text = "Auto-generated entrypoint linking all User, Feedback, Project, and Reference memory files.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = scheme.onSurfaceVariant
-                                            )
-                                        } else {
-                                            indexPreviewLines.forEach { preview ->
-                                                Text(
-                                                    text = "• $preview",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = scheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 3. Claude Memory Files browser (shows real files & previews directly, no empty 0s bloat)
-                        item(key = "claude_memory_files_group") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "MEMORY FILES",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = scheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = "+ New file",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = scheme.primary,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                haptics.selection()
-                                                showCreateFileDialog = true
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    AppleFilterPill(
-                                        label = "All (${v2Files.size})",
-                                        selected = selectedCategoryFilter == null,
-                                        onClick = { selectedCategoryFilter = null }
-                                    )
-                                    availableCategories.forEach { cat ->
-                                        val count = v2Files.count { it.frontmatter.category == cat }
-                                        AppleFilterPill(
-                                            label = if (count > 0) "${cat.label} ($count)" else cat.label,
-                                            selected = selectedCategoryFilter == cat,
-                                            onClick = { selectedCategoryFilter = cat }
+                                        Text(
+                                            text = if (q.isNotBlank()) "No matching memory files" else "No memory files yet",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = scheme.onSurface
                                         )
-                                    }
-                                }
-
-                                AppleMemorySectionCard(isGlass = isGlass) {
-                                    if (displayedFiles.isEmpty()) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { showCreateFileDialog = true }
-                                                .padding(horizontal = 16.dp, vertical = 18.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(
-                                                    text = if (selectedCategoryFilter == null) "No memory files yet" else "No ${selectedCategoryFilter?.label} files yet",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = scheme.onSurface
-                                                )
-                                                Text(
-                                                    text = "Tap to create a markdown memory file or chat with BIT naturally.",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = scheme.onSurfaceVariant
-                                                )
-                                            }
-                                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = scheme.primary)
-                                        }
-                                    } else {
-                                        displayedFiles.forEachIndexed { idx, file ->
-                                            val iconTint = when (file.frontmatter.category) {
-                                                MemoryVaultCategory.PROFILE -> scheme.primary
-                                                MemoryVaultCategory.PREFERENCES -> scheme.tertiary
-                                                MemoryVaultCategory.AREAS -> scheme.secondary
-                                                MemoryVaultCategory.TOPICS -> ext.positive
-                                                MemoryVaultCategory.PEOPLE -> scheme.primary
-                                                MemoryVaultCategory.SENSITIVE -> scheme.error
-                                            }
-                                            ClaudeMemoryFileRow(
-                                                file = file,
-                                                icon = categoryIconFor(file.frontmatter.category),
-                                                iconTint = iconTint,
-                                                onClick = {
-                                                    haptics.selection()
-                                                    inspectingFilePath = file.relativePath
-                                                }
-                                            )
-                                            if (idx < displayedFiles.lastIndex) {
-                                                HorizontalDivider(
-                                                    modifier = Modifier.padding(start = 58.dp),
-                                                    color = scheme.outlineVariant.copy(alpha = 0.25f)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 4. RECENT (Quick Undo on latest edit)
-                        if (visibleRecent.isNotEmpty()) {
-                            item(key = "recent_memory_group") {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    AppleMemoryGroupHeader("Recent Activity")
-                                    AppleMemorySectionCard(isGlass = isGlass) {
-                                        visibleRecent.forEachIndexed { idx, rec ->
-                                            val isLatest = idx == 0
-                                            RecentMemoryRow(
-                                                record = rec,
-                                                showUndo = isLatest,
-                                                onUndo = {
-                                                    haptics.selection()
-                                                    viewModel.undoV2Change(rec.id)
-                                                }
-                                            )
-                                            if (idx < visibleRecent.lastIndex || (validRecent.size > 4 && !showAllRecent)) {
-                                                HorizontalDivider(
-                                                    modifier = Modifier.padding(start = 16.dp),
-                                                    color = scheme.outlineVariant.copy(alpha = 0.25f)
-                                                )
-                                            }
-                                        }
-                                        if (validRecent.size > 4 && !showAllRecent) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .defaultMinSize(minHeight = 46.dp)
-                                                    .clickable { showAllRecent = true }
-                                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text("See all", style = MaterialTheme.typography.bodyMedium, color = scheme.primary)
-                                                Text("${validRecent.size}", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 5. LIBRARY (Notes & Documents)
-                        item(key = "library_group") {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                AppleMemoryGroupHeader("Library")
-                                AppleMemorySectionCard(isGlass = isGlass) {
-                                    AppleMemoryNavRow(
-                                        icon = Icons.Outlined.BookmarkBorder,
-                                        iconTint = scheme.secondary,
-                                        title = "Notes",
-                                        trailingValue = if (myNotesCount > 0) "$myNotesCount" else null,
-                                        onClick = {
-                                            haptics.selection()
-                                            onNotesListClick()
-                                        }
-                                    )
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 56.dp),
-                                        color = scheme.outlineVariant.copy(alpha = 0.25f)
-                                    )
-                                    AppleMemoryNavRow(
-                                        icon = Icons.Outlined.Description,
-                                        iconTint = scheme.tertiary,
-                                        title = "Documents",
-                                        trailingValue = if (docsCount > 0) "$docsCount" else null,
-                                        onClick = {
-                                            haptics.selection()
-                                            showDocumentsSheet = true
-                                        }
-                                    )
-                                    if (legacyFactsCount > 0) {
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(start = 56.dp),
-                                            color = scheme.outlineVariant.copy(alpha = 0.25f)
+                                        Text(
+                                            text = if (q.isNotBlank()) {
+                                                "Try a different keyword or clear search."
+                                            } else {
+                                                "Facts you share with BIT appear here as editable markdown files."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = scheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center
                                         )
-                                        AppleMemoryNavRow(
-                                            icon = Icons.Outlined.Lightbulb,
-                                            iconTint = ext.positive,
-                                            title = "Saved facts & tasks",
-                                            trailingValue = "$legacyFactsCount",
+                                        Spacer(Modifier.height(4.dp))
+                                        TextButton(
                                             onClick = {
-                                                haptics.selection()
-                                                onAiMemoryListClick()
+                                                if (q.isNotBlank()) viewModel.setSearchQuery("")
+                                                else showCreateFileDialog = true
                                             }
-                                        )
+                                        ) {
+                                            Text(if (q.isNotBlank()) "Clear search" else "New memory file")
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            sectionGroups.forEach { (sectionTitle, filesInSection) ->
+                                item(key = "section_$sectionTitle") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        AppleMemoryGroupHeader(sectionTitle)
+                                        AppleMemorySectionCard(isGlass = isGlass) {
+                                            filesInSection.forEachIndexed { idx, file ->
+                                                ClaudeMemoryFileRow(
+                                                    file = file,
+                                                    onClick = {
+                                                        haptics.selection()
+                                                        inspectingFilePath = file.relativePath
+                                                    }
+                                                )
+                                                if (idx < filesInSection.lastIndex) {
+                                                    HorizontalDivider(
+                                                        modifier = Modifier.padding(start = 16.dp),
+                                                        color = scheme.outlineVariant.copy(alpha = 0.25f)
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        // 6. PRIVACY
-                        item(key = "privacy_group") {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                AppleMemoryGroupHeader("Privacy")
-                                AppleMemorySectionCard(isGlass = isGlass) {
-                                    AppleMemorySwitchRow(
-                                        icon = Icons.Outlined.Lock,
-                                        iconTint = scheme.primary,
-                                        title = "Biometric vault lock",
-                                        subtitle = "Require Face or fingerprint to open",
-                                        checked = biometricLockEnabled,
-                                        onCheckedChange = { viewModel.setBiometricLockEnabled(it) }
-                                    )
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 56.dp),
-                                        color = scheme.outlineVariant.copy(alpha = 0.25f)
-                                    )
-                                    AppleMemorySwitchRow(
-                                        icon = Icons.Outlined.Shield,
-                                        iconTint = scheme.tertiary,
-                                        title = "Sensitive topics",
-                                        subtitle = "Allow isolated health, finance, or legal notes",
-                                        checked = sensitiveConsentGranted,
-                                        onCheckedChange = { want ->
-                                            if (want && !sensitiveConsentGranted) showConsentConfirm = true
-                                            else viewModel.setSensitiveConsent(want)
-                                        }
-                                    )
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 56.dp),
-                                        color = scheme.outlineVariant.copy(alpha = 0.25f)
-                                    )
-                                    AppleMemorySwitchRow(
-                                        icon = Icons.Outlined.Visibility,
-                                        iconTint = ext.positive,
-                                        title = "Show when BIT remembers something",
-                                        subtitle = "Subtle inline note when a memory is updated",
-                                        checked = showRememberedActivity,
-                                        onCheckedChange = { viewModel.setShowRememberedActivity(it) }
-                                    )
-                                }
-                            }
-                        }
-
-                        // 7. MANAGE
-                        item(key = "manage_group") {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                AppleMemoryGroupHeader("Manage")
-                                AppleMemorySectionCard(isGlass = isGlass) {
-                                    AppleMemoryNavRow(
-                                        icon = Icons.Outlined.Archive,
-                                        iconTint = scheme.onSurfaceVariant,
-                                        title = "Export archive",
-                                        trailingValue = null,
-                                        onClick = { zipExportLauncher.launch("BIT_Memory_Vault_v2.zip") }
-                                    )
-                                    HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = scheme.outlineVariant.copy(alpha = 0.25f))
-                                    AppleMemoryNavRow(
-                                        icon = Icons.Outlined.Unarchive,
-                                        iconTint = scheme.onSurfaceVariant,
-                                        title = "Import archive",
-                                        trailingValue = null,
-                                        onClick = { zipImportLauncher.launch(arrayOf("application/zip", "application/octet-stream")) }
-                                    )
-                                    HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = scheme.outlineVariant.copy(alpha = 0.25f))
-                                    AppleMemoryNavRow(
-                                        icon = Icons.Outlined.Sync,
-                                        iconTint = scheme.onSurfaceVariant,
-                                        title = "Migrate legacy notes",
-                                        trailingValue = null,
-                                        onClick = { viewModel.previewLegacyMigration() }
-                                    )
-                                    HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = scheme.outlineVariant.copy(alpha = 0.25f))
-                                    AppleMemoryNavRow(
-                                        icon = TnIcons.Brain,
-                                        iconTint = scheme.onSurfaceVariant,
-                                        title = "Knowledge graph",
-                                        trailingValue = null,
-                                        onClick = {
-                                            val intent = Intent(context, RagActivity::class.java).apply {
-                                                putExtra(RagActivity.EXTRA_INITIAL_TAB, RagActivity.TAB_GRAPH)
-                                            }
-                                            context.startActivity(intent)
-                                        }
-                                    )
-                                    HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = scheme.outlineVariant.copy(alpha = 0.25f))
-                                    AppleMemoryNavRow(
-                                        icon = Icons.Outlined.Restore,
-                                        iconTint = scheme.onSurfaceVariant,
-                                        title = "Rebuild MEMORY.md & search index",
-                                        trailingValue = null,
-                                        onClick = { viewModel.rebuildV2DerivedIndex() }
-                                    )
-                                }
-                            }
-                        }
-
-                        // 8. FORGET EVERYTHING + footer
-                        item(key = "forget_everything_group") {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
+                        if (validRecent.isNotEmpty()) {
+                            item(key = "recent_changes_row") {
                                 AppleMemorySectionCard(isGlass = isGlass) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = 52.dp)
                                             .clickable {
-                                                haptics.action()
-                                                showForgetConfirm = true
+                                                haptics.selection()
+                                                showRecentChangesSheet = true
                                             }
-                                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        Text(
-                                            text = "Forget everything",
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = scheme.error
+                                        Icon(
+                                            imageVector = Icons.Outlined.Restore,
+                                            contentDescription = null,
+                                            tint = scheme.primary,
+                                            modifier = Modifier.size(18.dp)
                                         )
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "Recent changes",
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = scheme.onSurface
+                                            )
+                                            Text(
+                                                text = cleanMemoryDisplayText(validRecent.first().summary),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = scheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                haptics.selection()
+                                                viewModel.undoV2Change(validRecent.first().id)
+                                            }
+                                        ) {
+                                            Text("Undo", color = scheme.primary)
+                                        }
                                     }
                                 }
+                            }
+                        }
+
+                        item(key = "memory_footer") {
+                            val totalBytes = remember(filteredFiles) { filteredFiles.sumOf { it.byteSize } }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
                                 Text(
-                                    text = "${v2Stats.fileCount} files · ${v2Stats.totalBytes} bytes stored locally",
+                                    text = "${filteredFiles.size} ${if (filteredFiles.size == 1) "memory file" else "memory files"} · ${formatMemoryBytes(totalBytes)}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     color = scheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "Stored privately as markdown on this device",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant.copy(alpha = 0.78f)
                                 )
                             }
                         }
@@ -1090,11 +738,10 @@ fun MemoryVaultScreen(
             }
         }
 
-        // Top Floating Header with opaque-on-scroll Mac bar scrim + hairline separator (zero text bleed / double title)
+        // Top Floating Header (collapsed title fades in ONLY after scrolling past LargePageTitle)
         CompositionLocalProvider(LocalBackdrop provides vaultBackdrop) {
-            var showAddMenu by remember { mutableStateOf(false) }
             var showMoreMenu by remember { mutableStateOf(false) }
-            val headerBgAlpha = (collapseProgress * 1.4f).coerceIn(0f, 0.98f)
+            val headerBgAlpha = if (collapseProgress > 0.55f) ((collapseProgress - 0.55f) * 2.1f).coerceIn(0f, 0.96f) else 0f
 
             Column(
                 modifier = Modifier
@@ -1103,47 +750,18 @@ fun MemoryVaultScreen(
                     .background(pageBackdropBg.copy(alpha = headerBgAlpha))
             ) {
                 BitHeaderRow(
-                    title = "Memory",
+                    title = "Memory files",
                     titleAlpha = collapsedTitleAlpha,
                     onBack = onBackClick,
                     backIcon = TnIcons.ArrowLeft,
                     backdrop = vaultBackdrop,
                     actions = {
-                        Box {
-                            FloatingGlassCircleButton(
-                                icon = TnIcons.Plus,
-                                contentDescription = "Add memory",
-                                backdrop = vaultBackdrop,
-                                onClick = { showAddMenu = true }
-                            )
-                            DropdownMenu(
-                                expanded = showAddMenu,
-                                onDismissRequest = { showAddMenu = false },
-                                modifier = Modifier.background(scheme.surfaceContainer)
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("New memory file") },
-                                    onClick = {
-                                        showAddMenu = false
-                                        showCreateFileDialog = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("New note") },
-                                    onClick = {
-                                        showAddMenu = false
-                                        onNoteClick(null, "note")
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Import document") },
-                                    onClick = {
-                                        showAddMenu = false
-                                        docPickerLauncher.launch(documentMimeTypes)
-                                    }
-                                )
-                            }
-                        }
+                        FloatingGlassCircleButton(
+                            icon = TnIcons.Plus,
+                            contentDescription = "New memory file",
+                            backdrop = vaultBackdrop,
+                            onClick = { showCreateFileDialog = true }
+                        )
                         Spacer(Modifier.width(4.dp))
                         Box {
                             FloatingGlassCircleButton(
@@ -1158,6 +776,27 @@ fun MemoryVaultScreen(
                                 modifier = Modifier.background(scheme.surfaceContainer)
                             ) {
                                 DropdownMenuItem(
+                                    text = { Text("Sort: Alphabetical") },
+                                    trailingIcon = {
+                                        if (!sortByRecent) Icon(TnIcons.Check, contentDescription = null, tint = scheme.primary)
+                                    },
+                                    onClick = {
+                                        sortByRecent = false
+                                        showMoreMenu = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Sort: Recently updated") },
+                                    trailingIcon = {
+                                        if (sortByRecent) Icon(TnIcons.Check, contentDescription = null, tint = scheme.primary)
+                                    },
+                                    onClick = {
+                                        sortByRecent = true
+                                        showMoreMenu = false
+                                    }
+                                )
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                DropdownMenuItem(
                                     text = { Text("View MEMORY.md") },
                                     onClick = {
                                         showMoreMenu = false
@@ -1165,17 +804,41 @@ fun MemoryVaultScreen(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Backup & sync") },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        onBackupSettingsClick()
-                                    }
-                                )
-                                DropdownMenuItem(
                                     text = { Text("Import from another AI") },
                                     onClick = {
                                         showMoreMenu = false
                                         showImportDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export archive") },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        zipExportLauncher.launch("BIT_Memory_Vault_v2.zip")
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Import archive") },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        zipImportLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Knowledge graph") },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        val intent = Intent(context, RagActivity::class.java).apply {
+                                            putExtra(RagActivity.EXTRA_INITIAL_TAB, RagActivity.TAB_GRAPH)
+                                        }
+                                        context.startActivity(intent)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Forget everything", color = scheme.error) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showForgetConfirm = true
                                     }
                                 )
                             }
@@ -1187,6 +850,69 @@ fun MemoryVaultScreen(
                         thickness = 0.5.dp,
                         color = scheme.outlineVariant.copy(alpha = 0.35f * collapsedTitleAlpha)
                     )
+                }
+            }
+        }
+
+        // Pinned bottom floating glass search pill
+        if (!biometricLockEnabled || unlocked) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+            ) {
+                CompositionLocalProvider(LocalBackdrop provides vaultBackdrop) {
+                    InlineAppleSearchField(
+                        query = searchQuery,
+                        onQueryChange = { viewModel.setSearchQuery(it) },
+                        isGlass = isGlass
+                    )
+                }
+            }
+        }
+
+        if (showRecentChangesSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showRecentChangesSheet = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = scheme.surfaceContainerLow
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Recent changes",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface
+                    )
+                    if (validRecent.isEmpty()) {
+                        Text(
+                            text = "No recent memory updates.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 16.dp)
+                        )
+                    } else {
+                        validRecent.take(20).forEach { rec ->
+                            RecentMemoryRow(
+                                record = rec,
+                                showUndo = true,
+                                onUndo = {
+                                    haptics.selection()
+                                    viewModel.undoV2Change(rec.id)
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1214,7 +940,7 @@ private fun InlineAppleSearchField(
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (query.isEmpty()) {
                     Text(
-                        text = "Search memory files, facts & notes",
+                        text = "Search memory files",
                         style = MaterialTheme.typography.bodyMedium,
                         color = scheme.onSurfaceVariant
                     )
@@ -1278,83 +1004,64 @@ private fun AppleFilterPill(
 @Composable
 private fun ClaudeMemoryFileRow(
     file: MemoryVaultFile,
-    icon: ImageVector,
-    iconTint: Color,
     onClick: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val lineCount = remember(file.lines) {
-        file.lines.count { cleanMemoryDisplayText(it.text).isNotBlank() }
+    val description = remember(file.lines, file.frontmatter.description) {
+        val summary = file.frontmatter.description.trim()
+        if (summary.isNotBlank()) summary
+        else {
+            file.lines
+                .map { cleanFactBulletText(it.text) }
+                .firstOrNull { it.isNotBlank() }
+                .orEmpty()
+        }
     }
-    val preview = remember(file.lines, file.frontmatter.description) {
-        val bullets = file.lines
-            .map { cleanMemoryDisplayText(it.text) }
-            .filter { it.isNotBlank() }
-            .take(2)
-        if (bullets.isNotEmpty()) bullets.joinToString(" · ") else file.frontmatter.description
-    }
+    val updatedLabel = remember(file.lastModifiedMs) { formatMemoryUpdatedDate(file.lastModifiedMs) }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 64.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(iconTint.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(17.dp))
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = file.frontmatter.title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = scheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = file.relativePath,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MapleMonoFontFamily),
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (preview.isNotBlank()) {
-                Text(
-                    text = preview,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        if (lineCount > 0) {
             Text(
-                text = "$lineCount",
-                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                color = scheme.onSurfaceVariant
+                text = humanizeMemoryTitle(file),
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            if (file.frontmatter.category == MemoryVaultCategory.SENSITIVE) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = "Sensitive memory",
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+        if (description.isNotBlank()) {
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = null,
-            tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
-            modifier = Modifier.size(20.dp)
+        Text(
+            text = updatedLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = scheme.onSurfaceVariant.copy(alpha = 0.8f)
         )
     }
 }

@@ -210,16 +210,11 @@ internal fun LazyListScope.ttsSettingsSection(
                         }
                     }
 
-                    Slider(
+                    com.bit.ui.components.BitSlider(
                         value = ttsSettings.speed,
                         onValueChange = { viewModel.updateSpeed((it * 20).roundToInt() / 20f) },
                         valueRange = 0.5f..2.0f,
-                        enabled = ttsModelLoaded,
-                        colors = SliderDefaults.colors(
-                            thumbColor = MaterialTheme.colorScheme.primary,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = Glass.Border
-                        )
+                        enabled = ttsModelLoaded
                     )
 
                     Row(
@@ -311,16 +306,11 @@ internal fun LazyListScope.sttSettingsSection(
                         }
                     }
 
-                    Slider(
+                    com.bit.ui.components.BitSlider(
                         value = sttThreads.toFloat(),
                         onValueChange = { viewModel.setSttThreads(it.roundToInt()) },
                         valueRange = 1f..4f,
-                        steps = 2,
-                        colors = SliderDefaults.colors(
-                            thumbColor = MaterialTheme.colorScheme.primary,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = Glass.Border
-                        )
+                        steps = 2
                     )
                 }
 

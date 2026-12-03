@@ -387,6 +387,17 @@ fun ActionToggleButton(
         checkedContentColor = MaterialTheme.colorScheme.onPrimary
     )
 ) {
+    if (com.bit.ui.theme.LocalDesignStyle.current == com.bit.ui.theme.DesignStyle.LIQUID_GLASS) {
+        LiquidGlassCircleToggle(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            icon = icon,
+            contentDescription = contentDescription,
+            modifier = modifier,
+            enabled = enabled
+        )
+        return
+    }
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
     FilledIconToggleButton(
         checked = checked,

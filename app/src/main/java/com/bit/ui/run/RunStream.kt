@@ -281,10 +281,10 @@ fun RunStreamRow(
                 onSkip = callbacks.onSkipStep
             )
             is RunStreamItem.Approval -> StreamApprovalRow(item = item, callbacks = callbacks)
-            is RunStreamItem.Summary -> StreamSummaryRow(
-                item = item,
+            is RunStreamItem.Summary -> CollapsedRunActivityTray(
+                summary = item,
                 isExpanded = isExpanded,
-                onToggle = callbacks.onToggleExpand,
+                isLiveRun = false,
                 callbacks = callbacks
             )
             is RunStreamItem.Divider -> Unit
@@ -400,15 +400,43 @@ private fun VerbCrossfade(
 }
 
 @Composable
+internal fun ActiveStepAvatarIndicator(
+    visible: Boolean,
+    expression: com.bit.ui.bitbot.BitExpression = com.bit.ui.bitbot.BitExpression.Working,
+    avatarState: com.bit.ui.bitbot.AvatarState = com.bit.ui.bitbot.AvatarState.Thinking
+) {
+    val avatarPrefs = com.bit.ui.theme.LocalAvatarPrefs.current
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+    AnimatedVisibility(
+        visible = visible && avatarPrefs.showWhileWorking,
+        enter = if (reduceMotion) EnterTransition.None else fadeIn(tween(150)),
+        exit = if (reduceMotion) ExitTransition.None else fadeOut(tween(150))
+    ) {
+        com.bit.ui.bitbot.CustomizableBitAvatar(
+            expression = expression,
+            avatarState = avatarState,
+            size = 24.dp,
+            contentDescription = null
+        )
+    }
+}
+
+@Composable
 private fun StreamStartingRow(item: RunStreamItem.Starting) {
     val scheme = MaterialTheme.colorScheme
     val secondary = accessibleSecondaryColor()
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 36.dp),
-        contentAlignment = Alignment.CenterStart
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        ActiveStepAvatarIndicator(
+            visible = true,
+            expression = com.bit.ui.bitbot.BitExpression.Thinking,
+            avatarState = com.bit.ui.bitbot.AvatarState.Thinking
+        )
         ShimmerText(
             text = item.label,
             style = MaterialTheme.typography.bodyMedium,
@@ -451,6 +479,11 @@ private fun StreamThinkingRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            ActiveStepAvatarIndicator(
+                visible = item.isStreaming,
+                expression = com.bit.ui.bitbot.BitExpression.Working,
+                avatarState = com.bit.ui.bitbot.AvatarState.Thinking
+            )
             VerbCrossfade(
                 verb = verb,
                 isLive = item.isStreaming,
@@ -711,6 +744,17 @@ private fun StreamActionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val activeActionState = when (item.kind) {
+                ActionKind.FileRead -> com.bit.ui.bitbot.AvatarState.Reading
+                ActionKind.Web, ActionKind.Search -> com.bit.ui.bitbot.AvatarState.Searching
+                ActionKind.FileEdit -> com.bit.ui.bitbot.AvatarState.Writing
+                else -> com.bit.ui.bitbot.AvatarState.Running
+            }
+            ActiveStepAvatarIndicator(
+                visible = isRunning,
+                expression = com.bit.ui.bitbot.BitExpression.Working,
+                avatarState = activeActionState
+            )
             VerbCrossfade(
                 verb = verbLabel,
                 isLive = isRunning,
@@ -848,6 +892,11 @@ private fun StreamActionGroupRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            ActiveStepAvatarIndicator(
+                visible = isRunning,
+                expression = com.bit.ui.bitbot.BitExpression.Working,
+                avatarState = com.bit.ui.bitbot.AvatarState.Running
+            )
             VerbCrossfade(
                 verb = verbPart,
                 isLive = isRunning,
@@ -988,6 +1037,11 @@ private fun StreamEditGroupRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            ActiveStepAvatarIndicator(
+                visible = isRunning,
+                expression = com.bit.ui.bitbot.BitExpression.Working,
+                avatarState = com.bit.ui.bitbot.AvatarState.Writing
+            )
             VerbCrossfade(
                 verb = if (isRunning) "Editing ›" else "Edited ${item.edits.size} files ›",
                 isLive = isRunning,
@@ -1063,6 +1117,11 @@ private fun StreamEditRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            ActiveStepAvatarIndicator(
+                visible = isRunning,
+                expression = com.bit.ui.bitbot.BitExpression.Working,
+                avatarState = com.bit.ui.bitbot.AvatarState.Writing
+            )
             VerbCrossfade(
                 verb = verb,
                 isLive = isRunning,
@@ -1446,8 +1505,8 @@ private fun TodoStepRow(
 }
 
 /**
- * Hairline Sub-agent card (`surfaceContainerLowest`, `1.dp` `outlineVariant`, `24.dp` corners).
- * Leading `10.dp` pulsing `primary` dot (`outline` done, `error` failed), task title, status, chevron.
+ * Plain sub-agent row in the run stream: 24 dp child avatar (unique shape + color),
+ * name, live status line ("Researching, 12 s" / "Done" / "Failed"), and chevron.
  */
 @Composable
 private fun StreamSubAgentCard(
@@ -1456,75 +1515,70 @@ private fun StreamSubAgentCard(
 ) {
     val scheme = MaterialTheme.colorScheme
     val secondary = accessibleSecondaryColor()
-    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
-
-    val pulseAlphaState = if (item.status == SubagentRunStatus.Running && !reduceMotion) {
-        val transition = rememberInfiniteTransition(label = "subagent_dot")
-        transition.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-            label = "dot_alpha"
+    val basePrefs = com.bit.ui.theme.LocalAvatarPrefs.current
+    val childPrefs = remember(basePrefs, item.shapeId, item.colorId) {
+        basePrefs.copy(
+            shapeId = item.shapeId,
+            colorId = item.colorId
         )
-    } else null
-
-    val dotBaseColor = when (item.status) {
-        SubagentRunStatus.Running -> scheme.primary
-        SubagentRunStatus.Done -> scheme.outline
-        SubagentRunStatus.Failed -> scheme.error
     }
+    val roleVerb = item.role.trim().takeIf { it.isNotBlank() }
+        ?.replaceFirstChar { it.uppercase() }
+        ?: "Working"
     val statusText = when (item.status) {
-        SubagentRunStatus.Running -> if (item.elapsedSec >= 1L) "Running ${item.elapsedSec}s" else "Running"
+        SubagentRunStatus.Running -> if (item.elapsedSec >= 1L) "$roleVerb, ${item.elapsedSec} s" else roleVerb
         SubagentRunStatus.Done -> "Done"
         SubagentRunStatus.Failed -> "Failed"
     }
+    val childExpression = when (item.status) {
+        SubagentRunStatus.Running -> com.bit.ui.bitbot.BitExpression.Working
+        SubagentRunStatus.Done -> com.bit.ui.bitbot.BitExpression.Success
+        SubagentRunStatus.Failed -> com.bit.ui.bitbot.BitExpression.Error
+    }
+    val childAvatarState = when (item.status) {
+        SubagentRunStatus.Running -> com.bit.ui.bitbot.AvatarState.Thinking
+        SubagentRunStatus.Done -> com.bit.ui.bitbot.AvatarState.Success
+        SubagentRunStatus.Failed -> com.bit.ui.bitbot.AvatarState.Error
+    }
 
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(CardCornerRadius),
-        color = scheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, scheme.outlineVariant),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
+            .heightIn(min = 48.dp)
+            .clip(MaterialTheme.shapes.small)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .graphicsLayer { alpha = pulseAlphaState?.value ?: 1f }
-                    .clip(CircleShape)
-                    .background(dotBaseColor)
+        com.bit.ui.bitbot.CustomizableBitAvatar(
+            expression = childExpression,
+            avatarState = childAvatarState,
+            prefsOverride = childPrefs,
+            size = 24.dp,
+            contentDescription = "${item.title} avatar"
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = scheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (item.status == SubagentRunStatus.Failed) scheme.error else secondary
-                )
-            }
-            Icon(
-                imageVector = TnIcons.ChevronRight,
-                contentDescription = "Open sub-agent session",
-                tint = secondary,
-                modifier = Modifier.size(18.dp)
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (item.status == SubagentRunStatus.Failed) scheme.error else secondary
             )
         }
+        Icon(
+            imageVector = TnIcons.ChevronRight,
+            contentDescription = "Open sub-agent session",
+            tint = secondary,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 
@@ -2326,13 +2380,6 @@ private fun StreamSummaryRow(
     val scheme = MaterialTheme.colorScheme
     val ext = MaterialTheme.extendedColors
     val secondary = accessibleSecondaryColor()
-    val haptics = com.bit.ui.theme.LocalBitHaptics.current
-
-    androidx.compose.runtime.LaunchedEffect(item.id, item.wasStopped) {
-        if (!item.wasStopped) {
-            haptics.success()
-        }
-    }
 
     val statsText = buildString {
         append(if (item.wasStopped) "Stopped after ${item.durationSec}s" else "Worked ${item.durationSec}s")

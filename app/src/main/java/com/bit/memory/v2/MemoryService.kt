@@ -178,6 +178,13 @@ class MemoryService private constructor(
         }
     }
 
+    /** Spec alias for [listFiles]. */
+    fun list(
+        category: MemoryVaultCategory? = null,
+        query: String? = null,
+        includeSensitive: Boolean = true
+    ): List<MemoryVaultFile> = listFiles(category = category, query = query, includeSensitive = includeSensitive)
+
     fun listFiles(
         category: MemoryVaultCategory? = null,
         query: String? = null,
@@ -417,19 +424,67 @@ class MemoryService private constructor(
         chatId: String? = null,
         projectId: String? = null,
         isIncognito: Boolean = false,
-        isUserManualEdit: Boolean = false
+        isUserManualEdit: Boolean = false,
+        rawUserMessage: String? = null
     ): MemoryWriteOutcome {
-        val norm = normalizeRelativePath(relativePath)
-            ?: return MemoryWriteOutcome.Rejected("invalid_path", "Invalid path '$relativePath'.")
-        val cleanLine = line.trim().removePrefix("- ").trim()
-        if (cleanLine.isBlank()) {
+        val rawCandidate = line.trim().removePrefix("- ").removePrefix("* ").trim()
+        if (rawCandidate.isBlank()) {
             return MemoryWriteOutcome.Rejected("blank_line", "Cannot append an empty memory line.")
         }
-        val formattedLine = if (stated) {
-            if (cleanLine.startsWith("[stated]", ignoreCase = true)) "- $cleanLine" else "- [stated] $cleanLine"
-        } else {
-            "- $cleanLine"
+
+        val requestedNorm = normalizeRelativePath(relativePath)
+            ?: return MemoryWriteOutcome.Rejected("invalid_path", "Invalid path '$relativePath'.")
+
+        // Always enforce policy and privacy filters before normalization/rewriting
+        if (!isUserManualEdit) {
+            if (!policyProvider.isMemoryEnabled()) {
+                return MemoryWriteOutcome.Rejected("memory_disabled", "Memory is currently turned off in settings.")
+            }
+            if (isIncognito) {
+                return MemoryWriteOutcome.Rejected("incognito_chat", "Memories are never saved during private/incognito sessions.")
+            }
+            if (!projectId.isNullOrBlank() && projectId in policyProvider.optOutProjectIds()) {
+                return MemoryWriteOutcome.Rejected("project_opted_out", "Memory is opted out for this project.")
+            }
         }
+        val consentGranted = policyProvider.hasSensitiveConsent()
+        when (val verdict = MemoryPrivacyFilter.evaluate(rawCandidate, requestedNorm, consentGranted)) {
+            is MemoryPrivacyVerdict.BlockedNeverStore -> {
+                return MemoryWriteOutcome.Rejected(
+                    code = "privacy_blocked_${verdict.category}",
+                    message = verdict.reason,
+                    hint = "Remove sensitive credentials or secret tokens before saving."
+                )
+            }
+            is MemoryPrivacyVerdict.RequiresConsent -> {
+                return MemoryWriteOutcome.Rejected(
+                    code = "consent_required_${verdict.sensitiveCategory}",
+                    message = verdict.reason,
+                    hint = "Ask the user for one-time consent and store isolated inside sensitive/."
+                )
+            }
+            MemoryPrivacyVerdict.Allowed -> Unit
+        }
+
+        // Enforce deterministic Rules 1-5 for all non-INDEX memory writers
+        val normOutcome = if (!isUserManualEdit && requestedNorm != MEMORY_INDEX_FILE) {
+            MemoryNormalizer.normalizeCandidate(
+                rawCandidate = rawCandidate,
+                rawUserMessage = rawUserMessage,
+                targetRelativePath = requestedNorm
+            )
+        } else {
+            MemoryNormalizer.NormalizationOutcome.Accepted(rawCandidate.removePrefix("[stated]").trim(), requestedNorm)
+        }
+
+        val accepted = when (normOutcome) {
+            is MemoryNormalizer.NormalizationOutcome.Rejected ->
+                return MemoryWriteOutcome.Rejected(normOutcome.code, normOutcome.reason)
+            is MemoryNormalizer.NormalizationOutcome.Accepted -> normOutcome
+        }
+        val norm = normalizeRelativePath(accepted.suggestedPath) ?: requestedNorm
+
+        val formattedLine = if (stated) "- [stated] ${accepted.fact}" else "- ${accepted.fact}"
         val current = readFile(norm)
         if (current != null && expectedVersion != null && expectedVersion != current.versionToken) {
             return MemoryWriteOutcome.Conflict(
@@ -439,6 +494,42 @@ class MemoryService private constructor(
                 message = "Version mismatch while appending to '$norm'."
             )
         }
+
+        if (current != null && !isUserManualEdit) {
+            when (val mergePlan = MemoryNormalizer.planMerge(current.lines, accepted)) {
+                is MemoryNormalizer.MergePlan.NoOp -> {
+                    val noopChange = MemoryChangeRecord(
+                        id = UUID.randomUUID().toString(),
+                        timestampMs = System.currentTimeMillis(),
+                        relativePath = norm,
+                        action = "append",
+                        summary = "Already in $norm",
+                        beforeContent = current.rawMarkdown,
+                        afterContent = current.rawMarkdown,
+                        chatId = chatId
+                    )
+                    return MemoryWriteOutcome.Success(file = current, changeRecord = noopChange)
+                }
+                is MemoryNormalizer.MergePlan.Replace -> {
+                    val replacementLine = if (stated) "- [stated] ${mergePlan.updatedFact}" else "- ${mergePlan.updatedFact}"
+                    val lines = current.body.lines().toMutableList()
+                    if (mergePlan.existingLineIndex in lines.indices) {
+                        lines[mergePlan.existingLineIndex] = replacementLine
+                        return writeFile(
+                            relativePath = norm,
+                            bodyContent = lines.joinToString("\n").trimEnd(),
+                            expectedVersion = current.versionToken,
+                            chatId = chatId,
+                            projectId = projectId,
+                            isIncognito = isIncognito,
+                            isUserManualEdit = isUserManualEdit
+                        )
+                    }
+                }
+                is MemoryNormalizer.MergePlan.Append -> Unit
+            }
+        }
+
         val existingBody = current?.body?.trimEnd().orEmpty()
         // Dedup exact/case-insensitive line already present
         if (existingBody.lines().any { stripBulletPrefix(it).equals(stripBulletPrefix(formattedLine), ignoreCase = true) }) {

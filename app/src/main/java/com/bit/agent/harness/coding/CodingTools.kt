@@ -623,10 +623,10 @@ class GrepTool(
                     com.bit.agent.harness.tools.WorkspaceRipgrep.SearchOutcome.NoMatches -> emptyList()
                 }
                 return if (rgMatches.isEmpty()) {
-                    ToolObservation.warning(
-                        summary = "No matches found for pattern '$pattern'",
+                    ToolObservation.success(
+                        summary = "Found 0 matches for '$pattern'",
                         payload = "0 matches found across files. Try adjusting pattern or file extension filter.",
-                        recoveryHint = "Try a broader substring or use list_dir / glob to check files."
+                        executionTimeMs = System.currentTimeMillis() - startTime
                     )
                 } else {
                     ToolObservation.success(
@@ -675,10 +675,10 @@ class GrepTool(
             }
 
             if (matches.isEmpty()) {
-                ToolObservation.warning(
-                    summary = "No matches found for pattern '$pattern'",
+                ToolObservation.success(
+                    summary = "Found 0 matches for '$pattern'",
                     payload = "0 matches found across files. Try adjusting pattern or file extension filter.",
-                    recoveryHint = "Try a broader substring or use list_dir / glob to check files."
+                    executionTimeMs = System.currentTimeMillis() - startTime
                 )
             } else {
                 ToolObservation.success(
@@ -750,10 +750,10 @@ class GlobTool(
                     com.bit.agent.harness.tools.WorkspaceRipgrep.SearchOutcome.NoMatches -> emptyList()
                 }
                 return if (rgFiles.isEmpty()) {
-                    ToolObservation.warning(
-                        summary = "No files matched glob pattern '$pattern'",
+                    ToolObservation.success(
+                        summary = "Found 0 files matching '$pattern'",
                         payload = "0 files matched '$pattern'.",
-                        recoveryHint = "Try a broader pattern or check list_dir."
+                        executionTimeMs = System.currentTimeMillis() - startTime
                     )
                 } else {
                     ToolObservation.success(
@@ -785,10 +785,10 @@ class GlobTool(
                 }
 
             if (matchedFiles.isEmpty()) {
-                ToolObservation.warning(
-                    summary = "No files matched glob pattern '$pattern'",
+                ToolObservation.success(
+                    summary = "Found 0 files matching '$pattern'",
                     payload = "0 files matched '$pattern'.",
-                    recoveryHint = "Try a broader pattern or check list_dir."
+                    executionTimeMs = System.currentTimeMillis() - startTime
                 )
             } else {
                 ToolObservation.success(

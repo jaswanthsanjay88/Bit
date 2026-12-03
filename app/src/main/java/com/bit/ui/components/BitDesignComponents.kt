@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -77,6 +79,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -90,6 +93,7 @@ import com.bit.ui.theme.BitTheme
 import com.bit.ui.theme.ColorMode
 import com.bit.ui.theme.DesignStyle
 import com.bit.ui.theme.LocalBitHaptics
+import com.bit.ui.theme.LocalDarkMode
 import com.bit.ui.theme.LocalDesignStyle
 import com.bit.ui.theme.LocalMotionLevel
 import com.bit.ui.theme.MotionLevel
@@ -102,59 +106,118 @@ fun BitSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    val style = LocalDesignStyle.current
-    val motion = LocalMotionLevel.current
-    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion || motion == MotionLevel.REDUCED
-    val scheme = MaterialTheme.colorScheme
-    val ext = MaterialTheme.extendedColors
     val haptics = LocalBitHaptics.current
+    if (LocalDesignStyle.current == DesignStyle.MATERIAL) {
+        Switch(
+            checked = checked,
+            onCheckedChange = { next ->
+                if (enabled) {
+                    haptics.selection()
+                    onCheckedChange(next)
+                }
+            },
+            enabled = enabled,
+            modifier = modifier
+        )
+        return
+    }
 
-    val onTrackColor = if (style == DesignStyle.LIQUID_GLASS) ext.positive else scheme.primary
-    val offTrackFill = scheme.surfaceContainerHighest
-    val offBorderColor = scheme.outline
+    val backdrop = LocalBackdrop.current ?: remember { com.kyant.backdrop.backdrops.emptyBackdrop() }
 
-    val trackColor by animateColorAsState(
-        targetValue = if (checked) onTrackColor else offTrackFill,
-        animationSpec = if (reduceMotion) tween(0) else tween(180),
-        label = "bit_switch_track"
+    LiquidToggle(
+        selected = { checked },
+        onSelect = { next ->
+            if (enabled) {
+                haptics.selection()
+                onCheckedChange(next)
+            }
+        },
+        backdrop = backdrop,
+        enabled = enabled,
+        modifier = modifier
     )
+}
+
+/**
+ * Circular Apple Liquid Glass icon toggle button inspired by luminous additive glass discs
+ * (`0.34f` active / `0.18f` inactive disc alpha on dark, crisp tonal glass rim on light, `>= 48.dp` hit target).
+ */
+@Composable
+fun LiquidGlassCircleToggle(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    icon: ImageVector,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    visualSize: Dp = 36.dp,
+    backdrop: com.kyant.backdrop.Backdrop? = LocalBackdrop.current
+) {
+    val scheme = MaterialTheme.colorScheme
+    val isDark = LocalDarkMode.current
+    val isGlass = LocalDesignStyle.current == DesignStyle.LIQUID_GLASS
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+    val haptics = LocalBitHaptics.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    // Capsule: 52 x 32 dp. 2 dp inset all around => max thumb height/width <= 28 dp so it is never clipped.
-    val thumbDiameter by animateDpAsState(
+
+    val active = checked || loading
+    val discAlpha by animateFloatAsState(
         targetValue = when {
-            isPressed && checked -> 28.dp
-            checked -> 26.dp
-            isPressed -> 22.dp
-            else -> 18.dp
+            active && isDark -> 0.34f
+            isDark -> 0.18f
+            active -> 0.24f
+            else -> 0.12f
         },
-        animationSpec = if (reduceMotion) tween(0) else spring(dampingRatio = 0.78f, stiffness = 460f),
-        label = "bit_switch_thumb_size"
-    )
-    val thumbColor by animateColorAsState(
-        targetValue = if (checked) Color.White else scheme.outline,
         animationSpec = if (reduceMotion) tween(0) else tween(180),
-        label = "bit_switch_thumb_color"
+        label = "liquid_glass_toggle_disc"
     )
-    val thumbTopBottomPadding = (32.dp - thumbDiameter) / 2f
-    val thumbStartPadding = if (checked) {
-        52.dp - thumbDiameter - 3.dp
-    } else {
-        ((32.dp - thumbDiameter) / 2f).coerceAtLeast(2.dp)
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && !reduceMotion && enabled) 0.90f else 1f,
+        animationSpec = if (reduceMotion) tween(0) else spring(dampingRatio = 0.72f, stiffness = 500f),
+        label = "liquid_glass_toggle_scale"
+    )
+    val discColor = when {
+        !isGlass && active -> scheme.primaryContainer
+        !isGlass -> scheme.surfaceContainerHigh
+        isDark -> Color.White.copy(alpha = discAlpha)
+        active -> scheme.primary.copy(alpha = discAlpha)
+        else -> scheme.surfaceContainerHighest.copy(alpha = 0.78f)
     }
-    val animatedThumbX by animateDpAsState(
-        targetValue = thumbStartPadding,
-        animationSpec = if (reduceMotion) tween(0) else spring(dampingRatio = 0.78f, stiffness = 460f),
-        label = "bit_switch_thumb_x"
+    val tint by animateColorAsState(
+        targetValue = when {
+            !enabled -> scheme.onSurface.copy(alpha = 0.38f)
+            !isGlass && active -> scheme.onPrimaryContainer
+            isDark && active -> Color.White
+            isDark -> Color.White.copy(alpha = 0.78f)
+            active -> scheme.primary
+            else -> scheme.onSurfaceVariant
+        },
+        animationSpec = if (reduceMotion) tween(0) else tween(160),
+        label = "liquid_glass_toggle_tint"
+    )
+    val rimBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color.White.copy(alpha = when {
+                active && isDark -> 0.56f
+                isDark -> 0.36f
+                else -> 0.72f
+            }),
+            if (active && !isDark) scheme.primary.copy(alpha = 0.35f)
+            else scheme.outlineVariant.copy(alpha = if (isDark) 0.16f else 0.30f)
+        )
     )
 
-    // 48 dp touch target wrapping the 52 x 32 dp visual capsule; 38% alpha when disabled.
     Box(
         modifier = modifier
-            .defaultMinSize(minWidth = 52.dp, minHeight = 48.dp)
-            .graphicsLayer { alpha = if (enabled) 1f else 0.38f }
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .clickable(
-                enabled = enabled,
+                enabled = enabled && !loading,
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Switch
@@ -163,40 +226,65 @@ fun BitSwitch(
                 onCheckedChange(!checked)
             }
             .semantics {
+                this.contentDescription = contentDescription
                 stateDescription = if (checked) "On" else "Off"
             },
         contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .size(width = 52.dp, height = 32.dp)
-                .clip(CircleShape)
-                .background(trackColor)
-                .then(
-                    if (!checked) Modifier.border(2.dp, offBorderColor, CircleShape)
-                    else Modifier
-                ),
-            contentAlignment = Alignment.TopStart
-        ) {
-            Box(
-                modifier = Modifier
-                    .offset(x = animatedThumbX, y = thumbTopBottomPadding)
-                    .size(thumbDiameter)
-                    .shadow(if (checked && enabled) 2.dp else 0.dp, CircleShape, clip = false)
-                    .clip(CircleShape)
-                    .background(thumbColor),
-                contentAlignment = Alignment.Center
+        if (isGlass && backdrop != null) {
+            GlassSurface(
+                shape = CircleShape,
+                backdrop = backdrop,
+                interactive = false,
+                tint = discColor,
+                elevation = GlassElevation.Low,
+                modifier = Modifier.size(visualSize)
             ) {
-                if (checked) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = null,
-                        tint = onTrackColor,
-                        modifier = Modifier.size(16.dp)
-                    )
+                Box(
+                    modifier = Modifier
+                        .size(visualSize)
+                        .clip(CircleShape)
+                        .background(discColor)
+                        .border(0.75.dp, rimBrush, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    ToggleGlyph(loading = loading, icon = icon, tint = tint)
                 }
             }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(visualSize)
+                    .clip(CircleShape)
+                    .background(discColor)
+                    .border(0.75.dp, rimBrush, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                ToggleGlyph(loading = loading, icon = icon, tint = tint)
+            }
         }
+    }
+}
+
+@Composable
+private fun ToggleGlyph(
+    loading: Boolean,
+    icon: ImageVector,
+    tint: Color
+) {
+    if (loading) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(16.dp),
+            color = tint,
+            strokeWidth = 1.7.dp
+        )
+    } else {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(19.dp)
+        )
     }
 }
 
@@ -206,17 +294,21 @@ fun BitSlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
-    steps: Int = 0
+    steps: Int = 0,
+    enabled: Boolean = true,
+    onValueChangeFinished: (() -> Unit)? = null
 ) {
     val style = LocalDesignStyle.current
     val scheme = MaterialTheme.colorScheme
 
     if (style == DesignStyle.MATERIAL) {
         Slider(
-            value = value,
+            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange,
             steps = steps,
+            enabled = enabled,
             colors = SliderDefaults.colors(
                 thumbColor = scheme.primary,
                 activeTrackColor = scheme.primary,
@@ -227,43 +319,20 @@ fun BitSlider(
         return
     }
 
-    val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f))
-        .coerceIn(0f, 1f)
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(36.dp),
-        contentAlignment = Alignment.CenterStart
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(4.dp)
-                .clip(CircleShape)
-                .background(scheme.outlineVariant.copy(alpha = 0.6f))
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(fraction)
-                .height(4.dp)
-                .clip(CircleShape)
-                .background(scheme.primary)
-        )
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            valueRange = valueRange,
-            steps = steps,
-            colors = SliderDefaults.colors(
-                thumbColor = scheme.surfaceContainerLowest,
-                activeTrackColor = Color.Transparent,
-                inactiveTrackColor = Color.Transparent,
-                activeTickColor = Color.Transparent,
-                inactiveTickColor = Color.Transparent
-            ),
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
+    val backdrop = LocalBackdrop.current ?: remember { com.kyant.backdrop.backdrops.emptyBackdrop() }
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val visibilityThreshold = (span / 200f).coerceIn(0.001f, 0.5f)
+    LiquidSlider(
+        value = { value },
+        onValueChange = onValueChange,
+        valueRange = valueRange,
+        visibilityThreshold = visibilityThreshold,
+        backdrop = backdrop,
+        modifier = modifier,
+        steps = steps,
+        enabled = enabled,
+        onValueChangeFinished = onValueChangeFinished
+    )
 }
 
 @Composable

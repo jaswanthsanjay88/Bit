@@ -1,28 +1,20 @@
 package com.bit.ui.onboarding
 
 import android.os.Build
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,44 +24,46 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -77,26 +71,34 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bit.ui.bitbot.AvatarPalette
+import com.bit.ui.bitbot.AvatarShape
+import com.bit.ui.bitbot.AvatarShapeGeometry
+import com.bit.ui.components.BitLinearProgressIndicator
+import com.bit.ui.components.ContinuousRoundedShape
+import com.bit.ui.components.DesignTokens
 import com.bit.ui.components.GlassElevation
 import com.bit.ui.components.GlassSurface
 import com.bit.ui.components.LiquidToggle
 import com.bit.ui.components.LocalGlassAutoDegraded
 import com.bit.ui.motion.LocalBitMotionPolicy
+import com.bit.ui.theme.DesignStyle
 import com.bit.ui.theme.GlassEffectMode
 import com.bit.ui.theme.LocalBitHaptics
+import com.bit.ui.theme.LocalDesignStyle
 import com.bit.ui.theme.LocalGlassEffectMode
-import com.bit.ui.theme.ManropeFontFamily
 import com.bit.ui.theme.OnboardingMotionTokens
+import com.bit.ui.theme.contrastRatio
 import com.kyant.backdrop.Backdrop
 
 enum class OnboardingGlassTier {
     /** API 33+: full Kyant AGSL lens refraction + blur + specular rim. */
     FULL_REFRACTION,
 
-    /** API 31–32 (or Reduced glass): blur + dark tint + 1dp rim stroke, no lens refraction. */
+    /** API 31-32 (or Reduced glass): blur + tint + rim stroke, no lens refraction. */
     BLUR_ONLY,
 
-    /** API < 31 (or Off / High Contrast): opaque tinted surface + 1dp rim stroke, no blur. */
+    /** API < 31 (or Off / High Contrast): opaque tinted surface + rim stroke, no blur. */
     OPAQUE_TINTED
 }
 
@@ -131,56 +133,97 @@ fun rememberOnboardingGlassTier(): OnboardingGlassTier {
     }
 }
 
-private val CardShape = RoundedCornerShape(28.dp)
-private val ControlRowShape = RoundedCornerShape(24.dp)
+private val ChoiceCardShape = ContinuousRoundedShape(20.dp)
+private val StripShape = ContinuousRoundedShape(24.dp)
 
 @Composable
-fun OnboardingBackButton(
+fun OnboardingHeroBackButton(
     onClick: () -> Unit,
     backdrop: Backdrop?,
-    palette: OnboardingPalette,
+    contentTint: Color,
+    containerTint: Color,
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalBitHaptics.current
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+    val isGlassStyle = LocalDesignStyle.current == DesignStyle.LIQUID_GLASS
     val tier = rememberOnboardingGlassTier()
+    val scheme = MaterialTheme.colorScheme
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && !reduceMotion) OnboardingMotionTokens.GlassPressScale else 1f,
+        animationSpec = if (reduceMotion) tween(80) else OnboardingMotionTokens.glassPressSpring(),
+        label = "onb_back_scale"
+    )
+
     Box(
         modifier = modifier
-            .size(48.dp),
+            .size(48.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
         contentAlignment = Alignment.Center
     ) {
-        GlassSurface(
-            shape = CircleShape,
-            backdrop = backdrop,
-            tint = palette.glassSurfaceScrim,
-            interactive = true,
-            onClick = {
-                haptics.onboardingSelection()
-                onClick()
-            },
-            elevation = GlassElevation.Low,
-            blurRadius = 18.dp,
-            refractionHeight = if (tier == OnboardingGlassTier.FULL_REFRACTION) 8.dp else 0.dp,
-            surfaceAlphaOverride = palette.glassSurfaceScrim.alpha,
-            rimStrokeColor = palette.glassBorderSubtle,
-            rimStrokeWidth = 1.dp,
-            opaqueFallbackColor = palette.glassSurfaceScrim.compositeOver(palette.canvasBackground),
-            pressScaleOverride = OnboardingMotionTokens.PressScale,
-            pressDurationMs = OnboardingMotionTokens.PressDurationMs,
-            modifier = Modifier
-                .size(44.dp)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = "Back"
+        if (isGlassStyle) {
+            val rimAlpha = if (isPressed) 0.42f else 0.20f
+            GlassSurface(
+                shape = CircleShape,
+                backdrop = backdrop,
+                tint = containerTint,
+                interactive = true,
+                onClick = {
+                    haptics.selection()
+                    onClick()
+                },
+                elevation = GlassElevation.Low,
+                blurRadius = 18.dp,
+                refractionHeight = if (tier == OnboardingGlassTier.FULL_REFRACTION) 8.dp else 0.dp,
+                surfaceAlphaOverride = 0.46f,
+                rimStrokeColor = scheme.outlineVariant.copy(alpha = rimAlpha),
+                rimStrokeWidth = 1.dp,
+                opaqueFallbackColor = containerTint,
+                pressScaleOverride = OnboardingMotionTokens.GlassPressScale,
+                pressDurationMs = 110,
+                modifier = Modifier
+                    .size(44.dp)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "Back"
+                    }
+            ) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = null,
+                        tint = contentTint,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
+            }
+        } else {
+            FilledTonalIconButton(
+                onClick = {
+                    haptics.selection()
+                    onClick()
+                },
+                interactionSource = interactionSource,
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = containerTint.copy(alpha = 0.85f),
+                    contentColor = contentTint
+                ),
+                modifier = Modifier
+                    .size(44.dp)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "Back"
+                    }
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = null,
-                    tint = palette.textPrimary,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -189,949 +232,743 @@ fun OnboardingBackButton(
 }
 
 @Composable
-fun OnboardingProgressPill(
-    activeSegmentIndex: Int,
-    segmentCount: Int = 3,
+fun OnboardingStepSegmentCapsule(
+    currentStep: Int,
+    totalSteps: Int,
     backdrop: Backdrop?,
-    palette: OnboardingPalette,
+    containerTint: Color,
+    activeTint: Color,
+    inactiveTint: Color,
     modifier: Modifier = Modifier
 ) {
-    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+    val isGlassStyle = LocalDesignStyle.current == DesignStyle.LIQUID_GLASS
     val tier = rememberOnboardingGlassTier()
-    val clampedIndex = activeSegmentIndex.coerceIn(0, (segmentCount - 1).coerceAtLeast(0))
+    val scheme = MaterialTheme.colorScheme
+    val clampedStep = currentStep.coerceIn(1, totalSteps)
 
-    GlassSurface(
-        shape = CircleShape,
-        backdrop = backdrop,
-        tint = palette.glassSurfaceScrim,
-        elevation = GlassElevation.Low,
-        blurRadius = 18.dp,
-        refractionHeight = if (tier == OnboardingGlassTier.FULL_REFRACTION) 6.dp else 0.dp,
-        surfaceAlphaOverride = palette.glassSurfaceScrim.alpha,
-        rimStrokeColor = palette.glassBorderSubtle,
-        rimStrokeWidth = 1.dp,
-        opaqueFallbackColor = palette.glassSurfaceScrim.compositeOver(palette.canvasBackground),
-        modifier = modifier
-            .height(28.dp)
-            .semantics {
-                contentDescription = "Step ${clampedIndex + 1} of $segmentCount"
-            }
-    ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .padding(4.dp)
-                .fillMaxSize()
+    val segmentsContent: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            val totalW = maxWidth
-            val gap = 4.dp
-            val segW = (totalW - gap * (segmentCount - 1)) / segmentCount
-            val targetOffset = (segW + gap) * clampedIndex
-            val animatedOffset by animateDpAsState(
-                targetValue = targetOffset,
-                animationSpec = if (reduceMotion) {
-                    tween(OnboardingMotionTokens.ReducedMotionFadeMs)
-                } else {
-                    OnboardingMotionTokens.stageSpring()
-                },
-                label = "progress_pill_slide"
-            )
-
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(gap),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                repeat(segmentCount) { idx ->
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .background(
-                                if (idx < clampedIndex) palette.accentPrimary.copy(alpha = 0.28f)
-                                else Color.White.copy(alpha = 0.10f)
-                            )
-                    )
-                }
+            for (idx in 1..totalSteps) {
+                val isFilled = idx <= clampedStep
+                val segColor by animateColorAsState(
+                    targetValue = if (isFilled) activeTint else inactiveTint,
+                    animationSpec = tween(200),
+                    label = "seg_color_$idx"
+                )
+                Box(
+                    modifier = Modifier
+                        .width(24.dp)
+                        .height(3.dp)
+                        .clip(DesignTokens.CapsuleShape)
+                        .background(segColor)
+                )
             }
+        }
+    }
 
-            // Liquid active thumb sliding across segments
-            Box(
-                modifier = Modifier
-                    .offset(x = animatedOffset)
-                    .width(segW)
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(palette.accentPrimary)
-                    .border(0.75.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-            )
+    if (isGlassStyle) {
+        GlassSurface(
+            shape = DesignTokens.CapsuleShape,
+            backdrop = backdrop,
+            tint = containerTint,
+            elevation = GlassElevation.Low,
+            blurRadius = 18.dp,
+            refractionHeight = if (tier == OnboardingGlassTier.FULL_REFRACTION) 6.dp else 0.dp,
+            surfaceAlphaOverride = 0.42f,
+            rimStrokeColor = scheme.outlineVariant.copy(alpha = 0.24f),
+            rimStrokeWidth = 1.dp,
+            opaqueFallbackColor = containerTint,
+            modifier = modifier
+        ) {
+            segmentsContent()
+        }
+    } else {
+        Surface(
+            shape = DesignTokens.CapsuleShape,
+            color = scheme.surfaceContainerHigh.copy(alpha = 0.88f),
+            border = BorderStroke(0.5.dp, scheme.outlineVariant.copy(alpha = 0.35f)),
+            modifier = modifier
+        ) {
+            segmentsContent()
         }
     }
 }
 
-/**
- * Primary 56dp capsule CTA tinted with the active theme's light tonal role (`ctaTint`)
- * paired with a verified >= 4.5:1 dark label (`ctaLabelColor`) and white specular rim.
- * Supports non-greyed glass progress fill (`gateProgress`) for private model gating.
- */
 @Composable
-fun OnboardingPrimaryCtaPill(
+fun OnboardingGlassPrimaryButton(
     text: String,
-    onClick: () -> Unit,
     backdrop: Backdrop?,
-    palette: OnboardingPalette,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    gateProgress: Float? = null
+    onClick: () -> Unit,
+    isSuccessMoment: Boolean = false,
+    onPressChange: (Boolean) -> Unit = {},
+    modifier: Modifier = Modifier
 ) {
-    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
-    val tier = rememberOnboardingGlassTier()
+    val scheme = MaterialTheme.colorScheme
     val haptics = LocalBitHaptics.current
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+    val isGlassStyle = LocalDesignStyle.current == DesignStyle.LIQUID_GLASS
+    val tier = rememberOnboardingGlassTier()
+
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-
-    val pressScale by animateFloatAsState(
-        targetValue = if (enabled && isPressed && !reduceMotion) OnboardingMotionTokens.PressScale else 1f,
-        animationSpec = tween(if (reduceMotion) OnboardingMotionTokens.ReducedMotionFadeMs else OnboardingMotionTokens.PressDurationMs),
-        label = "cta_press_scale"
-    )
-
-    val isGating = gateProgress != null && !enabled
-    val animatedFill by animateFloatAsState(
-        targetValue = if (isGating) gateProgress.coerceIn(0f, 1f) else 1f,
-        animationSpec = if (reduceMotion) tween(OnboardingMotionTokens.ReducedMotionFadeMs) else OnboardingMotionTokens.stageSpring(),
-        label = "cta_gate_fill"
-    )
-
-    val baseTint = if (isGating) palette.glassSurfaceScrim else palette.ctaTint
-    val baseAlpha = if (isGating) palette.glassSurfaceScrim.alpha else palette.ctaGlassAlpha
-    val opaqueFallback = if (isGating) {
-        palette.glassSurfaceScrim.compositeOver(palette.canvasBackground)
-    } else {
-        palette.ctaCompositeOverCanvas
+    LaunchedEffect(isPressed) {
+        onPressChange(isPressed)
     }
 
-    GlassSurface(
-        shape = CircleShape,
-        backdrop = backdrop,
-        tint = baseTint,
-        elevation = GlassElevation.High,
-        blurRadius = 22.dp,
-        refractionHeight = if (tier == OnboardingGlassTier.FULL_REFRACTION) 12.dp else 0.dp,
-        surfaceAlphaOverride = baseAlpha,
-        rimStrokeColor = if (isGating) palette.glassSpecularRim.copy(alpha = 0.22f) else palette.glassSpecularRim,
-        rimStrokeWidth = 1.dp,
-        opaqueFallbackColor = opaqueFallback,
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && !reduceMotion) OnboardingMotionTokens.GlassPressScale else 1f,
+        animationSpec = if (reduceMotion) tween(80) else OnboardingMotionTokens.glassPressSpring(),
+        label = "onb_primary_scale"
+    )
+
+    val fillColor = scheme.primary
+    val labelColor = remember(fillColor, scheme.onPrimary) {
+        if (contrastRatio(scheme.onPrimary, fillColor) >= 4.5f) {
+            scheme.onPrimary
+        } else {
+            val whiteRatio = contrastRatio(Color.White, fillColor)
+            val blackRatio = contrastRatio(Color.Black, fillColor)
+            if (whiteRatio >= blackRatio) Color.White else Color.Black
+        }
+    }
+
+    val performClick = {
+        if (isSuccessMoment) haptics.success() else haptics.action()
+        onClick()
+    }
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+    ) {
+        if (isGlassStyle) {
+            val rimAlpha = if (isPressed) 0.52f else 0.24f
+            GlassSurface(
+                shape = DesignTokens.CapsuleShape,
+                backdrop = backdrop,
+                tint = fillColor,
+                interactive = true,
+                onClick = performClick,
+                elevation = GlassElevation.High,
+                blurRadius = 20.dp,
+                refractionHeight = if (tier == OnboardingGlassTier.FULL_REFRACTION) 10.dp else 0.dp,
+                surfaceAlphaOverride = if (isPressed) 0.96f else 0.90f,
+                rimStrokeColor = scheme.onPrimary.copy(alpha = rimAlpha),
+                rimStrokeWidth = 1.dp,
+                opaqueFallbackColor = fillColor,
+                pressScaleOverride = OnboardingMotionTokens.GlassPressScale,
+                pressDurationMs = 110,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = labelColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        } else {
+            Button(
+                onClick = performClick,
+                interactionSource = interactionSource,
+                shape = DesignTokens.CapsuleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = fillColor,
+                    contentColor = labelColor
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+            ) {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun OnboardingModeChoiceCard(
+    title: String,
+    description: String,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    onPressChange: (Boolean) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalBitHaptics.current
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    LaunchedEffect(isPressed) {
+        onPressChange(isPressed)
+    }
+
+    val borderWidth by animateDpAsState(
+        targetValue = if (isSelected) 2.dp else 1.dp,
+        animationSpec = tween(if (reduceMotion) 80 else 180),
+        label = "mode_card_border"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.45f),
+        animationSpec = tween(if (reduceMotion) 80 else 180),
+        label = "mode_card_border_color"
+    )
+    val checkScale by animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0.6f,
+        animationSpec = if (reduceMotion) tween(80) else OnboardingMotionTokens.selectSpring(),
+        label = "mode_check_scale"
+    )
+    val checkAlpha by animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0f,
+        animationSpec = tween(if (reduceMotion) 80 else 160),
+        label = "mode_check_alpha"
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && !reduceMotion) 0.985f else 1f,
+        animationSpec = tween(100),
+        label = "mode_press_scale"
+    )
+
+    Surface(
+        shape = ChoiceCardShape,
+        color = scheme.surfaceContainer,
+        border = BorderStroke(borderWidth, borderColor),
+        modifier = modifier
+            .fillMaxWidth()
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
             }
-            .clip(CircleShape)
+            .clip(ChoiceCardShape)
             .clickable(
                 interactionSource = interactionSource,
-                indication = null,
-                enabled = enabled,
-                onClick = {
-                    haptics.onboardingSelection()
-                    onClick()
-                }
-            )
-            .semantics {
-                role = Role.Button
-                contentDescription = text
-            }
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isGating) {
-                // Determinate liquid fill sweep inside glass CTA capsule while waiting on local model
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .drawWithContent {
-                            val fillW = size.width * animatedFill
-                            if (fillW > 0f) {
-                                drawRect(
-                                    color = palette.ctaTint.copy(alpha = palette.ctaGlassAlpha),
-                                    size = Size(fillW, size.height)
-                                )
-                            }
-                        }
-                )
-                // White text visible over unfilled dark glass right half
-                Text(
-                    text = text,
-                    fontFamily = ManropeFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .padding(horizontal = 20.dp, vertical = 14.dp)
-                        .drawWithContent {
-                            val split = size.width * animatedFill
-                            clipRect(left = split.coerceAtMost(size.width)) {
-                                this@drawWithContent.drawContent()
-                            }
-                        }
-                )
-                // Dark label visible over bright filled left portion
-                Text(
-                    text = text,
-                    fontFamily = ManropeFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    color = palette.ctaLabelColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .padding(horizontal = 20.dp, vertical = 14.dp)
-                        .drawWithContent {
-                            val split = size.width * animatedFill
-                            clipRect(right = split.coerceAtLeast(0f)) {
-                                this@drawWithContent.drawContent()
-                            }
-                        }
-                )
-            } else {
-                AnimatedContent(
-                    targetState = text,
-                    transitionSpec = {
-                        val dur = OnboardingMotionTokens.ReducedMotionFadeMs
-                        fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
-                    },
-                    label = "cta_label"
-                ) { labelText ->
-                    Text(
-                        text = labelText,
-                        fontFamily = ManropeFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = palette.ctaLabelColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Quiet secondary text action (never competing visually with the primary glass capsule CTA).
- */
-@Composable
-fun OnboardingQuietSecondaryAction(
-    text: String,
-    onClick: () -> Unit,
-    palette: OnboardingPalette,
-    modifier: Modifier = Modifier
-) {
-    val haptics = LocalBitHaptics.current
-    Box(
-        modifier = modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(CircleShape)
-            .clickable {
-                haptics.onboardingSelection()
-                onClick()
-            }
-            .padding(horizontal = 20.dp, vertical = 12.dp)
-            .semantics {
-                role = Role.Button
-                contentDescription = text
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            fontFamily = ManropeFontFamily,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 15.sp,
-            color = palette.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-/**
- * Mode choice glass card (`28dp` radius, scale `1.02` when selected, stronger lens + rim,
- * 200ms drawn stroke checkmark, zero text under 14sp).
- */
-@Composable
-fun OnboardingModeCard(
-    title: String,
-    description: String,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    backdrop: Backdrop?,
-    palette: OnboardingPalette,
-    modifier: Modifier = Modifier,
-    recommendedBadge: String? = null
-) {
-    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
-    val tier = rememberOnboardingGlassTier()
-    val haptics = LocalBitHaptics.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-
-    val selectScale by animateFloatAsState(
-        targetValue = when {
-            isPressed && !reduceMotion -> OnboardingMotionTokens.PressScale
-            isSelected && !reduceMotion -> OnboardingMotionTokens.SelectScale
-            else -> 1f
-        },
-        animationSpec = when {
-            reduceMotion -> tween(OnboardingMotionTokens.ReducedMotionFadeMs)
-            isPressed -> tween(OnboardingMotionTokens.PressDurationMs)
-            else -> OnboardingMotionTokens.selectSpring()
-        },
-        label = "mode_card_scale"
-    )
-    val checkProgress by animateFloatAsState(
-        targetValue = if (isSelected) 1f else 0f,
-        animationSpec = tween(
-            durationMillis = if (reduceMotion) OnboardingMotionTokens.ReducedMotionFadeMs else OnboardingMotionTokens.CheckStrokeMs,
-            easing = OnboardingMotionTokens.EnterEasing
-        ),
-        label = "mode_check_draw"
-    )
-    val cardRim by animateColorAsState(
-        targetValue = if (isSelected) palette.accentPrimary.copy(alpha = 0.80f) else palette.glassBorderSubtle,
-        animationSpec = tween(OnboardingMotionTokens.ReducedMotionFadeMs),
-        label = "mode_card_rim"
-    )
-
-    val scrimTint = if (isSelected) palette.glassSelectedScrim else palette.glassSurfaceScrim
-
-    GlassSurface(
-        shape = CardShape,
-        backdrop = backdrop,
-        tint = scrimTint,
-        elevation = if (isSelected) GlassElevation.High else GlassElevation.Low,
-        blurRadius = 22.dp,
-        refractionHeight = when {
-            tier != OnboardingGlassTier.FULL_REFRACTION -> 0.dp
-            isSelected -> 14.dp
-            else -> 8.dp
-        },
-        surfaceAlphaOverride = scrimTint.alpha,
-        rimStrokeColor = cardRim,
-        rimStrokeWidth = if (isSelected) 1.25.dp else 1.dp,
-        opaqueFallbackColor = scrimTint.compositeOver(palette.canvasBackground),
-        modifier = modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = selectScale
-                scaleY = selectScale
-            }
-            .clip(CardShape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = {
-                    haptics.onboardingSelection()
-                    onClick()
-                }
-            )
-            .semantics {
+                indication = androidx.compose.material3.ripple(),
                 role = Role.RadioButton
+            ) {
+                haptics.action()
+                onSelect()
+            }
+            .semantics(mergeDescendants = true) {
                 selected = isSelected
             }
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
+                .defaultMinSize(minHeight = 72.dp)
+                .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = title,
-                        fontFamily = ManropeFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 18.sp,
-                        color = palette.textPrimary
-                    )
-                    if (!recommendedBadge.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(palette.accentPrimary.copy(alpha = if (isSelected) 0.18f else 0.12f))
-                                .padding(horizontal = 10.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = recommendedBadge,
-                                fontFamily = ManropeFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                color = palette.textPrimary,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                    color = scheme.onSurface
+                )
                 Text(
                     text = description,
-                    fontFamily = ManropeFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 15.sp,
-                    color = palette.textSecondary,
-                    lineHeight = 20.sp
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Normal),
+                    color = scheme.onSurfaceVariant
                 )
             }
 
-            OnboardingAnimatedCheckCircle(
-                checkProgress = { checkProgress },
-                accentColor = palette.accentPrimary,
-                checkmarkInk = palette.ctaLabelColor,
-                inactiveBorderColor = palette.glassBorderSubtle
-            )
-        }
-    }
-}
-
-@Composable
-fun OnboardingAnimatedCheckCircle(
-    checkProgress: () -> Float,
-    accentColor: Color,
-    checkmarkInk: Color,
-    inactiveBorderColor: Color,
-    modifier: Modifier = Modifier
-) {
-    val checkPath = remember { Path() }
-    Canvas(modifier = modifier.size(26.dp)) {
-        val prog = checkProgress().coerceIn(0f, 1f)
-        val strokeW = 2.dp.toPx()
-        val r = (size.minDimension - strokeW) * 0.5f
-
-        drawCircle(
-            color = lerp(Color.Transparent, accentColor, prog),
-            radius = r,
-            center = center
-        )
-        drawCircle(
-            color = lerp(inactiveBorderColor, accentColor, prog),
-            radius = r,
-            center = center,
-            style = Stroke(width = 1.5.dp.toPx())
-        )
-
-        if (prog > 0.02f) {
-            // Two-segment checkmark drawn cleanly 0..0.45 and 0.45..1.0
-            val p1 = Offset(size.width * 0.28f, size.height * 0.52f)
-            val p2 = Offset(size.width * 0.45f, size.height * 0.68f)
-            val p3 = Offset(size.width * 0.74f, size.height * 0.34f)
-            checkPath.rewind()
-            checkPath.moveTo(p1.x, p1.y)
-            val leg1 = (prog / 0.42f).coerceIn(0f, 1f)
-            val curMid = Offset(
-                p1.x + (p2.x - p1.x) * leg1,
-                p1.y + (p2.y - p1.y) * leg1
-            )
-            checkPath.lineTo(curMid.x, curMid.y)
-            if (prog > 0.42f) {
-                val leg2 = ((prog - 0.42f) / 0.58f).coerceIn(0f, 1f)
-                val curEnd = Offset(
-                    p2.x + (p3.x - p2.x) * leg2,
-                    p2.y + (p3.y - p2.y) * leg2
-                )
-                checkPath.lineTo(curEnd.x, curEnd.y)
-            }
-            drawPath(
-                path = checkPath,
-                color = checkmarkInk.copy(alpha = prog.coerceIn(0f, 1f)),
-                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
-        }
-    }
-}
-
-data class OnboardingSetupDetailRow(
-    val title: String,
-    val technicalDetail: String,
-    val progress: Float,
-    val isDone: Boolean,
-    val isFailed: Boolean = false
-)
-
-/**
- * Persistent background install status glass capsule (`Setting up BIT · 23%` / `Setup paused · Retry`).
- * Expands on tap into a frosted glass details panel with plain-language items and an optional
- * "Details" toggle hiding technical names + one-time "Wait for Wi-Fi" offer on metered networks.
- */
-@Composable
-fun OnboardingStatusCapsule(
-    combinedProgress: Float,
-    isDone: Boolean,
-    isFailed: Boolean,
-    isWaitingForWifi: Boolean,
-    showMeteredOffer: Boolean,
-    isExpanded: Boolean,
-    showTechnicalDetails: Boolean,
-    rows: List<OnboardingSetupDetailRow>,
-    onToggleExpand: () -> Unit,
-    onRetry: () -> Unit,
-    onToggleTechnicalDetails: () -> Unit,
-    onWaitForWifi: () -> Unit,
-    onDownloadNow: () -> Unit,
-    backdrop: Backdrop?,
-    palette: OnboardingPalette,
-    modifier: Modifier = Modifier
-) {
-    val tier = rememberOnboardingGlassTier()
-    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
-    val haptics = LocalBitHaptics.current
-    val pct = (combinedProgress.coerceIn(0f, 1f) * 100).toInt()
-    val animatedArc by animateFloatAsState(
-        targetValue = combinedProgress.coerceIn(0f, 1f),
-        animationSpec = if (reduceMotion) tween(OnboardingMotionTokens.ReducedMotionFadeMs) else OnboardingMotionTokens.stageSpring(),
-        label = "status_capsule_arc"
-    )
-
-    val statusText = when {
-        isFailed -> "Setup paused · Retry"
-        isWaitingForWifi -> "Waiting for Wi-Fi"
-        isDone -> "BIT is ready"
-        else -> "Setting up BIT · $pct%"
-    }
-    val ringAccent = if (isFailed) palette.errorTint else palette.accentPrimary
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        GlassSurface(
-            shape = CircleShape,
-            backdrop = backdrop,
-            tint = palette.glassSurfaceScrim,
-            elevation = GlassElevation.Low,
-            blurRadius = 18.dp,
-            refractionHeight = if (tier == OnboardingGlassTier.FULL_REFRACTION) 8.dp else 0.dp,
-            surfaceAlphaOverride = palette.glassSurfaceScrim.alpha,
-            rimStrokeColor = if (isFailed) palette.errorTint.copy(alpha = 0.65f) else palette.glassBorderSubtle,
-            rimStrokeWidth = 1.dp,
-            opaqueFallbackColor = palette.glassSurfaceScrim.compositeOver(palette.canvasBackground),
-            interactive = true,
-            onClick = {
-                haptics.onboardingSelection()
-                if (isFailed && !isExpanded) onRetry() else onToggleExpand()
-            },
-            pressScaleOverride = OnboardingMotionTokens.PressScale,
-            pressDurationMs = OnboardingMotionTokens.PressDurationMs,
-            modifier = Modifier
-                .defaultMinSize(minHeight = 48.dp)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = "$statusText. Tap for setup details"
-                }
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Canvas(modifier = Modifier.size(18.dp)) {
-                    val stroke = 2.2.dp.toPx()
-                    drawArc(
-                        color = Color.White.copy(alpha = 0.16f),
-                        startAngle = -90f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        style = Stroke(stroke, cap = StrokeCap.Round)
-                    )
-                    drawArc(
-                        color = ringAccent,
-                        startAngle = -90f,
-                        sweepAngle = 360f * if (isDone) 1f else animatedArc.coerceAtLeast(0.06f),
-                        useCenter = false,
-                        style = Stroke(stroke, cap = StrokeCap.Round)
-                    )
-                }
-
-                Text(
-                    text = statusText,
-                    fontFamily = ManropeFontFamily,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }
-                )
-
-                Icon(
-                    imageVector = when {
-                        isFailed -> Icons.Rounded.Refresh
-                        isExpanded -> Icons.Rounded.ExpandLess
-                        else -> Icons.Rounded.ExpandMore
-                    },
-                    contentDescription = null,
-                    tint = palette.textSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-
-        if (showMeteredOffer && !isWaitingForWifi) {
-            Row(
+            Box(
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
+                    .size(24.dp)
                     .clip(CircleShape)
-                    .clickable {
-                        haptics.onboardingSelection()
-                        onWaitForWifi()
-                    }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .border(
+                        width = if (isSelected) 0.dp else 1.5.dp,
+                        color = if (isSelected) Color.Transparent else scheme.outline,
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Wifi,
-                    contentDescription = null,
-                    tint = palette.accentPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "Large setup on mobile data · Wait for Wi-Fi",
-                    fontFamily = ManropeFontFamily,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp,
-                    color = palette.textSecondary
-                )
+                if (checkAlpha > 0.02f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = checkScale
+                                scaleY = checkScale
+                                alpha = checkAlpha
+                            }
+                            .background(scheme.primary, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = if (isSelected) "Selected" else null,
+                            tint = scheme.onPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
             }
         }
+    }
+}
 
-        AnimatedVisibility(
-            visible = isExpanded,
-            enter = if (reduceMotion) fadeIn(tween(OnboardingMotionTokens.ReducedMotionFadeMs)) else {
-                fadeIn(tween(OnboardingMotionTokens.SwapInDurationMs, easing = OnboardingMotionTokens.EnterEasing)) +
-                    expandVertically(OnboardingMotionTokens.stageSpring())
-            },
-            exit = if (reduceMotion) fadeOut(tween(OnboardingMotionTokens.ReducedMotionFadeMs)) else {
-                fadeOut(tween(OnboardingMotionTokens.SwapOutDurationMs, easing = OnboardingMotionTokens.ExitEasing)) +
-                    shrinkVertically(OnboardingMotionTokens.stageSpring())
-            }
+@Composable
+fun OnboardingCustomizeGlassStrip(
+    selectedShapeId: String,
+    selectedColorId: String,
+    backdrop: Backdrop?,
+    onSelectShape: (String) -> Unit,
+    onSelectColor: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalBitHaptics.current
+    val isGlassStyle = LocalDesignStyle.current == DesignStyle.LIQUID_GLASS
+    val tier = rememberOnboardingGlassTier()
+
+    val stripBody: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            GlassSurface(
-                shape = CardShape,
-                backdrop = backdrop,
-                tint = palette.glassSurfaceScrim,
-                isSheet = true,
-                elevation = GlassElevation.High,
-                blurRadius = 24.dp,
-                refractionHeight = 0.dp,
-                surfaceAlphaOverride = 0.84f,
-                rimStrokeColor = palette.glassBorderSubtle,
-                rimStrokeWidth = 1.dp,
-                opaqueFallbackColor = palette.glassSurfaceScrim.compositeOver(palette.canvasBackground),
-                modifier = Modifier.fillMaxWidth()
+            // Row 1: 4 Shape tiles (Round, Squircle, Heart, Cloud)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    rows.forEach { row ->
-                        val rowPct = (row.progress.coerceIn(0f, 1f) * 100).toInt()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                AvatarShape.entries.forEach { shape ->
+                    val selectedTile = shape.id.equals(selectedShapeId, ignoreCase = true)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selectedTile) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            width = if (selectedTile) 2.dp else 0.5.dp,
+                            color = if (selectedTile) scheme.primary else scheme.outlineVariant.copy(alpha = 0.35f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                haptics.selection()
+                                onSelectShape(shape.id)
+                            }
+                            .semantics(mergeDescendants = true) {
+                                role = Role.RadioButton
+                                selected = selectedTile
+                                contentDescription = shape.label
+                            }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = row.title,
-                                    fontFamily = ManropeFontFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 15.sp,
-                                    color = palette.textPrimary
+                            val glyphPath = remember { androidx.compose.ui.graphics.Path() }
+                            val glyphTint = if (selectedTile) scheme.onPrimaryContainer else scheme.onSurfaceVariant
+                            Canvas(modifier = Modifier.size(18.dp)) {
+                                AvatarShapeGeometry.buildMorphPath(
+                                    from = shape,
+                                    to = shape,
+                                    t = 1f,
+                                    bounds = androidx.compose.ui.geometry.Rect(1f, 1f, size.width - 1f, size.height - 1f),
+                                    outPath = glyphPath
                                 )
-                                if (showTechnicalDetails) {
-                                    Text(
-                                        text = row.technicalDetail,
-                                        fontFamily = ManropeFontFamily,
-                                        fontWeight = FontWeight.Normal,
-                                        fontSize = 14.sp,
-                                        color = palette.textMuted
-                                    )
-                                }
+                                drawPath(path = glyphPath, color = glyphTint)
                             }
                             Text(
-                                text = when {
-                                    row.isFailed -> "Paused"
-                                    row.isDone -> "Ready"
-                                    else -> "$rowPct%"
-                                },
-                                fontFamily = ManropeFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                color = if (row.isFailed) palette.errorTint else palette.textSecondary
+                                text = shape.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selectedTile) FontWeight.Medium else FontWeight.Normal
+                                ),
+                                color = if (selectedTile) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
+                }
+            }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+            // Row 2: Color swatches (Theme + Default White + 10 vivid presets)
+            val colorEntries = remember(scheme.primary) {
+                buildList {
+                    add(Triple(AvatarPalette.ID_THEME, "Theme", scheme.primary))
+                    add(Triple(AvatarPalette.ID_WHITE, "Default", AvatarPalette.LogoLightInk))
+                    AvatarPalette.presets.forEach { preset ->
+                        add(Triple(preset.id, preset.label, preset.color))
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                colorEntries.forEach { (id, label, swatchColor) ->
+                    val isSelected = selectedColorId.equals(id, ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                haptics.selection()
+                                onSelectColor(id)
+                            }
+                            .semantics {
+                                role = Role.RadioButton
+                                selected = isSelected
+                                contentDescription = label
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
                         Box(
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .size(if (isSelected) 34.dp else 28.dp)
                                 .clip(CircleShape)
-                                .clickable {
-                                    haptics.onboardingSelection()
-                                    onToggleTechnicalDetails()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            contentAlignment = Alignment.Center
+                                .border(
+                                    width = if (isSelected) 2.5.dp else 1.dp,
+                                    color = if (isSelected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.6f),
+                                    shape = CircleShape
+                                )
+                                .padding(if (isSelected) 3.dp else 0.dp)
                         ) {
-                            Text(
-                                text = if (showTechnicalDetails) "Hide details" else "Details",
-                                fontFamily = ManropeFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                color = palette.accentPrimary
-                            )
-                        }
-                        if (isFailed || isWaitingForWifi) {
                             Box(
                                 modifier = Modifier
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .fillMaxSize()
                                     .clip(CircleShape)
-                                    .clickable {
-                                        haptics.onboardingSelection()
-                                        if (isWaitingForWifi) onDownloadNow() else onRetry()
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (isWaitingForWifi) "Download now" else "Retry setup",
-                                    fontFamily = ManropeFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
-                                    color = palette.accentPrimary
-                                )
-                            }
+                                    .background(swatchColor)
+                            )
                         }
                     }
                 }
             }
         }
     }
+
+    if (isGlassStyle) {
+        GlassSurface(
+            shape = StripShape,
+            backdrop = backdrop,
+            tint = scheme.surfaceContainerHigh,
+            elevation = GlassElevation.High,
+            blurRadius = 22.dp,
+            refractionHeight = if (tier == OnboardingGlassTier.FULL_REFRACTION) 10.dp else 0.dp,
+            surfaceAlphaOverride = 0.72f,
+            rimStrokeColor = scheme.outlineVariant.copy(alpha = 0.28f),
+            rimStrokeWidth = 1.dp,
+            opaqueFallbackColor = scheme.surfaceContainer,
+            modifier = modifier.fillMaxWidth()
+        ) {
+            stripBody()
+        }
+    } else {
+        Surface(
+            shape = StripShape,
+            color = scheme.surfaceContainer,
+            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+            modifier = modifier.fillMaxWidth()
+        ) {
+            stripBody()
+        }
+    }
 }
 
-enum class OnboardingPermissionStatus {
-    TOGGLE,
-    GRANTED,
-    DENIED
-}
-
-/**
- * Single glass permission row with liquid toggle morphing into an animated check on grant
- * or muted `"Off · enable in Settings"` state on denial.
- */
 @Composable
-fun OnboardingPermissionRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    isToggleOn: Boolean,
-    status: OnboardingPermissionStatus,
-    onToggleChange: (Boolean) -> Unit,
-    onOpenSettings: () -> Unit,
+fun OnboardingWifiConsentRow(
+    sizeLabel: String,
+    wifiOnlyEnabled: Boolean,
+    waitingForWifi: Boolean,
     backdrop: Backdrop?,
-    palette: OnboardingPalette,
+    onToggleWifiOnly: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val tier = rememberOnboardingGlassTier()
-    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+    val scheme = MaterialTheme.colorScheme
     val haptics = LocalBitHaptics.current
+    val isGlassStyle = LocalDesignStyle.current == DesignStyle.LIQUID_GLASS
 
-    val checkAnim by animateFloatAsState(
-        targetValue = if (status == OnboardingPermissionStatus.GRANTED) 1f else 0f,
-        animationSpec = tween(
-            durationMillis = if (reduceMotion) OnboardingMotionTokens.ReducedMotionFadeMs else OnboardingMotionTokens.CheckStrokeMs,
-            easing = OnboardingMotionTokens.EnterEasing
-        ),
-        label = "perm_check"
-    )
-
-    val displaySubtitle = if (status == OnboardingPermissionStatus.DENIED) {
-        "Off · enable in Settings"
-    } else {
-        subtitle
-    }
-    val rowAlpha = if (status == OnboardingPermissionStatus.DENIED) 0.72f else 1f
-
-    GlassSurface(
-        shape = ControlRowShape,
-        backdrop = backdrop,
-        tint = palette.glassSurfaceScrim,
-        elevation = GlassElevation.Low,
-        blurRadius = 20.dp,
-        refractionHeight = if (tier == OnboardingGlassTier.FULL_REFRACTION) 8.dp else 0.dp,
-        surfaceAlphaOverride = palette.glassSurfaceScrim.alpha,
-        rimStrokeColor = if (status == OnboardingPermissionStatus.GRANTED) {
-            palette.accentPrimary.copy(alpha = 0.55f)
-        } else {
-            palette.glassBorderSubtle
-        },
-        rimStrokeWidth = 1.dp,
-        opaqueFallbackColor = palette.glassSurfaceScrim.compositeOver(palette.canvasBackground),
+    Surface(
+        shape = ChoiceCardShape,
+        color = scheme.surfaceContainer,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.35f)),
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer { alpha = rowAlpha }
+            .clip(ChoiceCardShape)
+            .clickable {
+                haptics.selection()
+                onToggleWifiOnly(!wifiOnlyEnabled)
+            }
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 68.dp)
-                .then(
-                    if (status == OnboardingPermissionStatus.DENIED) {
-                        Modifier.clickable {
-                            haptics.onboardingSelection()
-                            onOpenSettings()
-                        }
-                    } else if (status == OnboardingPermissionStatus.TOGGLE) {
-                        Modifier.clickable {
-                            haptics.onboardingSelection()
-                            onToggleChange(!isToggleOn)
-                        }
-                    } else {
-                        Modifier
-                    }
-                )
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+                .defaultMinSize(minHeight = 56.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(palette.accentPrimary.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = palette.accentPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
+            Icon(
+                imageVector = Icons.Rounded.Wifi,
+                contentDescription = null,
+                tint = if (waitingForWifi) scheme.primary else scheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = title,
-                    fontFamily = ManropeFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp,
-                    color = palette.textPrimary
+                    text = "Download on Wi-Fi only",
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = scheme.onSurface
                 )
                 Text(
-                    text = displaySubtitle,
-                    fontFamily = ManropeFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 14.sp,
-                    color = if (status == OnboardingPermissionStatus.DENIED) palette.textMuted else palette.textSecondary,
-                    lineHeight = 19.sp
+                    text = if (waitingForWifi) "Waiting for Wi-Fi · $sizeLabel" else sizeLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
                 )
             }
+            if (isGlassStyle && backdrop != null) {
+                LiquidToggle(
+                    selected = { wifiOnlyEnabled },
+                    onSelect = {
+                        haptics.selection()
+                        onToggleWifiOnly(it)
+                    },
+                    backdrop = backdrop,
+                    accentColorOverride = scheme.primary
+                )
+            } else {
+                Switch(
+                    checked = wifiOnlyEnabled,
+                    onCheckedChange = {
+                        haptics.selection()
+                        onToggleWifiOnly(it)
+                    }
+                )
+            }
+        }
+    }
+}
 
-            AnimatedContent(
-                targetState = status,
-                transitionSpec = {
-                    val dur = OnboardingMotionTokens.ReducedMotionFadeMs
-                    if (reduceMotion) {
-                        fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
-                    } else {
-                        (fadeIn(tween(dur)) + scaleIn(initialScale = 0.85f, animationSpec = OnboardingMotionTokens.selectSpring())) togetherWith
-                            (fadeOut(tween(dur)) + scaleOut(targetScale = 0.85f, animationSpec = tween(dur)))
-                    }
-                },
-                label = "perm_trailing"
-            ) { state ->
-                when (state) {
-                    OnboardingPermissionStatus.TOGGLE -> {
-                        if (backdrop != null) {
-                            LiquidToggle(
-                                selected = { isToggleOn },
-                                onSelect = { checked ->
-                                    haptics.onboardingSelection()
-                                    onToggleChange(checked)
-                                },
-                                backdrop = backdrop,
-                                accentColorOverride = palette.accentPrimary,
-                                trackColorOverride = palette.glassBorderSubtle
-                            )
-                        } else {
-                            // Preview/test fallback when no stage backdrop is attached
-                            androidx.compose.material3.Switch(
-                                checked = isToggleOn,
-                                onCheckedChange = { checked ->
-                                    haptics.onboardingSelection()
-                                    onToggleChange(checked)
-                                }
-                            )
+@Composable
+fun OnboardingRecommendedModelCard(
+    model: RecommendedModelItem,
+    modelState: ModelSetupState,
+    waitingForWifi: Boolean,
+    onGetClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalBitHaptics.current
+    val isReady = modelState is ModelSetupState.Ready
+    val isDownloading = modelState is ModelSetupState.Downloading
+
+    Surface(
+        shape = ChoiceCardShape,
+        color = scheme.surfaceContainer,
+        border = BorderStroke(
+            width = if (isReady) 2.dp else 1.dp,
+            color = if (isReady) scheme.primary else scheme.outlineVariant.copy(alpha = 0.45f)
+        ),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = model.name,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                        color = scheme.onSurface
+                    )
+                    Text(
+                        text = "${model.size} · ${model.desc}",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Normal),
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+
+                when {
+                    isReady -> {
+                        Surface(
+                            shape = DesignTokens.CapsuleShape,
+                            color = scheme.primaryContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = scheme.onPrimaryContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Ready",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = scheme.onPrimaryContainer
+                                )
+                            }
                         }
                     }
-                    OnboardingPermissionStatus.GRANTED -> {
-                        Box(
-                            modifier = Modifier.size(48.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            OnboardingAnimatedCheckCircle(
-                                checkProgress = { checkAnim },
-                                accentColor = palette.accentPrimary,
-                                checkmarkInk = palette.ctaLabelColor,
-                                inactiveBorderColor = palette.glassBorderSubtle
-                            )
-                        }
+                    isDownloading -> {
+                        val pct = (modelState.progress.coerceIn(0f, 1f) * 100).toInt()
+                        Text(
+                            text = if (waitingForWifi) "Waiting for Wi-Fi" else "$pct%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = scheme.primary
+                        )
                     }
-                    OnboardingPermissionStatus.DENIED -> {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .border(1.dp, palette.glassBorderSubtle, CircleShape)
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                    else -> {
+                        Button(
+                            onClick = {
+                                haptics.action()
+                                onGetClick()
+                            },
+                            shape = DesignTokens.CapsuleShape,
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
-                            Text(
-                                text = "Settings",
-                                fontFamily = ManropeFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                color = palette.textPrimary
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
                             )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Get")
                         }
                     }
                 }
+            }
+
+            if (isDownloading) {
+                BitLinearProgressIndicator(
+                    progress = modelState.progress,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(DesignTokens.CapsuleShape)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OnboardingSetupDetailsSheet(
+    uiState: OnboardingUiState,
+    onDismiss: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = scheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Workspace components",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = scheme.onSurface
+            )
+            val rows = listOf(
+                Triple("Voice input (Whisper STT)", "On-device speech recognition", uiState.sttProgress),
+                Triple("Voice output (Piper TTS)", "Offline speech synthesis", uiState.ttsProgress),
+                Triple("Linux workspace & tools", "Alpine rootfs, Node, npm, Python, Git", uiState.workspaceProgress),
+                Triple("Android toolchain", "API 35 android.jar and Gradle", uiState.sdkProgress)
+            )
+            rows.forEach { (title, subtitle, prog) ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = scheme.onSurface
+                            )
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = if (prog >= 1f) "Ready" else "${(prog.coerceIn(0f, 1f) * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (prog >= 1f) scheme.primary else scheme.onSurfaceVariant
+                        )
+                    }
+                    BitLinearProgressIndicator(
+                        progress = prog,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(DesignTokens.CapsuleShape)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.align(Alignment.End)
+            ) {
+                Text("Close")
             }
         }
     }

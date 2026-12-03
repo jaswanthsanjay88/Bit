@@ -225,7 +225,7 @@ class MainActivity : ComponentActivity() {
                             if (skipOnboarding || onboardingComplete) {
                                 Screen.Chat.route
                             } else {
-                                Screen.OnboardingSetup.route
+                                Screen.OnboardingSetup.createRoute(replay = false)
                             }
                         }
                     } catch (t: Throwable) {
@@ -233,7 +233,7 @@ class MainActivity : ComponentActivity() {
                         Screen.Chat.route
                     }
                     targetDestination = destination
-                    if (destination == Screen.OnboardingSetup.route) {
+                    if (destination.startsWith("setup")) {
                         isFirstRunOnboarding = true
                     } else {
                         isAppReady = true
@@ -317,7 +317,9 @@ sealed class Screen(val route: String) {
     object Intro : Screen("intro")
     object Guide : Screen("guide")
     object Terms : Screen("terms")
-    object OnboardingSetup : Screen("setup")
+    object OnboardingSetup : Screen("setup?replay={replay}") {
+        fun createRoute(replay: Boolean = false) = "setup?replay=$replay"
+    }
 
     // Main app
     object Chat : Screen("chat")
@@ -484,7 +486,7 @@ fun AppNavigation(
                                     }
                                 } else {
                                     // New user: proceed to setup
-                                    navController.navigate(Screen.OnboardingSetup.route) {
+                                    navController.navigate(Screen.OnboardingSetup.createRoute(replay = false)) {
                                         popUpTo(Screen.Terms.route) { inclusive = true }
                                     }
                                 }
@@ -496,6 +498,12 @@ fun AppNavigation(
 
             composable(
                 route = Screen.OnboardingSetup.route,
+                arguments = listOf(
+                    androidx.navigation.navArgument("replay") {
+                        type = androidx.navigation.NavType.BoolType
+                        defaultValue = false
+                    }
+                ),
                 enterTransition = { EnterTransition.None },
                 exitTransition = {
                     fadeOut(
@@ -507,7 +515,9 @@ fun AppNavigation(
                 },
                 popEnterTransition = { EnterTransition.None },
                 popExitTransition = { ExitTransition.None }
-            ) {
+            ) { backStackEntry ->
+                val isReplay = backStackEntry.arguments?.getBoolean("replay") ?: false
+                val context = LocalContext.current
                 com.bit.ui.onboarding.OnboardingScreen(
                     onFinished = {
                         playOnboardingPayoff = true
@@ -515,7 +525,20 @@ fun AppNavigation(
                             popUpTo(0) { inclusive = true }
                         }
                     },
-                    onFirstFrameReady = onOnboardingFirstFrameReady
+                    onExitApp = {
+                        if (isReplay) {
+                            navController.popBackStack()
+                        } else {
+                            (context as? android.app.Activity)?.finish()
+                        }
+                    },
+                    onOpenModelStore = {
+                        navController.navigate("store?tab=models")
+                    },
+                    isReplay = isReplay,
+                    onFirstFrameReady = onOnboardingFirstFrameReady,
+                    sharedTransitionScope = this@SharedTransitionLayout,
+                    animatedVisibilityScope = this@composable
                 )
             }
 
@@ -527,6 +550,7 @@ fun AppNavigation(
                         fadeIn(
                             tween(
                                 durationMillis = com.bit.ui.theme.OnboardingMotionTokens.SwapInDurationMs,
+                                delayMillis = com.bit.ui.theme.OnboardingMotionTokens.SharedHeaderContentDelayMs,
                                 easing = com.bit.ui.theme.OnboardingMotionTokens.EnterEasing
                             )
                         )
@@ -627,7 +651,7 @@ fun AppNavigation(
                 }
             )
         ) { backStackEntry ->
-            val context = LocalContext.current
+            val settingsContext = LocalContext.current
             val initialCat = backStackEntry.arguments?.getString("category")
             SettingsScreen(
                 onNavigateBack = { navController.popBackStack() },
@@ -637,10 +661,18 @@ fun AppNavigation(
                 onNotesListClick = { navController.navigate(Screen.NotesList.route) },
                 onEmbeddingSetupClick = { navController.navigate(Screen.EmbeddingSetup.route) },
                 onNavigateToModelStore = { navController.navigate(Screen.Store.route) },
-                onDiagnosticsClick = { context.startActivity(Intent(context, DiagnosticsActivity::class.java)) },
+                onDiagnosticsClick = { settingsContext.startActivity(Intent(settingsContext, DiagnosticsActivity::class.java)) },
                 onCheckForUpdates = { navController.navigate(Screen.Update.route) },
                 onUsageClick = { navController.navigate(Screen.Usage.route) },
                 onLearnClick = { navController.navigate(Screen.Learn.createRoute()) },
+                onReplayWelcome = {
+                    scope.launch {
+                        SetupDataStore(settingsContext).resetForReplay()
+                        navController.navigate(Screen.OnboardingSetup.createRoute(replay = true)) {
+                            launchSingleTop = true
+                        }
+                    }
+                },
                 initialCategory = initialCat
             )
         }

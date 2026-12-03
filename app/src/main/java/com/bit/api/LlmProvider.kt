@@ -85,8 +85,78 @@ data class ToolParameters(
 data class ToolProperty(
     val type: String,
     val description: String,
-    val items: ToolProperty? = null
+    val items: ToolProperty? = null,
+    val properties: Map<String, ToolProperty>? = null,
+    val required: List<String>? = null
+) {
+    /** Ensures arrays always carry a valid `items` schema and sanitizes nested fields recursively. */
+    fun sanitized(): ToolProperty {
+        val cleanProps = properties?.mapValues { (_, child) -> child.sanitized() }
+        val cleanItems = items?.sanitized() ?: if (type.equals("array", ignoreCase = true)) {
+            ToolProperty(type = "string", description = "Item")
+        } else {
+            null
+        }
+        return copy(
+            items = cleanItems,
+            properties = cleanProps?.takeIf { it.isNotEmpty() },
+            required = required?.takeIf { it.isNotEmpty() }
+        )
+    }
+
+    /** Converts this property into a standard JSON Schema [JsonObject] for Anthropic/Gemini request builders. */
+    fun toSchemaJsonObject(requireObjectProperties: Boolean = false): JsonObject {
+        val clean = sanitized()
+        val propMap = linkedMapOf<String, kotlinx.serialization.json.JsonElement>(
+            "type" to kotlinx.serialization.json.JsonPrimitive(clean.type),
+            "description" to kotlinx.serialization.json.JsonPrimitive(clean.description)
+        )
+        if (clean.items != null) {
+            propMap["items"] = clean.items.toSchemaJsonObject(requireObjectProperties)
+        }
+        if (clean.type.equals("object", ignoreCase = true)) {
+            val childProps = clean.properties?.takeIf { it.isNotEmpty() } ?: if (requireObjectProperties) {
+                mapOf("value" to ToolProperty(type = "string", description = "Value"))
+            } else {
+                null
+            }
+            if (childProps != null) {
+                propMap["properties"] = JsonObject(
+                    childProps.mapValues { (_, child) -> child.toSchemaJsonObject(requireObjectProperties) }
+                )
+            }
+            clean.required?.takeIf { it.isNotEmpty() }?.let { reqs ->
+                propMap["required"] = kotlinx.serialization.json.JsonArray(
+                    reqs.map { kotlinx.serialization.json.JsonPrimitive(it) }
+                )
+            }
+        }
+        return JsonObject(propMap)
+    }
+}
+
+fun ToolDefinition.sanitized(): ToolDefinition = copy(
+    function = function.copy(
+        parameters = function.parameters.copy(
+            properties = function.parameters.properties.mapValues { (_, p) -> p.sanitized() }
+        )
+    )
 )
+
+fun ToolParameters.toSchemaJsonObject(requireObjectProperties: Boolean = false): JsonObject {
+    val cleanProps = properties.mapValues { (_, p) -> p.toSchemaJsonObject(requireObjectProperties) }
+    val validKeys = cleanProps.keys
+    val validRequired = required.filter { it in validKeys }
+    return JsonObject(
+        mapOf(
+            "type" to kotlinx.serialization.json.JsonPrimitive(type),
+            "properties" to JsonObject(cleanProps),
+            "required" to kotlinx.serialization.json.JsonArray(
+                validRequired.map { kotlinx.serialization.json.JsonPrimitive(it) }
+            )
+        )
+    )
+}
 
 @Serializable
 data class OpenAiChatRequest(

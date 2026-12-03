@@ -384,7 +384,7 @@ fun BenchmarkScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Switch(
+                                com.bit.ui.components.BitSwitch(
                                     checked = warmupEnabled,
                                     onCheckedChange = { warmupEnabled = it },
                                     enabled = !isRunning

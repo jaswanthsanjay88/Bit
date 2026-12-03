@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -34,7 +35,9 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import com.bit.ui.motion.LocalBitMotionPolicy
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -166,8 +169,7 @@ internal fun DrawScope.drawPointer(x: Float, y: Float, scale: Float) {
 
 /** Where the eyes look for the looping expressions (grid units). */
 private fun loopGaze(e: BitExpression, t: Float, phase: Float): Offset = when (e) {
-    BitExpression.Searching -> Offset(sin(t) * 14f, 0f)
-    BitExpression.Reading -> Offset(((phase * 3f) % 1f - 0.5f) * 26f + 6f, 5f)
+    BitExpression.Reading -> Offset(((phase * 3f) % 1f - 0.5f) * 26f + 6f, 0f)
     BitExpression.Browsing -> Offset(10f, 6f)
     else -> Offset.Zero
 }
@@ -199,19 +201,48 @@ fun BitBot(
     margin: Float = 0f,
     autoBlink: Boolean = true,
 ) {
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
     val face = rememberAnimatedFace(expression.face)
-    val body by animateColorAsState(tint ?: expression.tint ?: bodyColor, tween(300), label = "body")
+    val body by animateColorAsState(bodyColor, tween(if (reduceMotion) 80 else 300), label = "body")
     val glance by animateOffsetAsState(
         targetValue = if (gaze != null) Offset(gaze.x * 16f, gaze.y * 12f) else Offset.Zero,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 220f),
+        animationSpec = if (reduceMotion) tween(80) else spring(dampingRatio = 0.7f, stiffness = 220f),
         label = "gaze",
     )
 
+    val isThinking = expression == BitExpression.Thinking
+    val thinkingBodyAlpha = remember { Animatable(if (isThinking) 0f else 1f) }
+    val thinkingBodyScale = remember { Animatable(if (isThinking) 0.65f else 1f) }
+    val thinkingDotsScale = remember { Animatable(if (isThinking) 1f else 0f) }
+    LaunchedEffect(isThinking, reduceMotion) {
+        launch {
+            val bodySpec = tween<Float>(
+                durationMillis = when {
+                    reduceMotion -> 60
+                    isThinking -> BitProportions.THINKING_FADE_OUT_MS
+                    else -> BitProportions.THINKING_DOTS_IN_MS
+                }
+            )
+            launch { thinkingBodyAlpha.animateTo(if (isThinking) 0f else 1f, bodySpec) }
+            launch { thinkingBodyScale.animateTo(if (isThinking) 0.65f else 1f, bodySpec) }
+        }
+        launch {
+            val dotsSpec = tween<Float>(
+                durationMillis = when {
+                    reduceMotion -> 60
+                    isThinking -> BitProportions.THINKING_DOTS_IN_MS
+                    else -> BitProportions.THINKING_FADE_OUT_MS
+                }
+            )
+            thinkingDotsScale.animateTo(if (isThinking) 1f else 0f, dotsSpec)
+        }
+    }
+
     // Random blink
     val blink = remember { Animatable(0f) }
-    LaunchedEffect(expression, autoBlink) {
+    LaunchedEffect(expression, autoBlink, reduceMotion) {
         blink.snapTo(0f)
-        if (!autoBlink || !expression.blinks()) return@LaunchedEffect
+        if (reduceMotion || !autoBlink || !expression.blinks()) return@LaunchedEffect
         while (true) {
             delay(Random.nextLong(2200, 5200))
             blink.animateTo(1f, tween(70))
@@ -219,10 +250,18 @@ fun BitBot(
         }
     }
 
-    // Two shared clocks: slow (idle float, looks) and fast (hand wave, voice bars, typing dots)
-    val clock = rememberInfiniteTransition(label = "bit-clock")
-    val phase by clock.animateFloat(0f, 1f, infiniteRepeatable(tween(2400, easing = LinearEasing)), label = "slow")
-    val fast by clock.animateFloat(0f, 1f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "fast")
+    // Clocks: slow, fast, and 1200ms Thinking rolling wave (zero infinite loops in reduceMotion)
+    val clock = if (reduceMotion) null else rememberInfiniteTransition(label = "bit-clock")
+    val phase by (clock?.animateFloat(0f, 1f, infiniteRepeatable(tween(2400, easing = LinearEasing)), label = "slow")
+        ?: remember { mutableStateOf(0f) })
+    val fast by (clock?.animateFloat(0f, 1f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "fast")
+        ?: remember { mutableStateOf(0f) })
+    val thinkWave by (clock?.animateFloat(
+        0f,
+        1f,
+        infiniteRepeatable(tween(BitProportions.THINKING_CYCLE_MS, easing = LinearEasing), RepeatMode.Restart),
+        label = "think-wave"
+    ) ?: remember { mutableStateOf(0f) })
 
     val t = phase * 2f * PI.toFloat()
     val tf = fast * 2f * PI.toFloat()
@@ -232,7 +271,7 @@ fun BitBot(
         modifier = modifier,
         bodyColor = body,
         tint = null,
-        gaze = if (gaze != null) glance else loopGaze(expression, t, phase),
+        gaze = if (gaze != null) glance else if (reduceMotion) Offset.Zero else loopGaze(expression, t, phase),
         audioLevel = audioLevel,
         statusDot = statusDot,
         showPointer = showPointer,
@@ -241,6 +280,11 @@ fun BitBot(
         blink = blink.value,
         t = t,
         tf = tf,
+        thinkBodyAlpha = thinkingBodyAlpha.value,
+        thinkBodyScale = thinkingBodyScale.value,
+        thinkDotsScale = thinkingDotsScale.value,
+        thinkWavePhase = thinkWave,
+        reduceMotion = reduceMotion,
         expression = expression,
     )
 }
@@ -265,6 +309,11 @@ fun BitBotCanvas(
     blink: Float = 0f,
     t: Float = 0f,
     tf: Float = 0f,
+    thinkBodyAlpha: Float = 1f,
+    thinkBodyScale: Float = 1f,
+    thinkDotsScale: Float = 0f,
+    thinkWavePhase: Float = 0f,
+    reduceMotion: Boolean = false,
     expression: BitExpression = BitExpression.Neutral,
 ) {
     val body = tint ?: bodyColor
@@ -274,20 +323,23 @@ fun BitBotCanvas(
             .aspectRatio(1f)
             .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
     ) {
-        val bob = if (expression == BitExpression.Off) 0f else sin(t) * 1.6f
+        val bob = if (reduceMotion || expression == BitExpression.Off) 0f else sin(t) * 1.6f
 
-        var starRot = face.starRot
+        val starRot = face.starRot
         var starR = face.starR
         var sparkle = face.sparkle
+        var bodyRot = 0f
         when (expression) {
             BitExpression.Excited -> {
-                starRot += sin(2f * t) * 8f
-                sparkle *= 0.75f + 0.25f * sin(3f * t)
+                if (!reduceMotion) {
+                    bodyRot = sin(2f * t) * 8f
+                    sparkle *= 0.75f + 0.25f * sin(3f * t)
+                }
             }
-            BitExpression.Success -> sparkle *= 0.8f + 0.2f * sin(3f * t)
-            BitExpression.Thinking -> starRot += sin(t) * 10f
-            BitExpression.Loading -> starR *= 1f + 0.18f * sin(2f * t)
-            BitExpression.Waking -> starRot += (1f - face.starMorph) * 90f
+            BitExpression.Success -> if (!reduceMotion) sparkle *= 0.8f + 0.2f * sin(3f * t)
+            BitExpression.Thinking -> bodyRot = 0f
+            BitExpression.Loading -> if (!reduceMotion) starR *= 1f + 0.18f * sin(2f * t)
+            BitExpression.Waking -> bodyRot = (1f - face.starMorph) * 90f
             else -> Unit
         }
 
@@ -297,16 +349,25 @@ fun BitBotCanvas(
         val pillW = (face.pillW * eyeScale).coerceAtLeast(2f)
         val starSqY = (face.starSqY * (1f - 0.92f * b)).coerceAtLeast(0.02f)
 
+        val faceD = R_BODY * 2f
         val s = size.minDimension / (256f + 2f * margin)
-        withTransform({
-            translate(margin * s, margin * s)
-            scale(s, s, Offset.Zero)
-            if (bodyScale != 1f) {
-                scale(bodyScale, bodyScale, CENTER)
-            }
-        }) {
-            // Body circle (The "0")
-            drawCircle(body, radius = R_BODY, center = CENTER)
+        val safeScale = if (s > 0f) s else 1f
+        val minDotPxInGrid = 3.dp.toPx() / safeScale
+        val bodyVisAlpha = thinkBodyAlpha.coerceIn(0f, 1f)
+
+        if (bodyVisAlpha > 0.01f) {
+            withTransform({
+                translate(margin * s, margin * s)
+                scale(s, s, Offset.Zero)
+                if (bodyScale != 1f || thinkBodyScale != 1f) {
+                    scale(bodyScale * thinkBodyScale, bodyScale * thinkBodyScale, CENTER)
+                }
+                if (bodyRot != 0f) {
+                    rotate(bodyRot, CENTER)
+                }
+            }) {
+                // Body circle (The "0")
+                drawCircle(body.copy(alpha = body.alpha * bodyVisAlpha), radius = R_BODY, center = CENTER)
 
             // Eyes (The "1" pill and "AI" star, cut out of the body)
             if (eyeScale > 0.04f) {
@@ -364,7 +425,7 @@ fun BitBotCanvas(
                 close()
             }
             val bodyClip = Path().apply { addOval(Rect(center = CENTER, radius = R_BODY)) }
-            clipPath(bodyClip) { drawPath(lid, body) }
+            clipPath(bodyClip) { drawPath(lid, body.copy(alpha = body.alpha * bodyVisAlpha)) }
 
             // Pointer that wanders and clicks
             if (showPointer) {
@@ -372,10 +433,49 @@ fun BitBotCanvas(
                 drawPointer(186f + sin(t) * 10f, 148f + cos(t * 1.3f) * 8f, click)
             }
 
-            // Status dot
-            if (statusDot != null) {
-                drawCircle(Color.White, radius = 18f, center = Offset(46f, 46f))
-                drawCircle(statusDot, radius = 13f, center = Offset(46f, 46f))
+                // Status dot (Section 1 item 2: 0.18*D at top-left 45° perimeter with 0.03*D ring)
+                if (statusDot != null) {
+                    val anchor = BitProportions.badgeAnchorNormalized()
+                    val faceLeft = CENTER.x - R_BODY
+                    val faceTop = CENTER.y - R_BODY
+                    val badgeC = Offset(faceLeft + anchor.x * faceD, faceTop + anchor.y * faceD)
+                    val badgeR = faceD * BitProportions.BADGE_RADIUS
+                    val ringW = faceD * BitProportions.BADGE_RING_THICKNESS
+                    drawCircle(BitInk.copy(alpha = bodyVisAlpha), radius = badgeR + ringW, center = badgeC)
+                    drawCircle(statusDot.copy(alpha = statusDot.alpha * bodyVisAlpha), radius = badgeR, center = badgeC)
+                }
+            }
+        }
+
+        // Round 2 Thinking: 3 centered baseline dots with 1.0 -> 1.5 -> 1.0 wave & 0.03*D peak lift (no stem, no face)
+        if (thinkDotsScale > 0.02f) {
+            withTransform({
+                translate(margin * s, margin * s)
+                scale(s, s, Offset.Zero)
+                if (bodyScale != 1f) scale(bodyScale, bodyScale, CENTER)
+            }) {
+                val dotDiam = max(faceD * BitProportions.THINKING_DOT_DIAMETER, minDotPxInGrid)
+                val dotBaseR = dotDiam * 0.5f
+                val dotSpacing = max(faceD * BitProportions.THINKING_DOT_SPACING, dotDiam * 1.45f)
+                for (dotIdx in 0..2) {
+                    val waveScale = BitProportions.thinkingDotScale(
+                        dotIndex = dotIdx,
+                        cycleProgress = thinkWavePhase,
+                        reduceMotion = reduceMotion
+                    )
+                    val liftY = faceD * BitProportions.thinkingDotLiftFraction(
+                        dotIndex = dotIdx,
+                        cycleProgress = thinkWavePhase,
+                        reduceMotion = reduceMotion
+                    )
+                    val cx = CENTER.x + (dotIdx - 1) * dotSpacing
+                    val cy = CENTER.y - liftY
+                    drawCircle(
+                        color = body.copy(alpha = body.alpha * thinkDotsScale),
+                        radius = dotBaseR * waveScale * thinkDotsScale,
+                        center = Offset(cx, cy)
+                    )
+                }
             }
         }
     }
@@ -480,7 +580,7 @@ fun InteractiveBitBot(
                             if (hitStreak >= 2) {
                                 // Angry reaction!
                                 overrideExpression = BitExpression.Angry
-                                overrideTint = Color(0xFFFF6B6B) // angry red/coral
+                                overrideTint = null
                                 physicalScale.snapTo(0.92f)
                                 launch { physicalScale.animateTo(1f, spring(dampingRatio = 0.4f, stiffness = 400f)) }
                                 // Shake horizontally
@@ -493,7 +593,7 @@ fun InteractiveBitBot(
                                 // Soften from angry to sad
                                 if (overrideExpression == BitExpression.Angry) {
                                     overrideExpression = BitExpression.Sad
-                                    overrideTint = Color(0xFFF7C8CE)
+                                    overrideTint = null
                                     delay(1400)
                                 }
                             } else {

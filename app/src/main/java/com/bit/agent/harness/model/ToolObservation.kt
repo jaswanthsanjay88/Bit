@@ -138,8 +138,16 @@ data class SubagentTask(
     val id: String,
     val role: String,
     val goal: String,
+    val name: String = role,
+    val shape: String? = null,
+    val color: String? = null,
     val allowedTools: List<String> = emptyList(),
-    val maxSteps: Int = 50
+    val deniedTools: Set<String> = emptySet(),
+    val maxSteps: Int = 50,
+    val parentChatId: String? = null,
+    val parentRunId: String? = null,
+    val parentColorId: String? = null,
+    val siblingIndex: Int = 0
 )
 
 @Serializable
@@ -149,6 +157,9 @@ data class SubagentResult(
     val isSuccess: Boolean,
     val summary: String,
     val output: String,
+    val name: String = role,
+    val shapeId: String = "round",
+    val colorId: String = "cobalt",
     val artifacts: List<String> = emptyList(),
     val stepsCompleted: Int = 0,
     val claims: List<VerifiedClaim> = emptyList()

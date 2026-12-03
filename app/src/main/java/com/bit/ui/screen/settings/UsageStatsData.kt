@@ -1,10 +1,13 @@
 package com.bit.ui.screen.settings
 
 import com.bit.api.free.FreeModelCatalog
+import com.bit.data.VaultManager
 import com.bit.models.enums.ProviderType
+import com.bit.models.messages.Role
 import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
+import java.util.Locale
 
 internal data class StatsWindow(val since: Long, val until: Long)
 
@@ -52,7 +55,8 @@ internal data class ModelUsageRow(
     val outputTokens: Long,
     val cachedTokens: Long,
     val cacheWriteTokens: Long = 0,
-    val requests: Long
+    val requests: Long,
+    val estimatedCostUsd: Double = 0.0
 ) {
     val totalTokens: Long get() = inputTokens + outputTokens
 }
@@ -305,7 +309,8 @@ internal fun aggregateUsageRecords(
         var input: Long = 0L,
         var output: Long = 0L,
         var cached: Long = 0L,
-        var requests: Long = 0L
+        var requests: Long = 0L,
+        var estimatedCostUsd: Double = 0.0
     )
 
     val byModelAcc = linkedMapOf<String, Accumulator>()
@@ -340,6 +345,15 @@ internal fun aggregateUsageRecords(
         acc.output += outTok
         acc.cached += cTok
         acc.requests += 1L
+        val priceKey = rec.modelId?.takeIf { it.isNotBlank() } ?: identity.displayName
+        acc.estimatedCostUsd += com.bit.api.ModelPrices.estimateAt(
+            model = priceKey,
+            totalInputTokens = inTok,
+            outputTokens = outTok,
+            cachedTokens = cTok,
+            atMillis = rec.timestamp,
+            isLocal = identity.isFreeOrLocal
+        )
     }
 
     val modelRows = byModelAcc.values.map { acc ->
@@ -351,7 +365,8 @@ internal fun aggregateUsageRecords(
             inputTokens = acc.input,
             outputTokens = acc.output,
             cachedTokens = acc.cached,
-            requests = acc.requests
+            requests = acc.requests,
+            estimatedCostUsd = acc.estimatedCostUsd
         )
     }.sortedByDescending { it.totalTokens }
 
@@ -369,57 +384,8 @@ internal fun aggregateUsageRecords(
 }
 
 object ModelPrices {
-    data class Cost(
-        val input: Double, // $/1M prompt tokens
-        val output: Double, // $/1M completion tokens
-        val cacheRead: Double = 0.25,
-        val cacheWrite: Double = 1.0
-    )
-
-    private val table = listOf(
-        "claude-opus" to Cost(15.0, 75.0, cacheRead = 0.1, cacheWrite = 1.25),
-        "claude-sonnet-4" to Cost(3.0, 15.0, cacheRead = 0.1, cacheWrite = 1.25),
-        "claude-sonnet" to Cost(3.0, 15.0, cacheRead = 0.1, cacheWrite = 1.25),
-        "claude-3-7-sonnet" to Cost(3.0, 15.0, cacheRead = 0.1, cacheWrite = 1.25),
-        "claude-3-5-sonnet" to Cost(3.0, 15.0, cacheRead = 0.1, cacheWrite = 1.25),
-        "claude-haiku" to Cost(0.80, 4.0, cacheRead = 0.1, cacheWrite = 1.25),
-        "gpt-4o-mini" to Cost(0.15, 0.60, cacheRead = 0.5, cacheWrite = 1.0),
-        "gpt-4o" to Cost(2.50, 10.0, cacheRead = 0.5, cacheWrite = 1.0),
-        "gpt-4.1-mini" to Cost(0.40, 1.60, cacheRead = 0.5, cacheWrite = 1.0),
-        "gpt-4.1" to Cost(2.0, 8.0, cacheRead = 0.5, cacheWrite = 1.0),
-        "gpt-5" to Cost(1.25, 10.0, cacheRead = 0.25, cacheWrite = 1.0),
-        "o4-mini" to Cost(1.10, 4.40, cacheRead = 0.25, cacheWrite = 1.0),
-        "o3-mini" to Cost(1.10, 4.40, cacheRead = 0.5, cacheWrite = 1.0),
-        "o1-mini" to Cost(1.10, 4.40, cacheRead = 0.5, cacheWrite = 1.0),
-        "o1" to Cost(15.0, 60.0, cacheRead = 0.5, cacheWrite = 1.0),
-        "gemini-2.5-flash" to Cost(0.30, 2.50, cacheRead = 0.25, cacheWrite = 1.0),
-        "gemini-2.5-pro" to Cost(1.25, 10.0, cacheRead = 0.25, cacheWrite = 1.0),
-        "gemini-2.0-flash" to Cost(0.10, 0.40, cacheRead = 0.25, cacheWrite = 1.0),
-        "gemini-1.5-pro" to Cost(1.25, 5.0, cacheRead = 0.25, cacheWrite = 1.0),
-        "gemini-1.5-flash" to Cost(0.075, 0.30, cacheRead = 0.25, cacheWrite = 1.0),
-        "deepseek-chat" to Cost(0.28, 0.42, cacheRead = 0.25, cacheWrite = 1.0),
-        "deepseek-v3" to Cost(0.28, 0.42, cacheRead = 0.25, cacheWrite = 1.0),
-        "deepseek-r1" to Cost(0.55, 2.19, cacheRead = 0.25, cacheWrite = 1.0),
-        "llama-3.3" to Cost(0.59, 0.79, cacheRead = 0.25, cacheWrite = 1.0),
-        "llama-3.1" to Cost(0.50, 0.75, cacheRead = 0.25, cacheWrite = 1.0),
-        "qwen-2.5" to Cost(0.30, 1.20, cacheRead = 0.25, cacheWrite = 1.0),
-        "qwen" to Cost(0.30, 1.20, cacheRead = 0.25, cacheWrite = 1.0)
-    )
-
-    fun costFor(model: String, isFreeOrLocal: Boolean = false): Cost {
-        val lower = model.lowercase()
-        if (isFreeOrLocal ||
-            lower.contains("gguf") ||
-            lower.contains("local") ||
-            lower.startsWith("free-") ||
-            lower.endsWith(":free") ||
-            lower.startsWith("file://")
-        ) {
-            return Cost(0.0, 0.0, 0.0, 0.0)
-        }
-        val match = table.firstOrNull { lower.contains(it.first) }
-        return match?.second ?: Cost(0.50, 1.50, 0.25, 1.0)
-    }
+    fun costFor(model: String, isFreeOrLocal: Boolean = false): com.bit.api.ModelPrices.Cost =
+        com.bit.api.ModelPrices.costFor(model, isLocal = isFreeOrLocal)
 
     fun estimatePrice(
         model: String,
@@ -427,15 +393,69 @@ object ModelPrices {
         outputTokens: Long,
         cachedTokens: Long,
         isFreeOrLocal: Boolean = false
-    ): Double {
-        val rate = costFor(model, isFreeOrLocal)
-        if (rate.input == 0.0 && rate.output == 0.0) return 0.0
-        val freshInput = (inputTokens - cachedTokens).coerceAtLeast(0)
-        val inputCost = (freshInput / 1_000_000.0) * rate.input
-        val cacheCost = (cachedTokens / 1_000_000.0) * (rate.input * rate.cacheRead)
-        val outputCost = (outputTokens / 1_000_000.0) * rate.output
-        return inputCost + cacheCost + outputCost
+    ): Double = com.bit.api.ModelPrices.estimate(
+        model = model,
+        totalInputTokens = inputTokens,
+        outputTokens = outputTokens,
+        cachedTokens = cachedTokens,
+        isLocal = isFreeOrLocal
+    )
+}
+
+internal suspend fun loadUsageRecordsAndModels(): Pair<List<UsageMessageRecord>, Map<String, InstalledModelMeta>> {
+    val chatRepo = VaultManager.chatRepo ?: return emptyList<UsageMessageRecord>() to emptyMap()
+    val installedModelsMap = runCatching {
+        VaultManager.modelRepo?.getAllOnce().orEmpty().associate { model ->
+            model.id to InstalledModelMeta(name = model.modelName, providerType = model.providerType)
+        }
+    }.getOrDefault(emptyMap())
+
+    val allChats = runCatching { chatRepo.getAllChats() }.getOrDefault(emptyList())
+    val records = ArrayList<UsageMessageRecord>(allChats.size * 4)
+
+    for (chat in allChats) {
+        val msgs = runCatching { chatRepo.getMessagesForChat(chat.chatId) }.getOrDefault(emptyList())
+        for (m in msgs) {
+            if (m.role != Role.Assistant) continue
+            val dm = m.decodingMetrics
+            var added = 0L
+            var removed = 0L
+            var edits = 0L
+            m.toolChainSteps?.forEach { step ->
+                val delta = extractCodeLineDelta(step.toolName, step.args)
+                added += delta.added
+                removed += delta.removed
+                edits += delta.edits
+            }
+            records.add(
+                UsageMessageRecord(
+                    chatId = chat.chatId,
+                    timestamp = m.timestamp,
+                    modelId = m.modelId,
+                    tokensEvaluated = (dm?.tokensEvaluated ?: 0).toLong(),
+                    tokensPredicted = (dm?.tokensPredicted ?: 0).toLong(),
+                    reasoningTokens = (dm?.reasoningTokens ?: 0).toLong(),
+                    totalTokens = (dm?.totalTokens ?: 0).toLong(),
+                    cachedTokens = (dm?.cachedTokens ?: 0).toLong(),
+                    codeDelta = CodeActivityTotals(added = added, removed = removed, edits = edits)
+                )
+            )
+        }
     }
+
+    return records to installedModelsMap
+}
+
+internal suspend fun loadLifetimeUsageCostTrailing(): String? {
+    val (records, installedModels) = loadUsageRecordsAndModels()
+    if (records.isEmpty()) return null
+    val snapshot = aggregateUsageRecords(
+        records = records,
+        window = StatsRange.LIFETIME.window(),
+        installedModels = installedModels
+    )
+    val totalCost = snapshot.byModel.sumOf { it.estimatedCostUsd }
+    return String.format(Locale.US, "$%.2f", totalCost)
 }
 
 fun formatTokenCount(tokens: Long): String = when {

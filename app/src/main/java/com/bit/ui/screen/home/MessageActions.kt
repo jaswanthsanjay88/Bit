@@ -35,24 +35,13 @@ import com.bit.global.Standards
 
 // ── AssistantMessageHeader ──
 
-/** Header part of assistant message: RAG results, activity block, non-text content. */
+/** Header part of assistant message: activity block and non-text content. */
 @Composable
 internal fun AssistantMessageHeader(message: Messages, imageBlurEnabled: Boolean = false) {
-    val hasRagResults = remember(message.ragResults) {
-        message.ragResults?.isNotEmpty() == true
-    }
-
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (hasRagResults) {
-            message.ragResults?.let { results ->
-                SavedRagResultsDisplay(results = results)
-            }
-        }
-
-
         // Non-text content types
         when (message.content.contentType) {
             ContentType.Image -> ImageMessageBubble(message, imageBlurEnabled)
@@ -269,31 +258,6 @@ internal fun MessageActionRow(
             contentDescription = "Copy",
             tint = if (showCopied) MaterialTheme.colorScheme.primary else mutedColor
         )
-
-        // 2. Speaker (TTS) Action
-        SmallActionButton(
-            icon = if (isPlaying) TnIcons.PlayerStop else TnIcons.Volume,
-            onClick = {
-                if (isPlaying || isSynthesizing) {
-                    onStopTTS()
-                } else {
-                    onSpeak(message)
-                }
-            },
-            contentDescription = "Speak",
-            tint = if (isPlaying || isSynthesizing) MaterialTheme.colorScheme.primary else mutedColor
-        )
-
-        // 3. Regenerate Action
-        if (onRegenerate != null) {
-            SmallActionButton(
-                icon = TnIcons.Refresh,
-                onClick = { if (isRegenerateEnabled) onRegenerate() },
-                contentDescription = "Regenerate",
-                tint = mutedColor,
-                enabled = isRegenerateEnabled
-            )
-        }
 
         val hasVersions = versionInfo != null && versionInfo.totalVersions > 1 && onSelectVersion != null
         val hasSourcesSummary = sources.isNotEmpty() && onOpenSources != null

@@ -68,7 +68,10 @@ data class ToolChainStepData(
     val result: String,
     val executionTimeMs: Long,
     val success: Boolean,
-    val toolCallId: String? = null
+    val toolCallId: String? = null,
+    val startedAtMs: Long = 0L,
+    val endedAtMs: Long = 0L,
+    val exitCode: Int? = null
 )
 
 /**
@@ -87,11 +90,23 @@ data class RagResultItem(
 data class MessageContent(
     val contentType: ContentType = ContentType.None,
     val content: String = "",
-    val imageData: String? = null, // Base64 encoded image
+    val imageData: String? = null, // Legacy Base64 OR "image-store:<name1>|<name2>"
+    val imageRefNames: List<String> = emptyList(),
     val imagePrompt: String? = null, // Original prompt used for image
     val imageSeed: Long? = null, // Seed used for image generation
     val pluginResultData: PluginResultData? = null
-)
+) {
+    /** Resolves ImageStore filenames stored in [imageRefNames] or [imageData] (`image-store:...`). */
+    fun resolvedImageStoreNames(): List<String> {
+        if (imageRefNames.isNotEmpty()) return imageRefNames
+        val raw = imageData ?: return emptyList()
+        if (!raw.startsWith("image-store:")) return emptyList()
+        return raw.removePrefix("image-store:")
+            .split("|")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+    }
+}
 
 @Serializable
 data class ImageGenerationMetrics(

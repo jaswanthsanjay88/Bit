@@ -1,5 +1,6 @@
 package com.bit.ui.components
 
+import com.bit.data.AppMode
 import com.bit.models.enums.ProviderType
 import com.bit.ui.screen.settings.CodeActivityTotals
 import com.bit.ui.screen.settings.InstalledModelMeta
@@ -10,6 +11,7 @@ import com.bit.ui.screen.settings.UsageMessageRecord
 import com.bit.ui.screen.settings.aggregateUsageRecords
 import com.bit.ui.screen.settings.extractCodeLineDelta
 import com.bit.ui.screen.settings.extractEffectiveTokens
+import com.bit.ui.screen.settings.isCategoryVisibleInMode
 import com.bit.ui.screen.settings.resolveModelUsageIdentity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,9 +41,9 @@ class LensAndSettingsUiTest {
     }
 
     @Test
-    fun `settings search index maps groups cleanly and moves usage under System`() {
+    fun `settings search index maps groups cleanly and places operating mode, site icons, and haptics correctly`() {
         val groups = SETTINGS_SEARCH_INDEX.map { it.groupName }.toSet()
-        assertTrue("Mode and privacy" in groups)
+        assertTrue("Guide" in groups)
         assertTrue("Models and chat" in groups)
         assertTrue("Agent and tools" in groups)
         assertTrue("System" in groups)
@@ -51,10 +53,19 @@ class LensAndSettingsUiTest {
         assertEquals("System", usageEntry?.groupName)
         assertEquals("System", usageEntry?.categoryName)
 
-        val siteIconsEntry = SETTINGS_SEARCH_INDEX.firstOrNull { it.id == "privacy_show_site_icons" }
+        val siteIconsEntry = SETTINGS_SEARCH_INDEX.firstOrNull { it.id == "appearance_show_site_icons" }
         assertEquals("Show site icons", siteIconsEntry?.title)
-        assertEquals("dashboard_privacy", siteIconsEntry?.categoryId)
+        assertEquals("theme", siteIconsEntry?.categoryId)
+        assertEquals("Appearance", siteIconsEntry?.categoryName)
         assertTrue(siteIconsEntry?.keywords?.any { it.contains("site icons") } == true)
+
+        val opModeEntry = SETTINGS_SEARCH_INDEX.firstOrNull { it.id == "privacy_operating_mode" }
+        assertEquals("operating_mode", opModeEntry?.categoryId)
+        assertEquals("Models and chat", opModeEntry?.groupName)
+
+        val hapticsEntry = SETTINGS_SEARCH_INDEX.firstOrNull { it.id == "system_haptics" }
+        assertEquals("haptics", hapticsEntry?.categoryId)
+        assertEquals("System", hapticsEntry?.groupName)
     }
 
     @Test
@@ -127,5 +138,14 @@ class LensAndSettingsUiTest {
         assertEquals(2L, snap.code.removed)
         assertEquals(1L, snap.code.edits)
         assertEquals(2, snap.byModel.size)
+    }
+
+    @Test
+    fun `web access setting is visible only in offline mode`() {
+        assertTrue(isCategoryVisibleInMode("web_access", AppMode.OFFLINE))
+        assertFalse(isCategoryVisibleInMode("web_access", AppMode.CLOUD))
+        assertFalse(isCategoryVisibleInMode("web_access", AppMode.BOTH))
+        assertTrue(isCategoryVisibleInMode("services", AppMode.OFFLINE))
+        assertFalse(isCategoryVisibleInMode("services", AppMode.BOTH))
     }
 }

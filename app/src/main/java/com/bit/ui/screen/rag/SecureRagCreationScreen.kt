@@ -856,7 +856,7 @@ private fun EncryptionSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Switch(
+            com.bit.ui.components.BitSwitch(
                 checked = state.isEncrypted,
                 onCheckedChange = { onStateChange(state.copy(isEncrypted = it)) }
             )

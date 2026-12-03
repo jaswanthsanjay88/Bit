@@ -44,9 +44,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bit.global.Standards
 import com.bit.models.table_schema.WorkspaceEntity
 import com.bit.repo.WorkspaceRepository
+import com.bit.ui.components.AppleSegmentedPill
 import com.bit.ui.components.ItemPosition
 import com.bit.ui.components.PhysicsSwipeToDelete
 import com.bit.ui.icons.TnIcons
+import com.bit.ui.screen.settings.NavRow
+import com.bit.ui.screen.settings.SettingsGroupTone
+import com.bit.ui.screen.settings.SettingsRow
+import com.bit.ui.screen.settings.SettingsSectionCard
+import com.bit.ui.screen.settings.SwitchRow
 import com.bit.ui.theme.LocalBitHaptics
 import com.bit.ui.theme.extendedColors
 import com.bit.ui.theme.bouncyClick
@@ -201,33 +207,32 @@ fun WorkspaceDetailPage(
         topBar = {
             com.bit.ui.components.BitHeaderRow(
                 title = ws.name,
-                subtitle = "PRoot Sandbox Container",
+                subtitle = installedDistro?.prettyName ?: "Linux Sandbox",
                 onBack = onBack,
                 backIcon = Icons.AutoMirrored.Rounded.ArrowBack,
                 backgroundColor = MaterialTheme.colorScheme.background,
                 actions = {
-                    FilledTonalButton(
+                    IconButton(
                         onClick = {
                             bitHaptics.pop()
                             showProcessesSheet = true
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        if (activeProcessesCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .background(Color(0xFF22C55E), CircleShape)
-                            )
-                            Spacer(Modifier.width(6.dp))
                         }
-                        Icon(TnIcons.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (activeProcessesCount > 0) "Processes ($activeProcessesCount)" else "Processes",
-                            style = MaterialTheme.typography.labelMedium
-                        )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = TnIcons.Terminal,
+                                contentDescription = if (activeProcessesCount > 0) "Processes ($activeProcessesCount)" else "Processes",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (activeProcessesCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(7.dp)
+                                        .background(Color(0xFF22C55E), CircleShape)
+                                )
+                            }
+                        }
                     }
                 }
             )
@@ -240,49 +245,23 @@ fun WorkspaceDetailPage(
                 .navigationBarsPadding()
                 .padding(horizontal = Standards.SpacingMd)
         ) {
-            // ── TABS ──
-            PrimaryTabRow(
-            selectedTabIndex = selectedTab,
-            containerColor = MaterialTheme.colorScheme.background,
-            contentColor = MaterialTheme.colorScheme.primary,
-            divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f)) }
-        ) {
-            Tab(
-                selected = selectedTab == 0,
-                onClick = {
-                    bitHaptics.selection()
-                    selectedTab = 0
-                },
-                text = { Text("Environment & Rootfs", style = MaterialTheme.typography.labelMedium) },
-                icon = { Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp)) },
-            )
-            Tab(
-                selected = selectedTab == 1,
-                onClick = {
-                    bitHaptics.selection()
-                    selectedTab = 1
-                },
-                text = { Text("Files (${files.size})", style = MaterialTheme.typography.labelMedium) },
-                icon = { Icon(TnIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp)) },
-            )
-            Tab(
-                selected = selectedTab == 2,
-                onClick = {
-                    bitHaptics.selection()
-                    selectedTab = 2
-                },
-                text = {
-                    val gitChanged = (gitSnapshot?.staged?.size ?: 0) + (gitSnapshot?.unstaged?.size ?: 0)
-                    Text(
-                        text = if (gitChanged > 0) "Git ($gitChanged)" else "Git",
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                },
-                icon = { Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(18.dp)) },
-            )
-        }
-
-        Spacer(Modifier.height(12.dp))
+            val gitChanged = (gitSnapshot?.staged?.size ?: 0) + (gitSnapshot?.unstaged?.size ?: 0)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                AppleSegmentedPill(
+                    options = listOf(
+                        0 to "Environment",
+                        1 to if (files.isNotEmpty()) "Files (${files.size})" else "Files",
+                        2 to if (gitChanged > 0) "Git ($gitChanged)" else "Git"
+                    ),
+                    selected = selectedTab,
+                    onSelect = { selectedTab = it }
+                )
+            }
 
         AnimatedContent(
             targetState = selectedTab,
@@ -311,8 +290,10 @@ fun WorkspaceDetailPage(
         ) { tab ->
             when (tab) {
                 0 -> {
+                    val workspaceFilesRoot = remember(ws.id, ws.root) { viewModel.resolveFilesRoot() }
                     EnvironmentTabContent(
                         workspace = ws,
+                        workspaceFilesRoot = workspaceFilesRoot,
                         installedDistro = installedDistro,
                         availableDistros = availableDistros,
                         isInstalling = isInstalling,
@@ -794,6 +775,7 @@ fun WorkspaceDetailPage(
 @Composable
 private fun EnvironmentTabContent(
     workspace: WorkspaceEntity,
+    workspaceFilesRoot: java.io.File,
     installedDistro: com.bit.repo.InstalledDistroInfo?,
     availableDistros: List<com.bit.repo.LinuxDistro>,
     isInstalling: Boolean,
@@ -814,354 +796,206 @@ private fun EnvironmentTabContent(
     onToolApprovalChange: (String, Boolean) -> Unit,
     onOpenTerminal: () -> Unit,
 ) {
-    val bitHaptics = LocalBitHaptics.current
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val ext = MaterialTheme.extendedColors
     var showDistroSwitcher by remember { mutableStateOf(false) }
     val isReady = workspace.shellStatus == WorkspaceShellStatus.READY.name && installedDistro != null
+    val workspaceSkillsCount by produceState(initialValue = 0, key1 = workspaceFilesRoot) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.bit.skills.SkillManager.getInstance(context).scanWorkspaceSkills(workspaceFilesRoot).size }.getOrDefault(0)
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
-            .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // ── 1. ACTIVE RUNNING ENVIRONMENT HERO CARD ──
         if (isReady) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                border = BorderStroke(
-                    1.dp,
-                    if (installedDistro.isUbuntu) Color(0x66E95420)
-                    else if (installedDistro.isAlpine) Color(0x660D597F)
-                    else if (installedDistro.isDebian) Color(0x66D70A53)
-                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                )
-            ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                    // Header Row: Brand + Status Pill
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            val distroIconRes = if (installedDistro.isUbuntu) com.bit.R.drawable.ic_distro_ubuntu
-                            else if (installedDistro.isAlpine) com.bit.R.drawable.ic_distro_alpine
-                            else if (installedDistro.isDebian) com.bit.R.drawable.ic_distro_debian
-                            else com.bit.R.drawable.ic_distro_linux
+            val distroIconRes = when {
+                installedDistro.isUbuntu -> com.bit.R.drawable.ic_distro_ubuntu
+                installedDistro.isAlpine -> com.bit.R.drawable.ic_distro_alpine
+                installedDistro.isDebian -> com.bit.R.drawable.ic_distro_debian
+                else -> com.bit.R.drawable.ic_distro_linux
+            }
 
-                            Icon(
-                                painter = androidx.compose.ui.res.painterResource(id = distroIconRes),
-                                contentDescription = installedDistro.prettyName,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp)),
-                                tint = Color.Unspecified
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = installedDistro.prettyName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    softWrap = false
-                                )
-                                Text(
-                                    text = "${installedDistro.arch} • PRoot Container",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    softWrap = false
-                                )
-                            }
-                        }
-
-                        // Live status pill
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(100.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .background(MaterialTheme.colorScheme.primary, CircleShape)
-                                )
-                                Text(
-                                    text = "ACTIVE",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
+            SettingsSectionCard(header = "Linux environment") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 60.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        painter = androidx.compose.ui.res.painterResource(id = distroIconRes),
+                        contentDescription = installedDistro.prettyName,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(8.dp)),
+                        tint = Color.Unspecified
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = installedDistro.prettyName,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${installedDistro.arch} · ${installedDistro.packageManager}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
+                    Text(
+                        text = "Ready",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = ext.positive
+                    )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 60.dp, end = 16.dp),
+                    color = scheme.outlineVariant.copy(alpha = 0.42f)
+                )
+                NavRow(
+                    title = "Terminal",
+                    icon = TnIcons.Terminal,
+                    tone = SettingsGroupTone.MODELS_CHAT,
+                    trailingValue = "Open shell",
+                    onClick = onOpenTerminal
+                )
+                SettingsRow(
+                    title = "Workspace skills",
+                    subtitle = ".agent/skills",
+                    icon = TnIcons.Sparkles,
+                    tone = SettingsGroupTone.AGENT_TOOLS
+                ) {
+                    Text(
+                        text = if (workspaceSkillsCount > 0) "$workspaceSkillsCount active" else "None",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+                NavRow(
+                    title = if (showDistroSwitcher) "Hide distributions" else "Switch distribution",
+                    icon = TnIcons.Package,
+                    tone = SettingsGroupTone.SYSTEM,
+                    trailingValue = installedDistro.sizeText,
+                    showDivider = false,
+                    onClick = { showDistroSwitcher = !showDistroSwitcher }
+                )
+            }
 
-                    Spacer(Modifier.height(14.dp))
+            val pyText = when {
+                pythonVersion != null -> pythonVersion.replace("Python ", "v")
+                isProvisioningPython -> "Installing..."
+                else -> "Not installed"
+            }
+            val gitText = when {
+                gitVersion != null -> gitVersion
+                isProvisioningPython -> "Installing..."
+                else -> "Not installed"
+            }
+            val nodeText = when {
+                nodeVersion != null && npmVersion != null -> "$nodeVersion · npm $npmVersion"
+                nodeVersion != null -> nodeVersion
+                isProvisioningPython -> "Installing..."
+                else -> "Not installed"
+            }
+            val sdkText = when {
+                androidSdkVersion != null && gradleVersion != null -> "$androidSdkVersion · Gradle"
+                androidSdkVersion != null -> androidSdkVersion
+                gradleVersion != null -> gradleVersion
+                isProvisioningPython -> "Installing..."
+                else -> "Not installed"
+            }
+            val hasDevTools = pythonVersion != null && nodeVersion != null && gitVersion != null
+            val hasAndroidTools = androidSdkVersion != null && gradleVersion != null
 
-                    // Unified Spec Grid (Package Manager, Python Runtime, Disk Usage, Architecture)
-                    Column(
+            SettingsSectionCard(
+                header = "Toolchain",
+                footer = if (isProvisioningPython) "Installing toolchain packages in background..." else null
+            ) {
+                ToolchainStatusRow("Python", pyText, pythonVersion != null, onClick = onRefreshPython)
+                ToolchainStatusRow("Git & gh CLI", gitText, gitVersion != null)
+                ToolchainStatusRow("Node & npm", nodeText, nodeVersion != null)
+                ToolchainStatusRow(
+                    label = "Android SDK & Gradle",
+                    value = sdkText,
+                    installed = androidSdkVersion != null || gradleVersion != null,
+                    showDivider = isProvisioningPython || !hasDevTools || !hasAndroidTools
+                )
+                if (isProvisioningPython) {
+                    LinearProgressIndicator(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Package Manager", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(installedDistro.packageManager, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Python Runtime", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                val pyText = if (pythonVersion != null) {
-                                    pythonVersion.replace("Python ", "v")
-                                } else if (isProvisioningPython) {
-                                    "Installing..."
-                                } else {
-                                    "Not installed"
-                                }
-                                Text(
-                                    text = pyText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (pythonVersion != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Git / gh CLI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                val gitText = if (gitVersion != null) gitVersion else if (isProvisioningPython) "Installing..." else "Not installed"
-                                Text(
-                                    text = gitText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (gitVersion != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Node.js & npm", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                val nodeText = when {
-                                    nodeVersion != null && npmVersion != null -> "$nodeVersion / $npmVersion"
-                                    nodeVersion != null -> nodeVersion
-                                    isProvisioningPython -> "Installing..."
-                                    else -> "Not installed"
-                                }
-                                Text(
-                                    text = nodeText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (nodeVersion != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Android SDK & Gradle", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                val sdkText = when {
-                                    androidSdkVersion != null && gradleVersion != null -> "$androidSdkVersion / Gradle"
-                                    androidSdkVersion != null -> androidSdkVersion
-                                    gradleVersion != null -> gradleVersion
-                                    isProvisioningPython -> "Installing..."
-                                    else -> "Not installed"
-                                }
-                                Text(
-                                    text = sdkText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (androidSdkVersion != null || gradleVersion != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Rootfs Disk Usage", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(installedDistro.sizeText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                            }
-                        }
-                    }
-
-                    if (isProvisioningPython) {
-                        Spacer(Modifier.height(8.dp))
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Configuring developer tools (git, gh, node, npm, python3, android sdk) in background...",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-
-                    // Quick install actions for missing toolchains
-                    val hasDevTools = (pythonVersion != null && nodeVersion != null && gitVersion != null)
-                    val hasAndroidTools = (androidSdkVersion != null && gradleVersion != null)
-
-                    if (!hasDevTools && !isProvisioningPython) {
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = onInstallPython,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(TnIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Install Developer Tools (Node, npm, Python, Git)")
-                        }
-                    }
-
-                    if (!hasAndroidTools && !isProvisioningPython) {
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedButton(
-                            onClick = onInstallAndroidSdk,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(TnIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Install Android SDK & Gradle (API 35)")
-                        }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    // Action buttons
-                    Button(
-                        onClick = onOpenTerminal,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(TnIcons.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Launch Interactive Terminal")
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-
-                    Surface(
-                        onClick = {
-                            bitHaptics.selection()
-                            showDistroSwitcher = !showDistroSwitcher
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                } else {
+                    if (!hasDevTools) {
+                        SettingsRow(
+                            title = "Install Python, Git & Node",
+                            icon = TnIcons.Download,
+                            tone = SettingsGroupTone.RUNTIME_GREEN,
+                            showDivider = !hasAndroidTools,
+                            onClick = onInstallPython
                         ) {
                             Text(
-                                text = if (showDistroSwitcher) "Hide OS Catalog" else "Reinstall / Switch Distribution",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                softWrap = false
-                            )
-                            Icon(
-                                imageVector = if (showDistroSwitcher) TnIcons.ChevronUp else TnIcons.ChevronDown,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
+                                text = "Install",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = scheme.primary
                             )
                         }
                     }
-
-                    Spacer(Modifier.height(4.dp))
-
-                    TextButton(
-                        onClick = onCustomUrl,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(TnIcons.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Custom Rootfs URL (.tar.xz / .tar.gz)",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                    if (!hasAndroidTools) {
+                        SettingsRow(
+                            title = "Install Android SDK & Gradle",
+                            icon = TnIcons.Download,
+                            tone = SettingsGroupTone.MODELS_CHAT,
+                            showDivider = false,
+                            onClick = onInstallAndroidSdk
+                        ) {
+                            Text(
+                                text = "Install",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = scheme.primary
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // ── 2. INSTALLING / PROGRESS CARD ──
         if (isInstalling) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
-            ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.5.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "Configuring Linux Environment",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+            val stageName = when (installProgress?.stage) {
+                RootfsInstallStage.DOWNLOADING -> "Downloading archive..."
+                RootfsInstallStage.VERIFYING -> "Verifying SHA-256 signature..."
+                RootfsInstallStage.EXTRACTING -> "Extracting filesystem (${installProgress.entriesExtracted} files)..."
+                RootfsInstallStage.CONFIGURING -> "Configuring sandbox..."
+                RootfsInstallStage.INSTALLED -> "Finalizing..."
+                null -> "Preparing environment..."
+            }
+            val displayMessage = installProgress?.customStageMessage ?: stageName
+            val remaining = installProgress?.estimatedSecondsRemaining
 
-                    Spacer(Modifier.height(14.dp))
-
-                    val stageName = when (installProgress?.stage) {
-                        RootfsInstallStage.DOWNLOADING -> "Downloading rootfs archive..."
-                        RootfsInstallStage.VERIFYING -> "Verifying cryptographic SHA-256 signature..."
-                        RootfsInstallStage.EXTRACTING -> "Extracting filesystem (${installProgress.entriesExtracted} files)..."
-                        RootfsInstallStage.CONFIGURING -> "Configuring sandbox & isolating Python environment..."
-                        RootfsInstallStage.INSTALLED -> "Installation complete! Finalizing..."
-                        null -> "Preparing environment..."
-                    }
-
-                    val displayMessage = installProgress?.customStageMessage ?: stageName
-
+            SettingsSectionCard(header = "Setting up environment") {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1170,43 +1004,27 @@ private fun EnvironmentTabContent(
                         Text(
                             text = displayMessage,
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.onSurface,
                             modifier = Modifier.weight(1f)
                         )
-
-                        val remaining = installProgress?.estimatedSecondsRemaining
                         if (remaining != null && remaining > 0) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(100.dp)
-                            ) {
-                                Text(
-                                    text = "~${remaining}s",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
+                            Text(
+                                text = "~${remaining}s",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = scheme.onSurfaceVariant
+                            )
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
                     val total = installProgress?.totalBytes
                     val read = installProgress?.bytesRead ?: 0L
                     if (total != null && total > 0) {
                         val progress = (read.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                        LinearProgressIndicator(
-                            progress = { progress },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                         Text(
-                            text = "${read / (1024 * 1024)} MB / ${total / (1024 * 1024)} MB (${(progress * 100).toInt()}%)",
+                            text = "${read / (1024 * 1024)} MB of ${total / (1024 * 1024)} MB",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = scheme.onSurfaceVariant
                         )
                     } else {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -1215,306 +1033,172 @@ private fun EnvironmentTabContent(
             }
         }
 
-        // ── 3. DISTRIBUTION SELECTION SECTION ──
         if (!isInstalling && (!isReady || showDistroSwitcher)) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            SettingsSectionCard(
+                header = if (isReady) "Available distributions" else "Linux distributions",
+                footer = installError?.let { "Setup error: $it" }
+                    ?: "Downloads are SHA-256 verified before extraction."
             ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                    Text(
-                        text = if (isReady) "Available Linux Distributions" else "Select Linux Distribution",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
+                availableDistros.forEach { distro ->
+                    LinuxDistroItemRow(
+                        distro = distro,
+                        onInstall = { onInstallDistro(distro) }
                     )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "Choose an isolated on-device rootfs to run compilers, scripts, Python, C++, Node.js, and package managers.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = 18.sp
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 60.dp, end = 16.dp),
+                        color = scheme.outlineVariant.copy(alpha = 0.42f)
                     )
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Render each distribution card
-                    availableDistros.forEach { distro ->
-                        LinuxDistroItemCard(
-                            distro = distro,
-                            onInstall = { onInstallDistro(distro) }
-                        )
-                        Spacer(Modifier.height(10.dp))
-                    }
-
-                    // Custom URL button
-                    OutlinedButton(
-                        onClick = onCustomUrl,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                    ) {
-                        Icon(TnIcons.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Custom Rootfs URL (.tar.xz / .tar.gz)")
-                    }
-
-                    installError?.let { err ->
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text(
-                                text = "Error: $err",
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
                 }
+                NavRow(
+                    title = "Custom rootfs URL",
+                    subtitle = ".tar.xz or .tar.gz archive",
+                    icon = TnIcons.Link,
+                    tone = SettingsGroupTone.SYSTEM,
+                    showDivider = false,
+                    onClick = onCustomUrl
+                )
             }
         }
 
-        // ── 4. TOOL APPROVALS & PERMISSIONS ──
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        SettingsSectionCard(
+            header = "Tool approvals",
+            footer = "Require confirmation before BIT runs these actions in this workspace."
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text(
-                    text = "Agent Permissions & Approvals",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Require manual approval before AI executes specific actions in this workspace.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                val approvals = workspace.toolApprovalOverrides()
-                ToolApprovalRow(
-                    title = "Run Shell Commands (workspace_shell)",
-                    checked = approvals["workspace_shell"] ?: true,
-                    onCheckedChange = { onToolApprovalChange("workspace_shell", it) }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
-                ToolApprovalRow(
-                    title = "Write Files (workspace_write_file)",
-                    checked = approvals["workspace_write_file"] ?: false,
-                    onCheckedChange = { onToolApprovalChange("workspace_write_file", it) }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
-                ToolApprovalRow(
-                    title = "Edit Files (workspace_edit_file)",
-                    checked = approvals["workspace_edit_file"] ?: false,
-                    onCheckedChange = { onToolApprovalChange("workspace_edit_file", it) }
-                )
-            }
+            val approvals = workspace.toolApprovalOverrides()
+            SwitchRow(
+                title = "Shell commands",
+                icon = TnIcons.Terminal,
+                tone = SettingsGroupTone.SYSTEM,
+                checked = approvals["workspace_shell"] ?: true,
+                onCheckedChange = { onToolApprovalChange("workspace_shell", it) }
+            )
+            SwitchRow(
+                title = "Write files",
+                icon = TnIcons.Code,
+                tone = SettingsGroupTone.MODELS_CHAT,
+                checked = approvals["workspace_write_file"] ?: false,
+                onCheckedChange = { onToolApprovalChange("workspace_write_file", it) }
+            )
+            SwitchRow(
+                title = "Edit files",
+                icon = TnIcons.Difference,
+                tone = SettingsGroupTone.AGENT_TOOLS,
+                checked = approvals["workspace_edit_file"] ?: false,
+                showDivider = false,
+                onCheckedChange = { onToolApprovalChange("workspace_edit_file", it) }
+            )
         }
     }
 }
 
 @Composable
-private fun LinuxDistroItemCard(
+private fun ToolchainStatusRow(
+    label: String,
+    value: String,
+    installed: Boolean,
+    showDivider: Boolean = true,
+    onClick: (() -> Unit)? = null
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 50.dp)
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (installed) scheme.primary else scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                color = scheme.outlineVariant.copy(alpha = 0.42f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun LinuxDistroItemRow(
     distro: com.bit.repo.LinuxDistro,
     onInstall: () -> Unit
 ) {
-    val brandColor = when (distro.id) {
-        "ubuntu" -> Color(0xFFE95420)
-        "alpine" -> Color(0xFF0D597F)
-        "debian" -> Color(0xFFD70A53)
-        else -> MaterialTheme.colorScheme.primary
+    val scheme = MaterialTheme.colorScheme
+    val itemIconRes = when (distro.id) {
+        "ubuntu" -> com.bit.R.drawable.ic_distro_ubuntu
+        "alpine" -> com.bit.R.drawable.ic_distro_alpine
+        "debian" -> com.bit.R.drawable.ic_distro_debian
+        else -> com.bit.R.drawable.ic_distro_linux
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, if (distro.isDownloaded) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            // Header Row: Distro Icon + Title + Status Pill
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    val itemIconRes = when (distro.id) {
-                        "ubuntu" -> com.bit.R.drawable.ic_distro_ubuntu
-                        "alpine" -> com.bit.R.drawable.ic_distro_alpine
-                        "debian" -> com.bit.R.drawable.ic_distro_debian
-                        else -> com.bit.R.drawable.ic_distro_linux
-                    }
-
-                    Icon(
-                        painter = androidx.compose.ui.res.painterResource(id = itemIconRes),
-                        contentDescription = distro.name,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(8.dp)),
-                        tint = Color.Unspecified
-                    )
-
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = distro.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(4.dp)
-                            ) {
-                                Text(
-                                    text = distro.version,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = distro.tag,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = brandColor,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            if (distro.sha256 != null) {
-                                Text("•", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
-                                Text(
-                                    text = "SHA-256 Verified",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Download Status Pill
-                if (distro.isDownloaded) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(100.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                TnIcons.Check,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = "DOWNLOADED",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                } else {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(100.dp)
-                    ) {
-                        Text(
-                            text = distro.sizeText,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            Text(
-                text = distro.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 16.sp
-            )
-
-            Spacer(Modifier.height(12.dp))
-
-            // Action button
-            if (distro.isDownloaded) {
-                Button(
-                    onClick = onInstall,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    )
-                ) {
-                    Icon(TnIcons.CircleCheck, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Instant Setup (Cached on device)", fontWeight = FontWeight.SemiBold)
-                }
-            } else {
-                FilledTonalButton(
-                    onClick = onInstall,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(TnIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Download & Setup (${distro.sizeText})")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ToolApprovalRow(
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .clickable(onClick = onInstall)
+            .defaultMinSize(minHeight = 62.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
+        Icon(
+            painter = androidx.compose.ui.res.painterResource(id = itemIconRes),
+            contentDescription = distro.name,
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(8.dp)),
+            tint = Color.Unspecified
         )
-        com.bit.ui.components.BitSwitch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = distro.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = distro.version,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = distro.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Surface(
+            shape = CircleShape,
+            color = if (distro.isDownloaded) scheme.primaryContainer else scheme.surfaceContainerHighest
+        ) {
+            Text(
+                text = if (distro.isDownloaded) "Use cached" else distro.sizeText,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = if (distro.isDownloaded) scheme.onPrimaryContainer else scheme.primary,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
     }
 }
 
@@ -1546,43 +1230,35 @@ private fun FilesTabContent(
         if (q.isEmpty()) files else files.filter { it.name.contains(q, ignoreCase = true) }
     }
     Column(modifier = Modifier.fillMaxSize()) {
-        // Storage Area Toggle Chips
-        Row(
+        Box(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentAlignment = Alignment.Center
         ) {
-            FilterChip(
-                selected = currentArea == WorkspaceStorageArea.FILES,
-                onClick = { onAreaChange(WorkspaceStorageArea.FILES) },
-                label = { Text("Project (/workspace)") },
-                leadingIcon = { Icon(TnIcons.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                shape = RoundedCornerShape(10.dp),
-            )
-            FilterChip(
-                selected = currentArea == WorkspaceStorageArea.LINUX,
-                onClick = { onAreaChange(WorkspaceStorageArea.LINUX) },
-                label = { Text("Linux System (/)") },
-                leadingIcon = { Icon(TnIcons.Terminal, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                shape = RoundedCornerShape(10.dp),
+            AppleSegmentedPill(
+                options = listOf(
+                    WorkspaceStorageArea.FILES to "/workspace",
+                    WorkspaceStorageArea.LINUX to "Rootfs (/)"
+                ),
+                selected = currentArea,
+                onSelect = onAreaChange
             )
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
 
-        // Path and Navigation Bar Card
         val basePath = if (currentArea == WorkspaceStorageArea.FILES) "/workspace" else ""
         val displayPath = if (currentPath.isBlank()) (if (basePath.isBlank()) "/" else basePath) else "$basePath/$currentPath"
 
-        Card(
+        Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
@@ -1679,22 +1355,49 @@ private fun FilesTabContent(
 
         Spacer(Modifier.height(8.dp))
 
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchQueryChange,
-            placeholder = { Text("Search files in folder", style = MaterialTheme.typography.bodySmall) },
-            leadingIcon = { Icon(TnIcons.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            trailingIcon = {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = TnIcons.Search,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search files",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    androidx.compose.foundation.text.BasicTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { onSearchQueryChange("") }, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = { onSearchQueryChange("") }, modifier = Modifier.size(22.dp)) {
                         Icon(TnIcons.X, contentDescription = "Clear search", modifier = Modifier.size(14.dp))
                     }
                 }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        )
+            }
+        }
 
         Spacer(Modifier.height(8.dp))
 
@@ -1710,55 +1413,40 @@ private fun FilesTabContent(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(24.dp)
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                        modifier = Modifier.size(52.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                if (currentArea == WorkspaceStorageArea.FILES) TnIcons.Folder else TnIcons.Terminal,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(26.dp),
-                            )
-                        }
+                        Icon(
+                            if (currentArea == WorkspaceStorageArea.FILES) TnIcons.Folder else TnIcons.Terminal,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
                     Text(
-                        text = if (currentArea == WorkspaceStorageArea.FILES) "No files in /workspace yet" else "Linux Rootfs is not populated",
+                        text = if (currentArea == WorkspaceStorageArea.FILES) "Empty folder" else "Rootfs not installed",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         text = if (currentArea == WorkspaceStorageArea.FILES)
-                            "Create Python/C/Bash scripts with '+ New File' or import existing project files."
+                            "Create a file or import assets to start working."
                         else
-                            "Install Alpine or Ubuntu from the Environment tab to browse system files.",
+                            "Choose a distribution in Environment to explore system files.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        textAlign = TextAlign.Center,
                         lineHeight = 18.sp
                     )
                     if (currentArea == WorkspaceStorageArea.FILES) {
-                        Spacer(Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = onImport,
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Import File")
-                            }
-                            Button(
-                                onClick = onNewFile,
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("New File")
-                            }
+                            TextButton(onClick = onImport) { Text("Import") }
+                            FilledTonalButton(onClick = onNewFile, shape = CircleShape) { Text("New file") }
                         }
                     }
                 }
@@ -1866,7 +1554,7 @@ private fun FileEntryRow(
             .clickable(onClick = onClick),
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
     ) {
         Row(
             modifier = Modifier

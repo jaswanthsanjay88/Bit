@@ -207,7 +207,8 @@ object CapabilityIntentRouter {
         mcpManager: McpManager?,
         toolRegistry: AgentToolRegistry? = null,
         skillManager: SkillManager? = null,
-        isProjectOpen: Boolean = true
+        isProjectOpen: Boolean = true,
+        context: android.content.Context? = null
     ): String {
         return buildString {
             appendLine("### BIT Live Capabilities & Available Tools")
@@ -215,13 +216,19 @@ object CapabilityIntentRouter {
 
             // 1. Model Context Protocol (MCP) Infrastructure
             val servers = mcpManager?.servers?.value?.filter { it.commonOptions.enable } ?: emptyList()
-            appendLine("#### Connected MCP Servers")
+            appendLine("#### Connected MCP Servers (App-Wide)")
             if (servers.isEmpty()) {
                 appendLine("No external MCP servers are currently connected. (You can connect servers via **Settings > MCP Servers**).")
             } else {
                 for (srv in servers) {
                     val isConnected = mcpManager?.isServerConnected(srv.id) == true
-                    val status = if (isConnected) "connected" else "offline"
+                    val needsAuth = srv.commonOptions.oauth?.let { it.enabled && !it.isAuthorized } == true
+                    val status = when {
+                        isConnected -> "connected"
+                        needsAuth -> "needs authorization"
+                        srv.commonOptions.tools.isNotEmpty() -> "configured"
+                        else -> "offline"
+                    }
                     val activeTools = srv.commonOptions.tools.filter { it.enable }
                     val srvName = srv.commonOptions.name.ifBlank { "MCP Server" }
                     appendLine("- **$srvName** [`$status`]: ${activeTools.size} active tool(s)")
@@ -239,7 +246,24 @@ object CapabilityIntentRouter {
             }
             appendLine()
 
-            // 2. Active Agent Tools
+            // 2. GitHub Integration (App-Wide)
+            val effContext = context ?: runCatching { com.bit.di.AppContainer.getContext() }.getOrNull()
+            appendLine("#### GitHub Integration (App-Wide)")
+            val ghState = effContext?.let { ctx ->
+                runCatching {
+                    val mgr = com.bit.github.GitHubAuthManager.getInstance(ctx)
+                    val cred = mgr.loadCredential()
+                    cred?.login?.takeIf { it.isNotBlank() && !cred.token.isBlank() } ?: mgr.state.value.login?.takeIf { mgr.state.value.isConnected }
+                }.getOrNull()
+            }
+            if (!ghState.isNullOrBlank()) {
+                appendLine("- **GitHub Account**: Connected as `@$ghState` (available across all chats via `doctor`, `github_api`, `github_search`, `github_file`, `github_create_pull_request`, `git_push`, `git_pull`)")
+            } else {
+                appendLine("- **GitHub Account**: Not connected (connect in **Settings > GitHub integration**)")
+            }
+            appendLine()
+
+            // 3. Active Agent Tools
             val activeTools = toolRegistry?.tools().orEmpty()
             if (activeTools.isNotEmpty()) {
                 appendLine("#### Active Agent Tools (${activeTools.size})")
@@ -254,8 +278,8 @@ object CapabilityIntentRouter {
             }
             appendLine()
 
-            // 3. Installed Skills
-            val effectiveSkillMgr = skillManager ?: com.bit.di.AppContainer.getContext()?.let { SkillManager.getInstance(it) }
+            // 4. Installed Skills
+            val effectiveSkillMgr = skillManager ?: effContext?.let { SkillManager.getInstance(it) }
             if (effectiveSkillMgr != null) {
                 val availableSkills = effectiveSkillMgr.skills.value.filter { it.enabled }.map { it.name }
                 if (availableSkills.isNotEmpty()) {
@@ -265,7 +289,7 @@ object CapabilityIntentRouter {
                 }
             }
 
-            appendLine("All listed MCP servers and native tools are loaded and directly executable.")
+            appendLine("All listed MCP servers, GitHub authentication, and native tools apply globally across all chats and are directly executable.")
         }.trimEnd()
     }
 
@@ -295,13 +319,13 @@ object CapabilityIntentRouter {
     fun isWorkspaceOrFilesystemTool(name: String): Boolean {
         val n = name.lowercase().trim()
         if (n.startsWith("workspace_")) return true
-        if (n.startsWith("shell") || n == "exec_command") return true
+        if (n.startsWith("shell") || n == "exec_command" || n == "bash_exec") return true
         if (n.startsWith("git_") || n.startsWith("codegraph_") || n == "lsp" || n == "github_create_pull_request") return true
         val fileKeywords = setOf(
             "read_file", "write_file", "edit_file", "create_file", "delete_file",
             "patch_file", "apply_patch", "multi_edit",
             "list_dir", "list_directory", "list_files", "find_files", "file_search", "grep_search",
-            "read_document", "read_semantic_document", "read_memory_file", "list_memory_files",
+            "read_document", "read_semantic_document",
             "view_outline", "get_definition", "find_references"
         )
         return n in fileKeywords
@@ -311,8 +335,10 @@ object CapabilityIntentRouter {
         tools: List<com.bit.agent.harness.tools.AgentTool>,
         category: ToolCategory,
         isOpenProject: Boolean = true,
-        query: String = ""
+        query: String = "",
+        toolAccessMode: com.bit.data.ToolAccessMode = com.bit.data.ToolAccessMode.AUTO
     ): List<com.bit.api.ToolDefinition> {
+        val alwaysExposed = com.bit.agent.harness.tools.ToolExposurePolicy.ALWAYS_EXPOSED_CORE_NAMES
         val wantsBrowser = com.bit.agent.harness.tools.BrowserToolGate.evaluatePromptIntent(query)
         val coreInspectBrowserTools = setOf(
             "browser_navigate",
@@ -329,25 +355,32 @@ object CapabilityIntentRouter {
         val baseFiltered = when (category) {
             ToolCategory.WEB_RESEARCH -> tools.filter {
                 val n = it.definition.function.name.lowercase()
-                (wantsBrowser && n.startsWith("browser_")) ||
-                    n in setOf("web_search", "search_web", "web_fetch", "fetch_page", "get_time", "ask_user", "todo_write", "automation_create", "automation_list", "automation_manage") ||
+                n in alwaysExposed ||
+                    n.startsWith("mcp_") ||
+                    (wantsBrowser && n.startsWith("browser_")) ||
+                    n in setOf("web_search", "search_web", "web_fetch", "fetch_page", "get_time", "automation_create", "automation_list", "automation_manage", "doctor", "github_api", "github_search", "github_file") ||
                     (!n.startsWith("workspace_") && !n.startsWith("browser_") && !n.startsWith("shell"))
             }
             ToolCategory.CODING -> tools.filter {
                 val n = it.definition.function.name.lowercase()
-                !n.startsWith("browser_") || wantsBrowser || n in coreInspectBrowserTools
+                n in alwaysExposed || n.startsWith("mcp_") || !n.startsWith("browser_") || wantsBrowser || n in coreInspectBrowserTools
             }
             ToolCategory.SHELL -> tools.filter {
                 val n = it.definition.function.name.lowercase()
-                (wantsBrowser && n.startsWith("browser_")) ||
-                    n in setOf("shell", "workspace_shell", "read_file", "workspace_read_file", "list_dir", "workspace_list_files", "get_time", "ask_user", "todo_write", "automation_create", "automation_list", "automation_manage") ||
+                n in alwaysExposed ||
+                    n.startsWith("mcp_") ||
+                    (wantsBrowser && n.startsWith("browser_")) ||
+                    n in setOf("shell", "workspace_shell", "read_file", "workspace_read_file", "list_dir", "workspace_list_files", "get_time", "automation_create", "automation_list", "automation_manage", "doctor", "github_api") ||
                     (!n.startsWith("workspace_") && !n.startsWith("web_") && !n.startsWith("browser_"))
             }
             ToolCategory.ALL -> tools
         }
 
         val withoutProjectGate = if (!isOpenProject) {
-            baseFiltered.filterNot { isWorkspaceOrFilesystemTool(it.definition.function.name) }
+            baseFiltered.filterNot {
+                val n = it.definition.function.name.lowercase()
+                n !in alwaysExposed && isWorkspaceOrFilesystemTool(n)
+            }
         } else {
             baseFiltered
         }
@@ -396,6 +429,7 @@ object CapabilityIntentRouter {
         }
 
         val q = query.lowercase().trim()
+        val wantsGithubQuery = q.isNotBlank() && Regex("""\b(git|github|commit|push|pull|branch|merge|checkout|pr|pull\s+request|issue|repo|doctor)\b""").containsMatchIn(q)
         val filtered = if (q.isNotBlank() && (category == ToolCategory.CODING || category == ToolCategory.SHELL || !isOpenProject)) {
             val wantsMemory = Regex("""\b(memory|memories|remember|recall|vault|prefer|preference|profile|note|notes|forget|earlier\s+chat|previous\s+chat|recent\s+chat|history)\b""").containsMatchIn(q)
             val wantsWeb = Regex("""\b(search|web|online|google|docs|documentation|latest|fetch|url|http|https|news|api|browser)\b""").containsMatchIn(q)
@@ -407,6 +441,11 @@ object CapabilityIntentRouter {
             val wantsCodeGraph = Regex("""\b(codegraph|impact|callers?|callees?|affected\s+tests?)\b""").containsMatchIn(q)
             val wantsVisual = Regex("""\b(diagram|chart|plot|visual|artifact|html\s+preview|mockup|graph|svg)\b""").containsMatchIn(q)
             val wantsDeviceSpecial = Regex("""\b(dhizuku|device\s+owner|screen|storage\s+access|permission|sdcard|downloads?)\b""").containsMatchIn(q)
+            val wantsGithub = wantsGithubQuery
+            val wantsPkg = Regex("""\b(pkg|apt|apk|pip|npm|node|python|install|package|compiler|gcc|clang)\b""").containsMatchIn(q)
+            val wantsBg = Regex("""\b(background|server|daemon|port|process|localhost|kill)\b""").containsMatchIn(q)
+            val wantsLoop = Regex("""\b(ralph|autonomous|loop|until\s+done)\b""").containsMatchIn(q)
+            val wantsMedia = Regex("""\b(image|photo|picture|pdf|docx|doc|xlsx|document|ocr|screenshot|zoom|logcat)\b""").containsMatchIn(q)
 
             val memoryToolNames = setOf(
                 "vault_query", "create_memory", "query_memory", "update_memory", "delete_memory",
@@ -416,7 +455,6 @@ object CapabilityIntentRouter {
             val webToolNames = setOf("search_web", "web_search", "fetch_page", "web_fetch", "scrape_web", "http_request", "browser_open_external")
             val metaToolNames = setOf("query_discovery_traces", "optimize_exploration_policy", "clipboard_tool")
             val schedulingToolNames = setOf(
-                "automation_create", "automation_list", "automation_manage",
                 "reminder_set", "reminder_list", "reminder_cancel", "alarm_set", "timer_set"
             )
             val settingsToolNames = setOf("app_settings_find", "app_settings_change", "app_plugins")
@@ -425,29 +463,118 @@ object CapabilityIntentRouter {
             )
             val visualToolNames = setOf("create_artifact", "read_artifact", "visual_guide")
             val deviceSpecialToolNames = setOf("device_owner_shell", "read_screen", "request_storage_access", "offer_code_handoff")
+            val githubOnlyToolNames = setOf("github_api", "github_search", "github_file", "github_create_pull_request", "doctor", "git_branch_manage", "git_checkout", "git_pull", "git_push", "git_commit", "git_branch", "git_show")
+            val pkgOnlyToolNames = setOf("pkg_install", "pkg_search", "pkg_list")
+            val bgOnlyToolNames = setOf("shell_background", "bg_list", "bg_kill")
+            val mediaOnlyToolNames = setOf("read_image", "view_chat_image", "zoom_chat_image", "workspace_read_pdf", "workspace_read_document", "read_logcat")
 
-            deduplicated.filterNot { tool ->
+            deduplicated.filter { tool ->
                 val n = tool.definition.function.name.lowercase()
-                (!wantsMemory && n in memoryToolNames) ||
-                    (isOpenProject && !wantsWeb && n in webToolNames) ||
-                    (!wantsSkillManage && n == "skill_manage") ||
-                    (!wantsMeta && n in metaToolNames) ||
-                    (!wantsAndroidSdk && n == "android_sdk_install") ||
-                    (!wantsScheduling && n in schedulingToolNames) ||
-                    (!wantsSettings && n in settingsToolNames) ||
-                    (!wantsCodeGraph && n in codeGraphToolNames) ||
-                    (!wantsVisual && n in visualToolNames) ||
-                    (!wantsDeviceSpecial && n in deviceSpecialToolNames)
+                if (n in alwaysExposed || n.startsWith("mcp_")) {
+                    true
+                } else {
+                    !((!wantsMemory && n in memoryToolNames) ||
+                        (isOpenProject && !wantsWeb && n in webToolNames) ||
+                        (!wantsSkillManage && n == "skill_manage") ||
+                        (!wantsMeta && n in metaToolNames) ||
+                        (!wantsAndroidSdk && n == "android_sdk_install") ||
+                        (!wantsScheduling && n in schedulingToolNames) ||
+                        (!wantsSettings && n in settingsToolNames) ||
+                        (!wantsCodeGraph && n in codeGraphToolNames) ||
+                        (!wantsVisual && n in visualToolNames) ||
+                        (!wantsDeviceSpecial && n in deviceSpecialToolNames) ||
+                        (!wantsGithub && n in githubOnlyToolNames) ||
+                        (!wantsPkg && n in pkgOnlyToolNames) ||
+                        (!wantsBg && n in bgOnlyToolNames) ||
+                        (!wantsLoop && n == "ralph") ||
+                        (!wantsMedia && n in mediaOnlyToolNames))
+                }
             }
         } else {
             deduplicated
         }
 
-        // Trim descriptions to first line <= 100 chars
-        return filtered.map { tool ->
+        val modeAdjusted = when (toolAccessMode) {
+            com.bit.data.ToolAccessMode.ALWAYS_AVAILABLE -> {
+                if (!isOpenProject) {
+                    tools.filterNot {
+                        val n = it.definition.function.name.lowercase()
+                        n !in alwaysExposed && !n.startsWith("mcp_") && isWorkspaceOrFilesystemTool(n)
+                    }
+                } else {
+                    tools
+                }
+            }
+            com.bit.data.ToolAccessMode.ON_DEMAND -> {
+                filtered.filter { tool ->
+                    val n = tool.definition.function.name.lowercase()
+                    n in alwaysExposed || n.startsWith("mcp_") || n == "read_file" || n == "list_dir" || n == "search_files" || n == "web_search"
+                }
+            }
+            com.bit.data.ToolAccessMode.AUTO -> filtered
+        }
+
+        // Enforce <= 56 tools on AUTO/ON_DEMAND so providers capped at 64 tools never return HTTP 400.
+        // Prioritize essential interaction, query-matched & enabled MCP tools, and requested GitHub tools
+        // strictly ahead of secondary memory aliases and unrequested inspect tools.
+        val maxToolsCap = 56
+        val cappedTools = if (toolAccessMode != com.bit.data.ToolAccessMode.ALWAYS_AVAILABLE && modeAdjusted.size > maxToolsCap) {
+            val queryTokens = Regex("[a-z0-9]{3,}").findAll(q).map { it.value }.toSet()
+            val essentialFirst = setOf("ask_user", "create_plan", "todo_write", "spawn_subagent", "invoke_subagent")
+            val primaryCore = setOf(
+                "read_file", "write_file", "edit_file", "multi_edit", "apply_patch",
+                "list_dir", "search_files", "grep", "shell", "git_status", "git_diff", "git_log",
+                "web_search", "web_fetch", "get_time", "skill_view", "skills_list",
+                "memory_read", "memory_write", "memory_list", "vault_query", "recall", "remember",
+                "automation_create", "automation_list", "automation_manage"
+            )
+            val githubHighPriority = setOf(
+                "doctor", "github_api", "github_search", "github_file",
+                "github_create_pull_request", "git_status", "git_push", "git_pull"
+            )
+
+            fun mcpMatchesQuery(tool: com.bit.agent.harness.tools.AgentTool): Boolean {
+                val n = tool.definition.function.name.lowercase()
+                if (!n.startsWith("mcp_")) return false
+                if ("mcp" in queryTokens) return true
+                val serverPart = tool.group.removePrefix("mcp/").lowercase()
+                val nameAndServerTokens = Regex("[a-z0-9]{3,}")
+                    .findAll("$n $serverPart")
+                    .map { it.value }
+                    .toSet()
+                return queryTokens.any { tok -> tok in nameAndServerTokens }
+            }
+
+            val prioritized = modeAdjusted.sortedBy { tool ->
+                val n = tool.definition.function.name.lowercase()
+                when {
+                    n in essentialFirst -> 0
+                    mcpMatchesQuery(tool) -> 0
+                    wantsGithubQuery && n in githubHighPriority -> 0
+                    n.startsWith("mcp_") -> 1
+                    n in primaryCore -> 1
+                    n in alwaysExposed -> 2
+                    wantsBrowser && n.startsWith("browser_") -> 2
+                    n.startsWith("browser_") -> 4
+                    else -> 3
+                }
+            }
+            prioritized.take(maxToolsCap)
+        } else {
+            modeAdjusted
+        }
+
+        // Preserve concise guidance for core/MCP/GitHub tools; keep other descriptions <= 100 chars
+        val richDescriptionNames = alwaysExposed + setOf("doctor", "github_api", "github_search", "github_file")
+        return cappedTools.map { tool ->
             val origDef = tool.definition
             val origFunc = origDef.function
-            val trimmedDesc = origFunc.description.trim().lines().firstOrNull()?.take(100) ?: origFunc.description
+            val nameLower = origFunc.name.lowercase()
+            val trimmedDesc = when {
+                nameLower in richDescriptionNames -> origFunc.description.trim().replace("\n", " ").take(320)
+                nameLower.startsWith("mcp_") -> origFunc.description.trim().replace("\n", " ").take(220)
+                else -> origFunc.description.trim().lines().firstOrNull()?.take(100) ?: origFunc.description
+            }
             origDef.copy(
                 function = origFunc.copy(
                     description = trimmedDesc

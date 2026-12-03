@@ -223,7 +223,11 @@ class GitCheckoutTool(
                 properties = mapOf(
                     "branch" to ToolProperty(type = "string", description = "Branch name to switch to (or restore paths from)"),
                     "create" to ToolProperty(type = "boolean", description = "Create branch before switching (-b)"),
-                    "paths" to ToolProperty(type = "array", description = "Optional list of file paths to restore")
+                    "paths" to ToolProperty(
+                        type = "array",
+                        description = "Optional list of file paths to restore",
+                        items = ToolProperty(type = "string", description = "File path to restore")
+                    )
                 ),
                 required = emptyList()
             )

@@ -210,16 +210,11 @@ private fun ToolCallingConfigSection(
                             }
                         }
 
-                        Slider(
+                        BitSlider(
                             value = toolCallingConfig.maxRounds.toFloat(),
                             onValueChange = { onMaxRoundsChange(it.roundToInt()) },
                             valueRange = 1f..10f,
-                            steps = 8,
-                            colors = SliderDefaults.colors(
-                                thumbColor = MaterialTheme.colorScheme.primary,
-                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                            )
+                            steps = 8
                         )
                     }
                 }

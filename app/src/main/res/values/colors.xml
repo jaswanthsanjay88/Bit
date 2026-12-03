@@ -8,4 +8,5 @@
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
     <color name="bit_ink">#0F0F12</color>
+    <color name="mcp_icon_tint">#FF0F0F12</color>
 </resources>

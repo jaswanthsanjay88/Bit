@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.bit.models.Skill
 import com.bit.models.SkillType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -145,6 +146,7 @@ object SkillFolderImporter {
 
             importAllFromTarget(context, target, skillManager, skillFilters, onProgress)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "Error importing skill folder", e)
             Result.failure(e)
         }
@@ -331,6 +333,7 @@ object SkillFolderImporter {
                 tempDir.deleteRecursively()
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "Error importing skill folder", e)
             Result.failure(e)
         }
@@ -440,6 +443,7 @@ object SkillFolderImporter {
                 }
                 if (filesCount > 0) return true
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Log.w(TAG, "Codeload download exception ($zipUrl): ${e.message}")
             }
         }
@@ -526,6 +530,7 @@ object SkillFolderImporter {
 
             downloadedCount > 0
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.w(TAG, "Git Trees download exception: ${e.message}")
             false
         }

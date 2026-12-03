@@ -37,6 +37,12 @@ data class LearnTryAction(
 )
 
 @Immutable
+data class LearnLink(
+    val label: String,
+    val url: String
+)
+
+@Immutable
 data class LearnLesson(
     val id: String,
     val category: String,
@@ -50,9 +56,13 @@ data class LearnLesson(
     val beforeYouStart: List<String>,
     val steps: List<LearnStep>,
     val callouts: List<LearnCallout>,
-    val tryAction: LearnTryAction?
+    val tryAction: LearnTryAction?,
+    val extraActions: List<LearnTryAction> = emptyList(),
+    val links: List<LearnLink> = emptyList(),
+    val relatedIds: List<String> = emptyList()
 ) {
     val isDraft: Boolean get() = status.equals("draft", ignoreCase = true)
+    val allActions: List<LearnTryAction> get() = listOfNotNull(tryAction) + extraActions
 }
 
 object LearnLessonParser {
@@ -112,6 +122,36 @@ object LearnLessonParser {
                 val route = it.optString("routeTarget").trim()
                 if (lbl.isNotBlank() && route.isNotBlank()) LearnTryAction(lbl, route) else null
             }
+            val extraActionsList = buildList {
+                val aArr = obj.optJSONArray("extraActions")
+                if (aArr != null) {
+                    for (j in 0 until aArr.length()) {
+                        val a = aArr.optJSONObject(j) ?: continue
+                        val lbl = a.optString("label").trim()
+                        val route = a.optString("routeTarget").trim()
+                        if (lbl.isNotBlank() && route.isNotBlank()) add(LearnTryAction(lbl, route))
+                    }
+                }
+            }
+            val linksList = buildList {
+                val lArr = obj.optJSONArray("links")
+                if (lArr != null) {
+                    for (j in 0 until lArr.length()) {
+                        val l = lArr.optJSONObject(j) ?: continue
+                        val lbl = l.optString("label").trim()
+                        val url = l.optString("url").trim()
+                        if (lbl.isNotBlank() && url.isNotBlank()) add(LearnLink(lbl, url))
+                    }
+                }
+            }
+            val relatedList = buildList {
+                val rArr = obj.optJSONArray("related")
+                if (rArr != null) {
+                    for (j in 0 until rArr.length()) {
+                        rArr.optString(j)?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+            }
             val id = obj.optString("id").trim()
             if (id.isBlank()) continue
             list.add(
@@ -128,7 +168,10 @@ object LearnLessonParser {
                     beforeYouStart = beforeList,
                     steps = stepList,
                     callouts = calloutList,
-                    tryAction = tryAction
+                    tryAction = tryAction,
+                    extraActions = extraActionsList,
+                    links = linksList,
+                    relatedIds = relatedList
                 )
             )
         }

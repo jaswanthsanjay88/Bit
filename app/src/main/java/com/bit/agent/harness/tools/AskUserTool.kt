@@ -82,7 +82,7 @@ class AskUserTool(
                 for (i in 0 until limit) {
                     val obj = rawQuestions.optJSONObject(i) ?: continue
                     val id = obj.optString("id").trim().ifBlank { "q${i + 1}" }
-                    val qText = obj.optString("question").trim()
+                    val qText = obj.optString("question").ifBlank { obj.optString("prompt") }.trim()
                     if (qText.isBlank()) continue
                     var type = AskUserQuestionType.parse(obj.optString("type"))
                     val rawOpts = obj.optJSONArray("options")
@@ -115,7 +115,8 @@ class AskUserTool(
                     }
 
                     val defaults = parseDefaultValues(obj.opt("default"), opts).ifEmpty { recommendedLabels }
-                    val allowOther = obj.optBoolean("allowOther", false)
+                    // Default allowOther=true on option questions so the user can always type a custom answer if desired.
+                    val allowOther = obj.optBoolean("allowOther", true)
                     parsed += AskUserQuestionSpec(
                         id = id,
                         question = qText,
@@ -149,7 +150,7 @@ class AskUserTool(
                     question = legacyQ,
                     type = type,
                     options = legacyOpts,
-                    allowOther = root.optBoolean("allowOther", legacyOpts.isNotEmpty()),
+                    allowOther = root.optBoolean("allowOther", true),
                     defaultValues = defaults
                 )
             }
@@ -177,6 +178,32 @@ class AskUserTool(
             }
         }
 
+        /** Build `{ questionId -> defaultValue }` for explicit Skip with defaults. */
+        fun defaultAnswersMap(batch: AskUserBatchRequest): Map<String, Any?> {
+            val out = LinkedHashMap<String, Any?>()
+            batch.questions.forEach { q ->
+                when (q.type) {
+                    AskUserQuestionType.CONFIRM -> {
+                        val def = q.defaultValues.firstOrNull() ?: q.options.firstOrNull()?.label ?: "Yes"
+                        out[q.id] = def.equals("Yes", ignoreCase = true)
+                    }
+                    AskUserQuestionType.MULTI -> {
+                        val defs = q.defaultValues.ifEmpty { listOfNotNull(q.options.firstOrNull()?.label) }
+                        if (defs.isNotEmpty()) out[q.id] = defs
+                    }
+                    AskUserQuestionType.SINGLE -> {
+                        val def = q.defaultValues.firstOrNull() ?: q.options.firstOrNull()?.label
+                        if (!def.isNullOrBlank()) out[q.id] = def
+                    }
+                    AskUserQuestionType.TEXT -> {
+                        val def = q.defaultValues.firstOrNull()
+                        if (!def.isNullOrBlank()) out[q.id] = def
+                    }
+                }
+            }
+            return out
+        }
+
         fun formatResponseJson(answers: Map<String, Any?>, skipped: Boolean): String {
             val root = JSONObject()
             val answersObj = JSONObject()
@@ -200,12 +227,15 @@ class AskUserTool(
     }
 
     override val requiresApproval: Boolean get() = false
+    override val isReadOnly: Boolean get() = true
+    override val isDefaultExposure: Boolean get() = true
+    override val group: String get() = "planning/delegation"
 
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",
         function = ToolFunction(
             name = NAME,
-            description = "Ask the user 1 to 3 short clarifying questions when requirements are genuinely ambiguous or a decision affects UX, layout, or behavior. Returns JSON { \"answers\": { ... }, \"skipped\": boolean }.",
+            description = "Ask 1-3 short clarifying questions when requirements are ambiguous. Example: {\"title\":\"Project setup\",\"questions\":[{\"id\":\"stack\",\"question\":\"Which stack?\",\"type\":\"single\",\"options\":[{\"label\":\"Next.js\",\"recommended\":true},{\"label\":\"Vite + React\"}],\"allowOther\":true}]}. Returns {\"answers\":{...},\"skipped\":bool}.",
             parameters = ToolParameters(
                 properties = mapOf(
                     "title" to ToolProperty(
@@ -214,7 +244,32 @@ class AskUserTool(
                     ),
                     "questions" to ToolProperty(
                         type = "array",
-                        description = "1 to 3 questions: [{ id, question, type: 'single'|'multi'|'text'|'confirm', options?: [{ label, description? }], allowOther?: boolean, default?: string|string[]|boolean }]"
+                        description = "1 to 3 questions: [{ id, question, type: 'single'|'multi'|'text'|'confirm', options?: [{ label, description? }], allowOther?: boolean, default?: string|string[]|boolean }]",
+                        items = ToolProperty(
+                            type = "object",
+                            description = "Clarification question item",
+                            properties = mapOf(
+                                "id" to ToolProperty(type = "string", description = "Short question identifier"),
+                                "question" to ToolProperty(type = "string", description = "Question prompt shown to user"),
+                                "type" to ToolProperty(type = "string", description = "Question type: single, multi, text, or confirm"),
+                                "options" to ToolProperty(
+                                    type = "array",
+                                    description = "2 to 5 choices for single or multi questions",
+                                    items = ToolProperty(
+                                        type = "object",
+                                        description = "Choice option",
+                                        properties = mapOf(
+                                            "label" to ToolProperty(type = "string", description = "Choice label"),
+                                            "description" to ToolProperty(type = "string", description = "Optional short explanation"),
+                                            "recommended" to ToolProperty(type = "boolean", description = "Whether this option is recommended")
+                                        ),
+                                        required = listOf("label")
+                                    )
+                                ),
+                                "allowOther" to ToolProperty(type = "boolean", description = "Allow free-text custom answer alongside options")
+                            ),
+                            required = listOf("question")
+                        )
                     ),
                     "question" to ToolProperty(
                         type = "string",
@@ -222,7 +277,8 @@ class AskUserTool(
                     ),
                     "options" to ToolProperty(
                         type = "array",
-                        description = "Legacy single-question options (2 to 5 choices)"
+                        description = "Legacy single-question options (2 to 5 choices)",
+                        items = ToolProperty(type = "string", description = "Option label")
                     )
                 ),
                 required = emptyList()

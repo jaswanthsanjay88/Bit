@@ -1,11 +1,18 @@
 package com.bit.ui.screen.home
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +47,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bit.R
+import com.bit.models.enums.ProviderType
 import com.bit.models.messages.isInternal
 import com.bit.ui.components.ExpressiveDropdownMenu
 import com.bit.ui.components.ExpressiveDropdownMenuItem
@@ -67,8 +78,11 @@ import com.bit.ui.icons.TnIcons
 import com.bit.ui.motion.LocalBitMotionPolicy
 import com.bit.ui.theme.LocalBitHaptics
 import com.bit.ui.theme.LocalDarkMode
+import com.bit.ui.theme.extendedColors
 import com.bit.viewmodel.ChatViewModel
 import com.bit.viewmodel.LLMModelViewModel
+import com.bit.worker.ActiveModelSession
+import com.bit.worker.LlmModelWorker
 import com.kyant.backdrop.Backdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -93,6 +107,9 @@ internal fun TopBar(
     onOpenTerminal: () -> Unit = {},
     onOpenChanges: () -> Unit = {},
     onOpenProjectPicker: () -> Unit = {},
+    onAvatarClick: () -> Unit = {},
+    isDrawerOpen: Boolean = false,
+    drawerProgress: () -> Float = { 0f },
     chatViewModel: ChatViewModel? = null,
     llmModelViewModel: LLMModelViewModel? = null,
     bit: com.bit.ui.bitbot.BitController? = null,
@@ -116,11 +133,14 @@ internal fun TopBar(
     val dualPlanning by (chatViewModel?.dualPlanningEnabled ?: MutableStateFlow(false)).collectAsStateWithLifecycle()
     val thinkingEnabled by (chatViewModel?.thinkingModeEnabled ?: MutableStateFlow(true)).collectAsStateWithLifecycle()
     val isIncognito by (chatViewModel?.isIncognitoChat ?: MutableStateFlow(false)).collectAsStateWithLifecycle()
-    val isGeneratingHeader by (chatViewModel?.isGenerating ?: MutableStateFlow(false)).collectAsStateWithLifecycle()
-    val downloadStates by com.bit.service.ModelDownloadService.downloadStates.collectAsStateWithLifecycle()
-    val activeDownload = remember(downloadStates) {
-        downloadStates.values.filterIsInstance<com.bit.service.ModelDownloadService.DownloadState.Downloading>()
-            .maxByOrNull { it.progress }
+    val ggufLoaded by LlmModelWorker.isGgufModelLoaded.collectAsStateWithLifecycle()
+    val activeModelId by ActiveModelSession.currentModelId.collectAsStateWithLifecycle()
+    val activeProviderType by ActiveModelSession.currentModelType.collectAsStateWithLifecycle()
+    val isNetworkOnline = rememberOnlineConnectivity(context)
+    val isModelReady = when {
+        ggufLoaded -> true
+        activeProviderType == ProviderType.API -> !isOfflineOnly && isNetworkOnline && activeModelId.isNotBlank()
+        else -> !isOfflineOnly && activeModelId.isNotBlank()
     }
     val currentProjectId by (chatViewModel?.currentProjectId ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
     val currentWorkspaceId by (chatViewModel?.currentWorkspaceId ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
@@ -166,14 +186,11 @@ internal fun TopBar(
         backdrop = backdrop,
         topBrush = bg,
         navigationIcon = {
-            com.bit.ui.components.FloatingGlassCircleButton(
-                icon = TnIcons.Menu,
-                contentDescription = "Open sidebar",
+            com.bit.ui.components.FloatingSidebarButton(
+                isDrawerOpen = isDrawerOpen,
+                drawerProgress = drawerProgress,
                 backdrop = backdrop,
-                onClick = {
-                    haptics.pop()
-                    onMenuClick()
-                }
+                onClick = onMenuClick
             )
         },
         titleContent = {
@@ -181,13 +198,19 @@ internal fun TopBar(
                 sharedTransitionScope = sharedTransitionScope,
                 animatedVisibilityScope = animatedVisibilityScope,
                 title = displayTitle,
-                subtitle = workspaceSubtitle ?: "No workspace",
+                subtitle = if (isOfflineOnly) "Offline chatbot" else (workspaceSubtitle ?: "No workspace"),
                 isOfflineOnly = isOfflineOnly,
-                isGenerating = isGeneratingHeader,
-                downloadProgress = activeDownload?.progress,
-                onClick = {
+                isModelReady = isModelReady,
+                onAvatarClick = {
                     haptics.pop()
-                    onOpenProjectPicker()
+                    onAvatarClick()
+                },
+                bit = bit,
+                onClick = {
+                    if (!isOfflineOnly) {
+                        haptics.pop()
+                        onOpenProjectPicker()
+                    }
                 }
             )
         },
@@ -245,289 +268,179 @@ internal fun TopBar(
                         onDismissRequest = { menuExpanded = false },
                         glassSurface = true
                     ) {
-                        ExpressiveDropdownMenuItem(
-                            text = { Text("Chats & History") },
-                            leadingIcon = {
-                                Icon(TnIcons.Menu, contentDescription = null, modifier = Modifier.size(18.dp))
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                onMenuClick()
-                            }
-                        )
-                        ExpressiveDropdownMenuItem(
-                            text = { Text("New Conversation") },
-                            leadingIcon = {
-                                Icon(TnIcons.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                onNewChatClick()
-                            }
-                        )
-                        ExpressiveDropdownMenuItem(
-                            text = { Text("Workspace Files") },
-                            leadingIcon = {
-                                Icon(
-                                    painterResource(R.drawable.ic_chat_folder),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                onOpenFiles()
-                            }
-                        )
-                        ExpressiveDropdownMenuItem(
-                            text = { Text("Switch project") },
-                            leadingIcon = {
-                                Icon(
-                                    painterResource(R.drawable.ic_chat_folder),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                onOpenProjectPicker()
-                            }
-                        )
-
-                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
-
-                        // Read-only run mode status indicator; switching lives in the composer + menu
-                        ExpressiveDropdownMenuItem(
-                            text = { Text(if (planMode && !dualPlanning) "Mode · Plan" else if (dualPlanning) "Mode · Dual Plan" else "Mode · Build") },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Outlined.EditNote,
-                                    contentDescription = null,
-                                    tint = if (planMode) scheme.primary else scheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                            }
-                        )
-                        // AndroidHarness icons: Plan/Act Mode (EditNote), Dual Planning (ForkRight), Thinking (ic_brain)
-                        ExpressiveDropdownMenuItem(
-                            text = { Text(if (planMode && !dualPlanning) "Act mode" else "Plan mode") },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Outlined.EditNote,
-                                    contentDescription = null,
-                                    tint = if (planMode && !dualPlanning) scheme.primary else scheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            },
-                            trailingIcon = {
-                                if (planMode && !dualPlanning) {
-                                    Icon(Icons.Filled.Check, contentDescription = "Enabled", tint = scheme.primary)
-                                }
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                chatViewModel?.setPlanMode(!(planMode && !dualPlanning))
-                            }
-                        )
-                        ExpressiveDropdownMenuItem(
-                            text = { Text("Dual planning") },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Outlined.ForkRight,
-                                    contentDescription = null,
-                                    tint = if (dualPlanning) scheme.primary else scheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            },
-                            trailingIcon = {
-                                if (dualPlanning) {
-                                    Icon(Icons.Filled.Check, contentDescription = "Enabled", tint = scheme.primary)
-                                }
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                chatViewModel?.toggleDualPlanning()
-                            }
-                        )
-                        ExpressiveDropdownMenuItem(
-                            text = { Text(if (isIncognito) "Private chat · On" else "Private chat (no memory)") },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Outlined.Shield,
-                                    contentDescription = null,
-                                    tint = if (isIncognito) scheme.primary else scheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            },
-                            trailingIcon = {
-                                if (isIncognito) {
-                                    Icon(Icons.Filled.Check, contentDescription = "Enabled", tint = scheme.primary)
-                                }
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                chatViewModel?.toggleIncognitoChat()
-                            }
-                        )
-                        ExpressiveDropdownMenuItem(
-                            text = { Text(if (thinkingEnabled) "Thinking · On" else "Thinking · Off") },
-                            leadingIcon = {
-                                Icon(
-                                    painterResource(R.drawable.ic_brain),
-                                    contentDescription = null,
-                                    tint = if (thinkingEnabled) scheme.primary else scheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            },
-                            trailingIcon = {
-                                if (thinkingEnabled) {
-                                    Icon(Icons.Filled.Check, contentDescription = "Enabled", tint = scheme.primary)
-                                }
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                chatViewModel?.toggleThinkingMode()
-                            }
-                        )
-                        ExpressiveDropdownMenuItem(
-                            text = { Text("Permission · ${approvalMode.shortLabel}") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (approvalMode == com.bit.agent.approval.ApprovalMode.TURBO)
-                                        Icons.Outlined.WarningAmber
-                                    else
-                                        Icons.Outlined.Shield,
-                                    contentDescription = null,
-                                    tint = if (approvalMode == com.bit.agent.approval.ApprovalMode.TURBO)
-                                        scheme.error
-                                    else
-                                        scheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            },
-                            trailingIcon = {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = scheme.onSurfaceVariant
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                showPermissionPicker = true
-                            }
-                        )
-
-                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
-
-                        ExpressiveDropdownMenuItem(
-                            text = { Text("Terminal") },
-                            leadingIcon = {
-                                Icon(Icons.Outlined.Terminal, contentDescription = null, modifier = Modifier.size(20.dp))
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                onOpenTerminal()
-                            }
-                        )
-                        ExpressiveDropdownMenuItem(
-                            text = { Text("Browser") },
-                            leadingIcon = {
-                                Icon(Icons.Outlined.Language, contentDescription = null, modifier = Modifier.size(20.dp))
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                onOpenBrowser()
-                            }
-                        )
-                        ExpressiveDropdownMenuItem(
-                            text = { Text("Changes") },
-                            leadingIcon = {
-                                Icon(Icons.Outlined.History, contentDescription = null, modifier = Modifier.size(20.dp))
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                onOpenChanges()
-                            }
-                        )
-                        ExpressiveDropdownMenuItem(
-                            text = { Text("Model Store") },
-                            leadingIcon = {
-                                Icon(TnIcons.StoreFront, contentDescription = null, modifier = Modifier.size(18.dp))
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                onStoreButtonClicked("models")
-                            }
-                        )
-                        ExpressiveDropdownMenuItem(
-                            text = { Text("Memory Vault") },
-                            leadingIcon = {
-                                Icon(TnIcons.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                onMemoryClick()
-                            }
-                        )
-                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                        ExpressiveDropdownMenuItem(
-                            text = { Text("Settings") },
-                            leadingIcon = {
-                                Icon(TnIcons.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                haptics.pop()
-                                onSettingsClick()
-                            }
-                        )
-                        if (com.bit.BuildConfig.DEBUG) {
-                            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                        if (isOfflineOnly) {
                             ExpressiveDropdownMenuItem(
-                                text = { Text("Replay run (Original)") },
+                                text = {
+                                    Column {
+                                        Text("Offline chatbot")
+                                        Text(
+                                            text = "Agent tools & web disabled · Change in Settings",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onSurfaceVariant
+                                        )
+                                    }
+                                },
                                 leadingIcon = {
-                                    Icon(TnIcons.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(
+                                        imageVector = Icons.Outlined.CloudOff,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 },
                                 onClick = {
                                     menuExpanded = false
                                     haptics.pop()
-                                    chatViewModel?.replayRun(fastMode = false)
+                                    onSettingsClick()
                                 }
                             )
+                        } else {
+                            val currentProjectId by (chatViewModel?.currentProjectId ?: remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) }).collectAsStateWithLifecycle()
+                            val currentWorkspaceId by (chatViewModel?.currentWorkspaceId ?: remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) }).collectAsStateWithLifecycle()
+                            val hasOpenProject = !currentProjectId.isNullOrBlank() || !currentWorkspaceId.isNullOrBlank()
+
                             ExpressiveDropdownMenuItem(
-                                text = { Text("Replay run (Fast)") },
+                                text = {
+                                    androidx.compose.foundation.layout.Column {
+                                        Text("Files")
+                                        if (!hasOpenProject) {
+                                            Text(
+                                                text = "Open a project first",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = scheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                },
+                                enabled = hasOpenProject,
                                 leadingIcon = {
-                                    Icon(TnIcons.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(
+                                        painterResource(R.drawable.ic_chat_folder),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 },
                                 onClick = {
                                     menuExpanded = false
                                     haptics.pop()
-                                    chatViewModel?.replayRun(fastMode = true)
+                                    onOpenFiles()
                                 }
                             )
+
+                            ExpressiveDropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text("Terminal")
+                                        if (!hasOpenProject) {
+                                            Text(
+                                                text = "Open a project first",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                },
+                                enabled = hasOpenProject,
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Terminal, contentDescription = null, modifier = Modifier.size(20.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    haptics.pop()
+                                    onOpenTerminal()
+                                }
+                            )
+                            ExpressiveDropdownMenuItem(
+                                text = { Text("Browser") },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Language, contentDescription = null, modifier = Modifier.size(20.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    haptics.pop()
+                                    onOpenBrowser()
+                                }
+                            )
+                            ExpressiveDropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text("Changes")
+                                        if (!hasOpenProject) {
+                                            Text(
+                                                text = "Open a project first",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                },
+                                enabled = hasOpenProject,
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.History, contentDescription = null, modifier = Modifier.size(20.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    haptics.pop()
+                                    onOpenChanges()
+                                }
+                            )
+                            if (!hasOpenProject) {
+                                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                                ExpressiveDropdownMenuItem(
+                                    text = { Text("Open a project") },
+                                    leadingIcon = {
+                                        Icon(TnIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        haptics.pop()
+                                        onOpenProjectPicker()
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
     )
+}
+
+@Composable
+private fun rememberOnlineConnectivity(context: Context): Boolean {
+    var online by remember { mutableStateOf(true) }
+    DisposableEffect(context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        fun refresh() {
+            online = runCatching {
+                val active = cm?.activeNetwork ?: return@runCatching false
+                val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }.getOrDefault(false)
+        }
+        refresh()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                online = true
+            }
+
+            override fun onLost(network: Network) {
+                refresh()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                online = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }
+        }
+        val registered = runCatching {
+            cm?.registerDefaultNetworkCallback(cb)
+            true
+        }.getOrDefault(false)
+        onDispose {
+            if (registered) {
+                runCatching { cm?.unregisterNetworkCallback(cb) }
+            }
+        }
+    }
+    return online
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -538,12 +451,22 @@ private fun SessionTitleHeader(
     title: String?,
     subtitle: String,
     isOfflineOnly: Boolean = false,
-    isGenerating: Boolean = false,
-    downloadProgress: Float? = null,
+    isModelReady: Boolean = false,
+    onAvatarClick: () -> Unit = {},
+    bit: com.bit.ui.bitbot.BitController? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val avatarPrefs = com.bit.ui.theme.LocalAvatarPrefs.current
+    val scheme = MaterialTheme.colorScheme
+    val ext = MaterialTheme.extendedColors
+    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+    val avatarInteraction = remember { MutableInteractionSource() }
+    val isAvatarPressed by avatarInteraction.collectIsPressedAsState()
+    val avatarScale by animateFloatAsState(
+        targetValue = if (isAvatarPressed && !reduceMotion) 0.94f else 1f,
+        animationSpec = tween(durationMillis = 100),
+        label = "header_avatar_press"
+    )
     with(sharedTransitionScope) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -554,23 +477,63 @@ private fun SessionTitleHeader(
                 )
                 .padding(horizontal = 2.dp)
         ) {
-            if (avatarPrefs.showWhileWorking) {
-                val resolvedState = when {
-                    isGenerating -> com.bit.ui.bitbot.AvatarState.Thinking
-                    downloadProgress != null -> com.bit.ui.bitbot.AvatarState.Downloading
-                    else -> com.bit.ui.bitbot.AvatarState.Idle
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .graphicsLayer {
+                        scaleX = avatarScale
+                        scaleY = avatarScale
+                    }
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = avatarInteraction,
+                        indication = ripple(bounded = false),
+                        onClickLabel = "Customize BIT avatar",
+                        onClick = onAvatarClick
+                    )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .sharedElement(
+                            sharedTransitionScope.rememberSharedContentState(key = "onboarding_bit_avatar"),
+                            animatedVisibilityScope = animatedVisibilityScope,
+                            boundsTransform = { _, _ ->
+                                com.bit.ui.theme.OnboardingMotionTokens.sharedHeaderSpring()
+                            }
+                        )
+                ) {
+                    val headerPhase = bit?.phase ?: com.bit.ui.bitbot.AgentPhase.Idle
+                    val headerAvatarState = bit?.avatarState() ?: com.bit.ui.bitbot.AvatarState.Idle
+                    val headerExpression = bit?.expression() ?: headerPhase.mood.expression
+                    val isHeaderBusy = headerAvatarState != com.bit.ui.bitbot.AvatarState.Idle
+                    com.bit.ui.bitbot.CustomizableBitAvatar(
+                        expression = headerExpression,
+                        avatarState = headerAvatarState,
+                        staticBlinkOnly = !isHeaderBusy,
+                        size = 28.dp,
+                        contentDescription = "BIT avatar"
+                    )
+                    // Round 3: do not draw presence dot over Thinking dots; keep fixed 28dp slot so title never shifts
+                    if (headerAvatarState != com.bit.ui.bitbot.AvatarState.Thinking) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(scheme.surface)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isModelReady) ext.positive else scheme.outline)
+                            )
+                        }
+                    }
                 }
-                com.bit.ui.bitbot.CustomizableBitAvatar(
-                    expression = when {
-                        isGenerating -> com.bit.ui.bitbot.BitExpression.Working
-                        downloadProgress != null -> com.bit.ui.bitbot.BitExpression.Downloading
-                        else -> com.bit.ui.bitbot.BitExpression.Neutral
-                    },
-                    avatarState = resolvedState,
-                    workProgress = downloadProgress ?: 0f,
-                    size = 28.dp,
-                    modifier = Modifier.padding(end = 6.dp)
-                )
             }
             Column(
                 modifier = Modifier

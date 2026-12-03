@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Style
+import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ColorScheme
@@ -145,6 +146,7 @@ private val APPEARANCE_SECTION_ORDER = listOf(
     "appearance_glass_mode",
     "appearance_typography",
     "appearance_font_scale",
+    "appearance_show_site_icons",
     "appearance_reset"
 )
 
@@ -168,6 +170,7 @@ fun AppearanceSettingsScreen(
 
     val prefs by viewModel.appearancePrefs.collectAsStateWithLifecycle()
     val customFonts by viewModel.customFontsList.collectAsStateWithLifecycle()
+    val showSiteIcons by viewModel.showSiteIcons.collectAsStateWithLifecycle()
 
     val listState = rememberLazyListState()
 
@@ -1072,7 +1075,25 @@ fun AppearanceSettingsScreen(
                 }
             }
 
-            // 13. Reset all appearance
+            // 13. Web sources (Show site icons — ON by default)
+            item(key = "appearance_show_site_icons") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AppleSectionHeader("Web sources")
+                    AppleSettingsCard(
+                        modifier = Modifier.settingsHighlightPulse("appearance_show_site_icons", highlightedSettingId)
+                    ) {
+                        AppleSettingsSwitchRow(
+                            title = "Show site icons",
+                            description = "On by default. Fetches website favicons when displaying web search sources.",
+                            icon = Icons.Outlined.TravelExplore,
+                            checked = showSiteIcons,
+                            onCheckedChange = viewModel::setShowSiteIcons
+                        )
+                    }
+                }
+            }
+
+            // 14. Reset all appearance
             item(key = "appearance_reset") {
                 AppleSettingsCard(
                     modifier = Modifier.settingsHighlightPulse("appearance_reset", highlightedSettingId)

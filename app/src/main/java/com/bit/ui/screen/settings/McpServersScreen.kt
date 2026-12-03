@@ -412,6 +412,10 @@ fun McpServersScreen(
                                     onStartOAuth = {
                                         mcpManager.startAuthorization(server, context)
                                     },
+                                    onCancelOAuth = {
+                                        mcpManager.cancelAuthorization(server)
+                                        Toast.makeText(context, "Authorization cancelled", Toast.LENGTH_SHORT).show()
+                                    },
                                     onClearOAuth = {
                                         scope.launch {
                                             mcpManager.clearAuthorization(server)
@@ -731,6 +735,7 @@ fun McpServerCard(
     onToggleToolApproval: (String, Boolean) -> Unit,
     onSyncServer: () -> Unit,
     onStartOAuth: () -> Unit,
+    onCancelOAuth: () -> Unit = {},
     onClearOAuth: () -> Unit,
     onEditServer: () -> Unit,
     onDeleteServer: () -> Unit
@@ -805,7 +810,7 @@ fun McpServerCard(
                     )
                 }
 
-                Switch(
+                com.bit.ui.components.BitSwitch(
                     checked = server.isEnabled,
                     onCheckedChange = onToggleServer,
                     modifier = Modifier.padding(start = 8.dp)
@@ -846,7 +851,7 @@ fun McpServerCard(
 
                     // OAuth 2.1 Section
                     val oauth = server.commonOptions.oauth
-                    if (oauth != null && oauth.enabled || status is McpStatus.NeedsAuthorization) {
+                    if (oauth != null && oauth.enabled || status is McpStatus.NeedsAuthorization || status is McpStatus.Authorizing) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -869,19 +874,44 @@ fun McpServerCard(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = if (oauth?.isAuthorized == true) "Authorized • Bearer Token Active" else "Needs Authorization",
+                                        text = when {
+                                            status is McpStatus.Authorizing -> "Waiting for browser callback…"
+                                            oauth?.isAuthorized == true -> buildString {
+                                                append("Authorized • Bearer Active")
+                                                if (!oauth.refreshToken.isNullOrBlank()) append(" • Auto-refresh")
+                                            }
+                                            else -> "Needs Authorization"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = if (oauth?.isAuthorized == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                        color = when {
+                                            status is McpStatus.Authorizing -> MaterialTheme.colorScheme.primary
+                                            oauth?.isAuthorized == true -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.error
+                                        }
                                     )
                                 }
 
-                                if (oauth?.isAuthorized == true) {
-                                    TextButton(onClick = onClearOAuth) {
-                                        Text("Disconnect", color = MaterialTheme.colorScheme.error)
+                                when {
+                                    status is McpStatus.Authorizing -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                            TextButton(onClick = onCancelOAuth) {
+                                                Text("Cancel")
+                                            }
+                                        }
                                     }
-                                } else {
-                                    Button(onClick = onStartOAuth) {
-                                        Text("Connect")
+                                    oauth?.isAuthorized == true -> {
+                                        TextButton(onClick = onClearOAuth) {
+                                            Text("Disconnect", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                    else -> {
+                                        Button(onClick = onStartOAuth) {
+                                            Text("Connect")
+                                        }
                                     }
                                 }
                             }
@@ -991,7 +1021,7 @@ fun McpToolItem(
                         )
                     }
                 }
-                Switch(
+                com.bit.ui.components.BitSwitch(
                     checked = tool.enable,
                     onCheckedChange = onToggleEnable
                 )
@@ -1088,10 +1118,15 @@ fun McpServerEditDialog(
     onDismiss: () -> Unit,
     onSave: (name: String, url: String, isStreamable: Boolean, headers: List<Pair<String, String>>, oauth: McpOAuthState?) -> Unit
 ) {
+    val existingOAuth = server?.commonOptions?.oauth
     var name by remember(server) { mutableStateOf(server?.name.orEmpty()) }
     var url by remember(server) { mutableStateOf(server?.url.orEmpty()) }
     var isStreamable by remember(server) { mutableStateOf(server is McpServerConfig.StreamableHTTPServer || server == null) }
-    var enableOAuth by remember(server) { mutableStateOf(server?.commonOptions?.oauth?.enabled == true) }
+    var enableOAuth by remember(server) { mutableStateOf(existingOAuth?.enabled == true) }
+    var clientId by remember(server) { mutableStateOf(existingOAuth?.clientId.orEmpty()) }
+    var clientSecret by remember(server) { mutableStateOf(existingOAuth?.clientSecret.orEmpty()) }
+    var oauthScope by remember(server) { mutableStateOf(existingOAuth?.scope.orEmpty()) }
+    var useLoopbackRedirect by remember(server) { mutableStateOf(existingOAuth?.useLoopbackRedirect == true) }
     var customHeaders by remember(server) {
         mutableStateOf(
             server?.commonOptions?.headers?.joinToString("\n") { "${it.first}: ${it.second}" }.orEmpty()
@@ -1107,6 +1142,8 @@ fun McpServerEditDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState())
                     .padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1167,11 +1204,58 @@ fun McpServerEditDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("OAuth 2.1 Authentication", style = MaterialTheme.typography.bodyMedium)
-                        Text("Auto-discover PRM / AS endpoints", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Auto-discover PRM / AS endpoints or enter Client ID", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Switch(checked = enableOAuth, onCheckedChange = { enableOAuth = it })
+                    com.bit.ui.components.BitSwitch(checked = enableOAuth, onCheckedChange = { enableOAuth = it })
+                }
+
+                AnimatedVisibility(visible = enableOAuth) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = clientId,
+                            onValueChange = { clientId = it },
+                            label = { Text("Client ID (optional)") },
+                            placeholder = { Text("Auto-registered via DCR if empty") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = clientSecret,
+                            onValueChange = { clientSecret = it },
+                            label = { Text("Client Secret (optional)") },
+                            placeholder = { Text("Required only for confidential clients") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = oauthScope,
+                            onValueChange = { oauthScope = it },
+                            label = { Text("Scopes (optional)") },
+                            placeholder = { Text("e.g. mcp:tools read") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("Localhost Callback (127.0.0.1)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "Use http://127.0.0.1 redirect instead of bit://oauth/callback",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            com.bit.ui.components.BitSwitch(
+                                checked = useLoopbackRedirect,
+                                onCheckedChange = { useLoopbackRedirect = it }
+                            )
+                        }
+                    }
                 }
             }
         },
@@ -1204,7 +1288,26 @@ fun McpServerEditDialog(
                             }
                         }
                     val oauthState = if (enableOAuth) {
-                        server?.commonOptions?.oauth ?: McpOAuthState(enabled = true)
+                        val trimmedClientId = clientId.trim().ifBlank { null }
+                        val trimmedSecret = clientSecret.trim().ifBlank { null }
+                        val trimmedScope = oauthScope.trim().ifBlank { null }
+                        val credentialsChanged = existingOAuth != null && (
+                            existingOAuth.clientId.orEmpty() != (trimmedClientId ?: "") ||
+                                existingOAuth.useLoopbackRedirect != useLoopbackRedirect
+                            )
+                        McpOAuthState(
+                            enabled = true,
+                            clientId = trimmedClientId,
+                            clientSecret = trimmedSecret,
+                            authorizationEndpoint = existingOAuth?.authorizationEndpoint,
+                            tokenEndpoint = existingOAuth?.tokenEndpoint,
+                            registrationEndpoint = existingOAuth?.registrationEndpoint,
+                            scope = trimmedScope,
+                            accessToken = if (credentialsChanged) null else existingOAuth?.accessToken,
+                            refreshToken = if (credentialsChanged) null else existingOAuth?.refreshToken,
+                            expiresAt = if (credentialsChanged) 0L else (existingOAuth?.expiresAt ?: 0L),
+                            useLoopbackRedirect = useLoopbackRedirect
+                        )
                     } else null
                     onSave(name.trim(), url.trim(), isStreamable, parsedHeaders, oauthState)
                 },
@@ -1446,7 +1549,7 @@ fun McpMarketplaceCard(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Hub,
+                            imageVector = TnIcons.Mcp,
                             contentDescription = null,
                             tint = scheme.primary,
                             modifier = Modifier.size(12.dp)

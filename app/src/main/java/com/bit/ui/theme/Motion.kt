@@ -319,35 +319,97 @@ fun Modifier.bouncyClick(
         )
 }
 
+fun <T> springFromResponse(
+    responseSec: Float,
+    dampingRatio: Float
+): androidx.compose.animation.core.SpringSpec<T> {
+    val safeResponse = responseSec.coerceAtLeast(0.05f).toDouble()
+    val omega = (2.0 * kotlin.math.PI) / safeResponse
+    return spring(
+        dampingRatio = dampingRatio,
+        stiffness = (omega * omega).toFloat()
+    )
+}
+
 object OnboardingMotionTokens {
     val EnterEasing = MotionEasing.decelerate
     val ExitEasing = MotionEasing.accelerate
     val StandardEasing = MotionEasing.emphasized
     val LoopEasing = MotionEasing.linear
 
+    // Splash -> Hello radial reveal (~1.2 s total)
+    const val SplashHoldMs = 160
+    const val SplashRevealMs = 450
+    const val SplashEyesOpenMs = 220
+    const val SplashStarHalfTurnMs = 400
+    const val WelcomeBgFadeMs = 450
+    const val WelcomeSparkleDelayMs = 220
+    const val WelcomeContentStartMs = 780
+
+    // Hero resize & avatar position
+    const val HeroResizeResponseSec = 0.55f
+    const val HeroResizeDampingRatio = 0.88f
+    const val HeroAvatarResponseSec = 0.45f
+    const val HeroAvatarDampingRatio = 0.80f
+
+    fun <T> heroResizeSpring(): androidx.compose.animation.core.SpringSpec<T> =
+        springFromResponse(HeroResizeResponseSec, HeroResizeDampingRatio)
+
+    fun <T> heroAvatarSpring(): androidx.compose.animation.core.SpringSpec<T> =
+        springFromResponse(HeroAvatarResponseSec, HeroAvatarDampingRatio)
+
+    // Press & Glass feedback (scale 1.04, response 0.30s, damping 0.7)
+    const val GlassPressScale = 1.04f
+    const val GlassPressResponseSec = 0.30f
+    const val GlassPressDampingRatio = 0.70f
+
+    fun <T> glassPressSpring(): androidx.compose.animation.core.SpringSpec<T> =
+        springFromResponse(GlassPressResponseSec, GlassPressDampingRatio)
+
     const val PressDurationMs = 120
     const val PressScale = 0.97f
 
-    const val SelectDampingRatio = 0.8f
-    const val SelectStiffness = 500f
+    // Selection checkmark & nod (response 0.25s, damping 0.8)
+    const val SelectResponseSec = 0.25f
+    const val SelectDampingRatio = 0.80f
+    val SelectStiffness: Float = ((2.0 * kotlin.math.PI / SelectResponseSec) * (2.0 * kotlin.math.PI / SelectResponseSec)).toFloat()
     const val SelectScale = 1.02f
 
-    fun <T> selectSpring(): androidx.compose.animation.core.SpringSpec<T> = spring(
-        dampingRatio = SelectDampingRatio,
-        stiffness = SelectStiffness
-    )
+    fun <T> selectSpring(): androidx.compose.animation.core.SpringSpec<T> =
+        springFromResponse(SelectResponseSec, SelectDampingRatio)
 
-    const val SwapOutDurationMs = 160
+    // Content step transition (out: rise 12dp in 90ms; in: 80ms delay -> 220ms ease-out from +16dp; stagger 40ms max 3)
+    const val SwapOutDurationMs = 90
     val SwapOutTranslateY: Dp = (-12).dp
 
-    const val SwapInDurationMs = 320
     const val SwapInDelayMs = 80
-    val SwapInTranslateY: Dp = 20.dp
+    const val SwapInDurationMs = 220
+    val SwapInTranslateY: Dp = 16.dp
 
-    const val StaggerStepMs = 50
-    const val StaggerMaxItems = 4
+    const val StaggerStepMs = 40
+    const val StaggerMaxItems = 3
 
-    const val StageDampingRatio = 0.8f
+    // Gaze tracking
+    const val GazeFollowMs = 120
+    const val GazeReturnMs = 600
+
+    // Step 3 morph & color crossfade
+    const val ShapeMorphResponseSec = 0.35f
+    const val ShapeMorphDampingRatio = 0.85f
+    const val ColorCrossfadeMs = 300
+
+    fun <T> shapeMorphSpring(): androidx.compose.animation.core.SpringSpec<T> =
+        springFromResponse(ShapeMorphResponseSec, ShapeMorphDampingRatio)
+
+    // Shared-element header handoff (response 0.45s, damping 0.88, content +160ms)
+    const val SharedHeaderResponseSec = 0.45f
+    const val SharedHeaderDampingRatio = 0.88f
+    const val SharedHeaderContentDelayMs = 160
+
+    fun <T> sharedHeaderSpring(): androidx.compose.animation.core.SpringSpec<T> =
+        springFromResponse(SharedHeaderResponseSec, SharedHeaderDampingRatio)
+
+    const val StageDampingRatio = 0.80f
     const val StageStiffness = 200f
 
     fun <T> stageSpring(): androidx.compose.animation.core.SpringSpec<T> = spring(
@@ -355,7 +417,7 @@ object OnboardingMotionTokens {
         stiffness = StageStiffness
     )
 
-    const val HeroDurationMs = 800
+    const val HeroDurationMs = 450
     const val HeroSparkleBloomDampingRatio = 0.62f
     const val HeroSparkleBloomStiffness = 240f
 
@@ -364,21 +426,18 @@ object OnboardingMotionTokens {
         stiffness = HeroSparkleBloomStiffness
     )
 
-    const val WelcomeBgFadeMs = 400
-    const val WelcomeSparkleDelayMs = 200
-    const val WelcomeContentStartMs = 880
-    const val ReducedMotionFadeMs = 150
+    const val ReducedMotionFadeMs = 100
 
     const val BreatheDurationMs = 4000
     const val BlobDriftPrimaryMs = 32000
     const val BlobDriftSecondaryMs = 38000
 
     const val CheckStrokeMs = 200
-    const val PrivateRingDurationMs = 400
+    const val PrivateRingDurationMs = 300
     const val ErrorShakeDurationMs = 240
     val ErrorShakeAmplitude: Dp = 6.dp
-    const val SuccessSwellDurationMs = 480
-    const val ParticleBurstDurationMs = 480
+    const val SuccessSwellDurationMs = 450
+    const val ParticleBurstDurationMs = 450
 }
 
 val LocalOnboardingPayoffPending = androidx.compose.runtime.compositionLocalOf { false }

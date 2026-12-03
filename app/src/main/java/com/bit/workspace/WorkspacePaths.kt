@@ -60,7 +60,8 @@ object WorkspacePaths {
     }
 
     /**
-     * Ensures bundled references (e.g. Alpine & Debian command manuals) exist inside /workspace/references.
+     * Ensures bundled environment references live inside `.agent/references` inside `/workspace`
+     * so user project roots remain clean and clutter-free.
      */
     fun ensureBundledReferences(appFilesDir: File, rootDir: File) {
         try {
@@ -68,12 +69,24 @@ object WorkspacePaths {
             if (skillsRefDir.exists() && skillsRefDir.isDirectory) {
                 val files = skillsRefDir.listFiles()?.filter { it.isFile }.orEmpty()
                 if (files.isNotEmpty()) {
-                    val targetRefsDir = File(rootDir, "references")
-                    targetRefsDir.mkdirs()
+                    val agentRefsDir = File(rootDir, ".agent/references")
+                    agentRefsDir.mkdirs()
                     files.forEach { src ->
-                        val dest = File(targetRefsDir, src.name)
+                        val dest = File(agentRefsDir, src.name)
                         if (!dest.exists() || dest.length() != src.length()) {
                             src.copyTo(dest, overwrite = true)
+                        }
+                    }
+                    // Clean up legacy top-level /workspace/references if it only contains exact bundled copies
+                    val legacyDir = File(rootDir, "references")
+                    if (legacyDir.exists() && legacyDir.isDirectory) {
+                        val bundledNames = files.map { it.name }.toSet()
+                        val legacyFiles = legacyDir.listFiles()?.toList().orEmpty()
+                        if (legacyFiles.all { it.isFile && it.name in bundledNames }) {
+                            legacyFiles.forEach { it.delete() }
+                            if (legacyDir.listFiles()?.isEmpty() == true) {
+                                legacyDir.delete()
+                            }
                         }
                     }
                 }

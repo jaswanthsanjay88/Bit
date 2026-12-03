@@ -15,6 +15,12 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 
+class McpUnauthorizedException(
+    val statusCode: Int,
+    val wwwAuthenticate: String? = null,
+    message: String
+) : IOException(message)
+
 /**
  * Robust MCP (Model Context Protocol) Client.
  * Supports:
@@ -183,29 +189,35 @@ class McpClient(
                 }
 
             try {
-                val response: Response = client.newCall(requestBuilder.build()).execute()
-                response.header(MCP_SESSION_ID_HEADER)?.let {
-                    activeSessionId = it
+                client.newCall(requestBuilder.build()).execute().use { response ->
+                    response.header(MCP_SESSION_ID_HEADER)?.let {
+                        activeSessionId = it
+                    }
+
+                    val body = response.body.string()
+
+                    if (response.isSuccessful) {
+                        resolvedPostUrl = requestUrl
+                        return@withContext parseJsonRpcResponse(body)
+                    }
+
+                    if (response.code == 401 || response.code == 403) {
+                        throw McpUnauthorizedException(
+                            statusCode = response.code,
+                            wwwAuthenticate = response.header("WWW-Authenticate"),
+                            message = "HTTP ${response.code} Unauthorized: $body"
+                        )
+                    }
+
+                    if (response.code == 404) {
+                        Log.w(TAG, "Endpoint $requestUrl returned 404, probing next candidate...")
+                        lastError = IOException("HTTP ${response.code}: $body")
+                    } else {
+                        throw IOException("Server returned HTTP ${response.code}: $body")
+                    }
                 }
-
-                val body = response.body.string()
-
-                if (response.isSuccessful) {
-                    resolvedPostUrl = requestUrl
-                    return@withContext parseJsonRpcResponse(body)
-                }
-
-                if (response.code == 401 || response.code == 403) {
-                    throw IOException("HTTP ${response.code} Unauthorized: $body")
-                }
-
-                if (response.code == 404) {
-                    Log.w(TAG, "Endpoint $requestUrl returned 404, probing next candidate...")
-                    lastError = IOException("HTTP ${response.code}: $body")
-                    continue
-                }
-
-                throw IOException("Server returned HTTP ${response.code}: $body")
+            } catch (e: McpUnauthorizedException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e
                 Log.d(TAG, "Attempt on $requestUrl failed: ${e.message}")
@@ -259,6 +271,8 @@ class McpClient(
 
         try {
             executeJsonRpc(initPayload)
+        } catch (e: McpUnauthorizedException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "MCP initialize handshake note: ${e.message}")
         }

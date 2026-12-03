@@ -1,23 +1,19 @@
 package com.bit.ui.onboarding
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Unit tests verifying the 4-screen redesign gating & background progress contract:
- * 1. Full power (`BYOK`) never gates Done (0 blocking waits; free cloud auto-selects).
- * 2. Private (`OfflineOnly`) gates Done ONLY on the local offline model readiness.
- * 3. Combined progress across Voice / Workspace / Dev tools / Offline model stays bounded 0..1.
+ * Verifies onboarding hard constraint #4 (never block the user waiting for downloads)
+ * and RAM-matched recommended offline model selection across device tiers.
  */
 class OnboardingEssentialsGatingTest {
 
     @Test
-    fun fullPowerMode_neverGatesDone_evenWhileInstallsAreIncomplete() {
-        val state = OnboardingUiState(
-            step = OnboardingStep.Done,
+    fun bothModes_neverBlockContinueOrStartChattingWhileDownloadsRun() {
+        val agentDownloading = OnboardingUiState(
+            step = OnboardingStep.GetReady,
             thinkingMode = ThinkingMode.BYOK,
             modeLocked = true,
             sttProgress = 0.25f,
@@ -27,36 +23,35 @@ class OnboardingEssentialsGatingTest {
             gradleProgress = 0.1f,
             essentialsDone = false
         )
+        assertTrue("BYOK & Agent must never block onboarding", agentDownloading.isChatReadyToOpen)
 
-        assertTrue("Full power must allow Start chatting immediately", state.isChatReadyToOpen)
-        assertNull("Full power must not show a Done gate progress fill", state.privateModelGateProgress)
-    }
-
-    @Test
-    fun privateMode_gatesDoneOnlyOnOfflineModel_notVoice() {
-        val downloading = OnboardingUiState(
-            step = OnboardingStep.Done,
+        val offlineDownloading = OnboardingUiState(
+            step = OnboardingStep.GetReady,
             thinkingMode = ThinkingMode.OfflineOnly,
             modeLocked = true,
-            sttProgress = 0.0f,
-            ttsProgress = 0.0f,
-            modelState = ModelSetupState.Downloading(progress = 0.62f)
+            modelState = ModelSetupState.Downloading(progress = 0.42f)
         )
-        assertFalse("Private mode must wait while offline model downloads", downloading.isChatReadyToOpen)
-        assertEquals(0.62f, downloading.privateModelGateProgress ?: -1f, 0.001f)
-
-        val modelReadyVoicePending = downloading.copy(
-            sttProgress = 0.2f,
-            ttsProgress = 0.1f,
-            modelState = ModelSetupState.Ready
-        )
-        assertTrue("Private mode unlocks once local model is ready even if Voice is still finishing", modelReadyVoicePending.isChatReadyToOpen)
-        assertNull(modelReadyVoicePending.privateModelGateProgress)
+        assertTrue("Offline only must not block Continue while downloading", offlineDownloading.isChatReadyToOpen)
     }
 
     @Test
-    fun combinedSetupProgress_computesSinglePercentageAcrossModeTasks() {
-        val fullPower = OnboardingUiState(
+    fun recommendedOfflineModel_matchesDeviceRamAndDisplaysFitsYourPhone() {
+        val compact = OnboardingUiState(totalRamGb = 4.0f).recommendedOfflineModel
+        assertEquals("liquid-lfm2-350m", compact.id)
+        assertEquals("Fits your phone", compact.desc)
+
+        val mid = OnboardingUiState(totalRamGb = 8.0f).recommendedOfflineModel
+        assertEquals("qwen3.5-0.8b-q4km", mid.id)
+        assertEquals("Fits your phone", mid.desc)
+
+        val high = OnboardingUiState(totalRamGb = 12.0f).recommendedOfflineModel
+        assertEquals("qwen2.5-1.5b-q4km", high.id)
+        assertEquals("Fits your phone", high.desc)
+    }
+
+    @Test
+    fun combinedSetupProgress_computesBoundedProgressForAgentAndOffline() {
+        val agent = OnboardingUiState(
             thinkingMode = ThinkingMode.BYOK,
             sttProgress = 1.0f,
             ttsProgress = 1.0f,
@@ -64,16 +59,12 @@ class OnboardingEssentialsGatingTest {
             sdkProgress = 0.5f,
             gradleProgress = 0.5f
         )
-        // Voice = 1.0, Workspace = 0.5, Dev = 0.5 => average = 2.0 / 3.0 = 0.6667
-        assertEquals(0.6667f, fullPower.combinedSetupProgress, 0.01f)
+        assertEquals(0.6667f, agent.combinedSetupProgress, 0.01f)
 
-        val privateMode = OnboardingUiState(
+        val offline = OnboardingUiState(
             thinkingMode = ThinkingMode.OfflineOnly,
-            sttProgress = 1.0f,
-            ttsProgress = 0.0f,
             modelState = ModelSetupState.Downloading(progress = 0.5f)
         )
-        // Voice = 0.5, Offline model = 0.5 => average = 0.5
-        assertEquals(0.5f, privateMode.combinedSetupProgress, 0.01f)
+        assertEquals(0.5f, offline.combinedSetupProgress, 0.01f)
     }
 }

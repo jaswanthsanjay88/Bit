@@ -764,10 +764,9 @@ internal fun RepositoryCard(
                 )
             }
 
-            Switch(
+            com.bit.ui.components.BitSwitch(
                 checked = repository.isEnabled,
                 onCheckedChange = {
-                    haptics.selection()
                     onToggle()
                 }
             )

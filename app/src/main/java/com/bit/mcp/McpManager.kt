@@ -54,6 +54,7 @@ class McpManager @Inject constructor(
             _servers.value.find { it.id == serverId }
         },
         scope = scope,
+        autoMarkConnectedOnAuth = false,
     )
 
     private val sessionRegistry = McpSessionRegistry(
@@ -396,6 +397,12 @@ class McpManager @Inject constructor(
         }
         _servers.value = updated
         persistServers(updated)
+        val updatedServer = updated.find { it.id == serverId }
+        if (updatedServer != null && oauthState?.isAuthorized == true && !updatedServer.isEnabled) {
+            statusStore.update(serverId, McpStatus.Stopped)
+        }
+        sessionRegistry.reconcile(updated)
+        notifyPluginCacheInvalidated()
     }
 
     /**

@@ -224,7 +224,7 @@ fun OnboardingStage(
         label = "sparkle_glow_alpha"
     )
 
-    val targetMarkColor = if (markState is OnboardingMarkState.Error) palette.errorTint else Color.White
+    val targetMarkColor = if (markState is OnboardingMarkState.Error) palette.errorTint else palette.markDefaultTint
     val markTint by animateColorAsState(
         targetValue = targetMarkColor,
         animationSpec = tween(OnboardingMotionTokens.ReducedMotionFadeMs),

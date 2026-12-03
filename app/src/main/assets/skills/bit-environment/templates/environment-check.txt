@@ -1,0 +1,12 @@
+Use only after an environment failure or explicit diagnostic request.
+
+Record observed facts only; omit sections that do not apply:
+- Operating mode & approval mode:
+- Workspace path & writable status:
+- Privileged bridge status (Shizuku / Dhizuku / storage grant, if relevant):
+- `env_status` summary (OS/API, PRoot rootfs, Java/Gradle/Node/Python/Git, SDK platform):
+- Exact first failing command and stderr / exit code:
+- Prerequisite fixed and verification re-run result:
+- Remaining blocker or permission required from user:
+
+Never print tokens, API keys, passwords, full environment dumps, or guessed passing examples.

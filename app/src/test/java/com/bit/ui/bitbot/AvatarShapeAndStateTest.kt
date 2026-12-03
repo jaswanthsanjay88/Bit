@@ -43,7 +43,7 @@ class AvatarShapeAndStateTest {
         assertEquals(1.00f, AvatarShapeGeometry.faceCircleOf(AvatarShape.ROUND).diameter, 0.001f)
         assertEquals(0.84f, AvatarShapeGeometry.faceCircleOf(AvatarShape.SQUIRCLE).diameter, 0.001f)
         assertEquals(0.66f, AvatarShapeGeometry.faceCircleOf(AvatarShape.HEART).diameter, 0.001f)
-        assertEquals(0.50f, AvatarShapeGeometry.faceCircleOf(AvatarShape.CLOUD).diameter, 0.001f)
+        assertEquals(0.62f, AvatarShapeGeometry.faceCircleOf(AvatarShape.CLOUD).diameter, 0.001f)
     }
 
     @Test
@@ -61,6 +61,22 @@ class AvatarShapeAndStateTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun defaultAvatarColorIsWhiteWithAccessibleDarkEyes() {
+        assertEquals(AvatarPalette.ID_WHITE, AvatarPalette.DEFAULT_COLOR_ID)
+        val defaults = com.bit.ui.theme.AvatarPrefs()
+        assertEquals(AvatarPalette.ID_WHITE, defaults.colorId)
+        val resolved = AvatarPalette.baseColorFor(
+            colorId = defaults.colorId,
+            themePrimary = Color(0xFF3B82F6),
+            customArgb = defaults.customColorArgb
+        )
+        assertEquals(Color.White, resolved)
+        val eye = AvatarPalette.eyeColorFor(resolved)
+        assertEquals(AvatarPalette.LogoDarkInk, eye)
+        assertTrue(contrastRatio(eye, resolved) >= 4.5f)
     }
 
     @Test

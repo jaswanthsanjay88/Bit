@@ -24,10 +24,16 @@ class OnboardingThemeContrastTest {
 
         BitPresetThemes.forEach { preset ->
             listOf(
+                "${preset.id}/light" to preset.lightScheme,
                 "${preset.id}/dark" to preset.darkScheme,
                 "${preset.id}/amoled" to preset.amoledScheme
             ).forEach { (label, scheme) ->
                 val palette = computeOnboardingPalette(scheme)
+                assertEquals(
+                    "[$label] Onboarding canvasBackground must match theme homescreen background",
+                    scheme.background,
+                    palette.canvasBackground
+                )
 
                 val ctaOnCanvasRatio = contrastRatio(palette.ctaLabelColor, palette.ctaCompositeOverCanvas)
                 val peakAurora = palette.blobPrimary.compositeOver(palette.canvasBackground)

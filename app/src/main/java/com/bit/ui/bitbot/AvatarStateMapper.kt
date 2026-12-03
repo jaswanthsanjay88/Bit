@@ -110,17 +110,30 @@ object AvatarStateMapper {
         isGenerating: Boolean,
         isStreamingTokens: Boolean = false,
         stalledAfterSec: Long = 0L,
+        errorText: String? = null,
         isDownloading: Boolean = false,
-        downloadProgress: Float = 0f
+        downloadProgress: Float = 0f,
+        downloadName: String? = null
     ): AvatarStatusState {
         if (isDownloading) {
+            val pct = (downloadProgress.coerceIn(0f, 1f) * 100f).toInt()
+            val name = downloadName?.takeIf { it.isNotBlank() }?.let { truncateReadable(it, 28) } ?: "model"
             return AvatarStatusState(
                 phase = AgentRunPhase.DOWNLOADING,
                 expression = BitExpression.Downloading,
-                label = "Downloading model",
+                label = if (pct > 0) "Downloading $name $pct%" else "Downloading $name…",
                 avatarState = AvatarState.Downloading,
                 progress = downloadProgress.coerceIn(0f, 1f),
                 isSpecificActionLabel = true
+            )
+        }
+        if (!errorText.isNullOrBlank()) {
+            return AvatarStatusState(
+                phase = AgentRunPhase.ERROR,
+                expression = BitExpression.Error,
+                label = truncateReadable(errorText, 56).ifBlank { "Something went wrong" },
+                isTerminalError = true,
+                isActiveWork = false
             )
         }
         if (stream == null) {
@@ -128,7 +141,7 @@ object AvatarStateMapper {
                 AvatarStatusState(
                     phase = AgentRunPhase.WAKING,
                     expression = BitExpression.Waking,
-                    label = "Waking up"
+                    label = "Thinking…"
                 )
             } else {
                 AvatarStatusState(
@@ -177,13 +190,14 @@ object AvatarStateMapper {
             }
         }
 
-        // Stalled takes priority if no progress for >= 20s (or explicit Stalled item)
+        // Stalled takes priority if no progress for >= 15s (or explicit Stalled item)
         val stalledItem = items.lastOrNull { it is RunStreamItem.Stalled } as? RunStreamItem.Stalled
-        if (isGenerating && (stalledItem != null || stalledAfterSec >= 20L)) {
+        if (isGenerating && (stalledItem != null || stalledAfterSec >= 15L)) {
             return AvatarStatusState(
                 phase = AgentRunPhase.STALLED,
                 expression = BitExpression.Stalled,
-                label = stalledItem?.stepLabel?.takeIf { it.isNotBlank() } ?: "Taking a while",
+                label = stalledItem?.stepLabel?.takeIf { it.isNotBlank() }?.let { truncateReadable(it, 48) }
+                    ?: "Taking a while…",
                 todoProgress = todoProgress
             )
         }
@@ -201,7 +215,18 @@ object AvatarStateMapper {
             )
         }
 
-        // Active edit / streaming reply tokens -> Writing
+        // Parent avatar shows Waiting while delegating to active sub-agents
+        val runningSubagent = items.any { it is RunStreamItem.SubAgent && it.status == com.bit.ui.run.SubagentRunStatus.Running }
+        if (runningSubagent) {
+            return AvatarStatusState(
+                phase = AgentRunPhase.WAITING_FOR_YOU,
+                expression = BitExpression.WaitingForYou,
+                label = "Waiting on sub-agents",
+                todoProgress = todoProgress
+            )
+        }
+
+        // Active edit -> Writing
         val liveEdit = items.lastOrNull {
             (it is RunStreamItem.Edit && it.status == ActionStatus.Running) ||
                 (it is RunStreamItem.EditGroup && it.status == ActionStatus.Running)
@@ -211,8 +236,8 @@ object AvatarStateMapper {
                 is RunStreamItem.Edit -> liveEdit.fileName
                 is RunStreamItem.EditGroup -> liveEdit.currentFileName
                 else -> ""
-            }
-            val label = if (fileName.isNotBlank()) "Editing $fileName" else "Writing"
+            }.let { truncateReadable(it, 36) }
+            val label = if (fileName.isNotBlank()) "Writing $fileName…" else "Writing…"
             return AvatarStatusState(
                 phase = AgentRunPhase.WRITING,
                 expression = BitExpression.Typing,
@@ -222,18 +247,24 @@ object AvatarStateMapper {
             )
         }
 
-        // Active web search / browsing
+        // Active web search (binoculars) / web page reading
         val liveWeb = items.lastOrNull {
             it is RunStreamItem.WebSearch && (it.status is WebSearchStatus.Searching || it.status is WebSearchStatus.Reading)
         } as? RunStreamItem.WebSearch
         if (liveWeb != null) {
-            val q = liveWeb.queries.firstOrNull().orEmpty()
-            val verb = if (liveWeb.status is WebSearchStatus.Reading) "Reading results" else "Searching"
+            val q = truncateReadable(liveWeb.queries.firstOrNull().orEmpty(), 40)
+            val isReadingPage = liveWeb.status is WebSearchStatus.Reading
+            val label = when {
+                isReadingPage && q.isNotBlank() -> "Reading $q…"
+                isReadingPage -> "Reading page…"
+                q.isNotBlank() -> "Searching the web for $q…"
+                else -> "Searching the web…"
+            }
             return AvatarStatusState(
-                phase = AgentRunPhase.SEARCHING,
-                expression = if (liveWeb.status is WebSearchStatus.Reading) BitExpression.Reading else BitExpression.Searching,
-                label = if (q.isNotBlank()) "$verb · $q" else verb,
-                isSpecificActionLabel = q.isNotBlank(),
+                phase = if (isReadingPage) AgentRunPhase.READING else AgentRunPhase.SEARCHING,
+                expression = if (isReadingPage) BitExpression.Reading else BitExpression.WebSearching,
+                label = label,
+                isSpecificActionLabel = true,
                 todoProgress = todoProgress
             )
         }
@@ -245,7 +276,7 @@ object AvatarStateMapper {
         if (liveGroup != null) {
             return mapRunningKind(
                 kind = liveGroup.kind,
-                rawLabel = listOf(liveGroup.groupVerb, liveGroup.groupTarget).filter { it.isNotBlank() }.joinToString(" ").ifBlank { liveGroup.title },
+                rawTarget = liveGroup.groupTarget.ifBlank { liveGroup.title },
                 hasSpecific = liveGroup.groupTarget.isNotBlank(),
                 todoProgress = todoProgress
             )
@@ -255,11 +286,10 @@ object AvatarStateMapper {
             it is RunStreamItem.Action && it.status == ActionStatus.Running
         } as? RunStreamItem.Action
         if (liveAction != null) {
-            val text = listOf(liveAction.verb, liveAction.target).filter { it.isNotBlank() }.joinToString(" ")
             return mapRunningKind(
                 kind = liveAction.kind,
-                rawLabel = text.ifBlank { "Working" },
-                hasSpecific = liveAction.target.isNotBlank(),
+                rawTarget = liveAction.target.ifBlank { liveAction.rawToolName },
+                hasSpecific = liveAction.target.isNotBlank() || liveAction.rawToolName.isNotBlank(),
                 todoProgress = todoProgress
             )
         }
@@ -269,7 +299,7 @@ object AvatarStateMapper {
             return AvatarStatusState(
                 phase = AgentRunPhase.WRITING,
                 expression = BitExpression.Speaking,
-                label = "Writing response",
+                label = "Writing response…",
                 isSpecificActionLabel = true,
                 todoProgress = todoProgress
             )
@@ -281,7 +311,7 @@ object AvatarStateMapper {
             return AvatarStatusState(
                 phase = AgentRunPhase.THINKING,
                 expression = BitExpression.Thinking,
-                label = "Thinking",
+                label = "Thinking…",
                 todoProgress = todoProgress
             )
         }
@@ -292,7 +322,7 @@ object AvatarStateMapper {
             return AvatarStatusState(
                 phase = AgentRunPhase.WAKING,
                 expression = BitExpression.Waking,
-                label = starting.label.ifBlank { "Waking up" },
+                label = starting.label.ifBlank { "Thinking…" },
                 todoProgress = todoProgress
             )
         }
@@ -313,7 +343,7 @@ object AvatarStateMapper {
             AvatarStatusState(
                 phase = AgentRunPhase.THINKING,
                 expression = BitExpression.Thinking,
-                label = "Thinking",
+                label = "Thinking…",
                 todoProgress = todoProgress
             )
         } else {
@@ -329,58 +359,84 @@ object AvatarStateMapper {
 
     private fun mapRunningKind(
         kind: ActionKind,
-        rawLabel: String,
+        rawTarget: String,
         hasSpecific: Boolean,
         todoProgress: TodoRingProgress?
-    ): AvatarStatusState = when (kind) {
-        ActionKind.FileRead -> AvatarStatusState(
-            phase = AgentRunPhase.READING,
-            expression = BitExpression.Reading,
-            label = rawLabel,
-            isSpecificActionLabel = hasSpecific,
-            todoProgress = todoProgress
-        )
-        ActionKind.Search -> AvatarStatusState(
-            phase = AgentRunPhase.SEARCHING,
-            expression = BitExpression.Searching,
-            label = rawLabel,
-            isSpecificActionLabel = hasSpecific,
-            todoProgress = todoProgress
-        )
-        ActionKind.Web -> AvatarStatusState(
-            phase = AgentRunPhase.SEARCHING,
-            expression = BitExpression.Browsing,
-            label = rawLabel,
-            isSpecificActionLabel = hasSpecific,
-            todoProgress = todoProgress
-        )
-        ActionKind.FileEdit -> AvatarStatusState(
-            phase = AgentRunPhase.WRITING,
-            expression = BitExpression.Typing,
-            label = rawLabel,
-            isSpecificActionLabel = hasSpecific,
-            todoProgress = todoProgress
-        )
-        ActionKind.Terminal -> AvatarStatusState(
-            phase = AgentRunPhase.RUNNING_COMMAND,
-            expression = BitExpression.RunningCommand,
-            label = rawLabel,
-            isSpecificActionLabel = hasSpecific,
-            todoProgress = todoProgress
-        )
-        ActionKind.Plan -> AvatarStatusState(
-            phase = AgentRunPhase.THINKING,
-            expression = BitExpression.Pondering,
-            label = rawLabel,
-            isSpecificActionLabel = hasSpecific,
-            todoProgress = todoProgress
-        )
-        ActionKind.Subagent, ActionKind.Skill, ActionKind.Other -> AvatarStatusState(
-            phase = AgentRunPhase.THINKING,
-            expression = BitExpression.Working,
-            label = rawLabel,
-            isSpecificActionLabel = hasSpecific,
-            todoProgress = todoProgress
-        )
+    ): AvatarStatusState {
+        val clean = truncateReadable(rawTarget, if (kind == ActionKind.Web) 40 else 36)
+        return when (kind) {
+            ActionKind.FileRead -> AvatarStatusState(
+                phase = AgentRunPhase.READING,
+                expression = BitExpression.Reading,
+                label = if (clean.isNotBlank()) "Reading $clean…" else "Reading file…",
+                isSpecificActionLabel = clean.isNotBlank(),
+                todoProgress = todoProgress
+            )
+            ActionKind.Search -> AvatarStatusState(
+                phase = AgentRunPhase.SEARCHING,
+                expression = BitExpression.Searching,
+                label = if (clean.isNotBlank()) "Searching $clean…" else "Searching…",
+                isSpecificActionLabel = clean.isNotBlank(),
+                todoProgress = todoProgress
+            )
+            ActionKind.Web -> {
+                val isSearch = rawTarget.contains("search", ignoreCase = true) ||
+                    (!rawTarget.startsWith("http", ignoreCase = true) && !rawTarget.contains("."))
+                AvatarStatusState(
+                    phase = if (isSearch) AgentRunPhase.SEARCHING else AgentRunPhase.READING,
+                    expression = if (isSearch) BitExpression.WebSearching else BitExpression.Reading,
+                    label = when {
+                        isSearch && clean.isNotBlank() -> "Searching the web for $clean…"
+                        isSearch -> "Searching the web…"
+                        clean.isNotBlank() -> "Reading $clean…"
+                        else -> "Reading page…"
+                    },
+                    isSpecificActionLabel = true,
+                    todoProgress = todoProgress
+                )
+            }
+            ActionKind.FileEdit -> AvatarStatusState(
+                phase = AgentRunPhase.WRITING,
+                expression = BitExpression.Typing,
+                label = if (clean.isNotBlank()) "Writing $clean…" else "Writing file…",
+                isSpecificActionLabel = clean.isNotBlank(),
+                todoProgress = todoProgress
+            )
+            ActionKind.Terminal -> AvatarStatusState(
+                phase = AgentRunPhase.RUNNING_COMMAND,
+                expression = BitExpression.RunningCommand,
+                label = if (clean.isNotBlank()) "Running $clean…" else "Running command…",
+                isSpecificActionLabel = clean.isNotBlank(),
+                todoProgress = todoProgress
+            )
+            ActionKind.Plan -> AvatarStatusState(
+                phase = AgentRunPhase.THINKING,
+                expression = BitExpression.Thinking,
+                label = "Planning…",
+                isSpecificActionLabel = false,
+                todoProgress = todoProgress
+            )
+            ActionKind.Subagent, ActionKind.Skill, ActionKind.Other -> AvatarStatusState(
+                phase = AgentRunPhase.RUNNING_COMMAND,
+                expression = BitExpression.RunningCommand,
+                label = if (hasSpecific && clean.isNotBlank()) "Running $clean…" else "Running tool…",
+                isSpecificActionLabel = clean.isNotBlank(),
+                todoProgress = todoProgress
+            )
+        }
+    }
+
+    /** Strips raw JSON objects/brackets & truncates cleanly for one-line labels. */
+    internal fun truncateReadable(raw: String, maxChars: Int): String {
+        val trimmed = raw.trim().replace(Regex("\\s+"), " ")
+        if (trimmed.isBlank()) return ""
+        if ((trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+            (trimmed.startsWith("[") && trimmed.endsWith("]"))
+        ) {
+            return ""
+        }
+        val cleaned = trimmed.replace(Regex("\\{[^}]*\\}"), "").trim()
+        if (cleaned.isBlank()) return ""
+        return if (cleaned.length <= maxChars) cleaned else cleaned.take(maxChars - 1).trimEnd() + "…"
     }
 }

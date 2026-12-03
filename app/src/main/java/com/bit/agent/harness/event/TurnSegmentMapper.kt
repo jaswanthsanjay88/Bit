@@ -158,7 +158,9 @@ object TurnSegmentMapper {
                             result = segment.output ?: "",
                             executionTimeMs = 0L,
                             success = (segment.status != StepStatus.Failed),
-                            toolCallId = segment.id
+                            toolCallId = segment.id,
+                            startedAtMs = segment.timestamp,
+                            endedAtMs = segment.timestamp
                         )
                     )
                 }
@@ -177,7 +179,9 @@ object TurnSegmentMapper {
                             result = "Updated ${segment.path} (+${segment.added} -${segment.removed})",
                             executionTimeMs = 0L,
                             success = (segment.status != StepStatus.Failed),
-                            toolCallId = segment.id
+                            toolCallId = segment.id,
+                            startedAtMs = segment.timestamp,
+                            endedAtMs = segment.timestamp
                         )
                     )
                 }

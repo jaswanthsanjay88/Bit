@@ -39,13 +39,18 @@ class BitAgentService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var alertsEnabled: Boolean = true
+    @Volatile private var liveUpdatesEnabled: Boolean = true
+    private var lastPromoted: Boolean = false
+    private var lastShortText: String = ""
+    private var lastAlertSessionId: String? = null
 
     override fun onCreate() {
         super.onCreate()
         NotificationChannels.createAllChannels(this)
         acquireWakeLock()
 
-        val initialNotif = buildOngoingNotification("Agent initializing...")
+        val initialNotif = buildOngoingNotification(AgentRuntimeCoordinator.activeStatusText.value)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceCompat.startForeground(
                 this,
@@ -59,6 +64,16 @@ class BitAgentService : Service() {
             startForeground(FOREGROUND_NOTIFICATION_ID, initialNotif)
         }
 
+        // Observe notification preferences so Live Updates toggle/permission takes effect immediately
+        scope.launch {
+            com.bit.data.AppSettingsDataStore(applicationContext).notificationPrefs.collect { prefs ->
+                alertsEnabled = com.bit.notification.NotificationHelper.hasPermission(this@BitAgentService) &&
+                    prefs.longRunProgressEnabled
+                liveUpdatesEnabled = prefs.liveUpdatesEnabled
+                updateOngoingNotification(AgentRuntimeCoordinator.activeStatusText.value, forceImmediate = true)
+            }
+        }
+
         // Observe runtime status updates
         scope.launch {
             AgentRuntimeCoordinator.activeStatusText.collect { status ->
@@ -67,22 +82,26 @@ class BitAgentService : Service() {
         }
 
         // Observe interactive approval / question alerts
-        var lastAlertSessionId: String? = null
+        var activeAlertSessionId: String? = null
         scope.launch {
             AgentRuntimeCoordinator.pendingAlert.collect { alert ->
                 if (alert != null) {
-                    lastAlertSessionId = alert.sessionId
+                    activeAlertSessionId = alert.sessionId
                     postActionNeededNotification(alert)
                 } else {
-                    cancelAlertNotification(lastAlertSessionId)
+                    cancelAlertNotification(activeAlertSessionId)
+                    activeAlertSessionId = null
                 }
+                updateOngoingNotification(AgentRuntimeCoordinator.activeStatusText.value, forceImmediate = true)
             }
         }
 
-        // Observe running state: stop service when complete
+        // Observe running state: promote on active start, stop service when complete
         scope.launch {
             AgentRuntimeCoordinator.isAgentRunning.collect { isRunning ->
-                if (!isRunning) {
+                if (isRunning) {
+                    updateOngoingNotification(AgentRuntimeCoordinator.activeStatusText.value, forceImmediate = true)
+                } else {
                     releaseWakeLock()
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
@@ -97,7 +116,10 @@ class BitAgentService : Service() {
         val title = intent?.getStringExtra("chat_title")
         if (!title.isNullOrBlank()) {
             currentChatTitle = title
-            updateOngoingNotification("BIT is working in $currentChatTitle")
+            val initialText = AgentRuntimeCoordinator.activeStatusText.value
+                .takeIf { it.isNotBlank() && it != com.bit.notification.LiveUpdateSupport.IDLE_STATUS }
+                ?: "BIT is working in $currentChatTitle"
+            updateOngoingNotification(initialText, forceImmediate = true)
         }
         when (intent?.action) {
             ACTION_STOP_SERVICE -> {
@@ -145,8 +167,14 @@ class BitAgentService : Service() {
     }
 
     private fun buildOngoingNotification(statusText: String): Notification {
+        val pendingAlert = AgentRuntimeCoordinator.pendingAlert.value
+        val activeSessionId = pendingAlert?.sessionId
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (!activeSessionId.isNullOrBlank()) {
+                putExtra(com.bit.notification.NotificationHelper.EXTRA_CHAT_ID, activeSessionId)
+                putExtra(AgentNotificationActionReceiver.EXTRA_SESSION_ID, activeSessionId)
+            }
         }
         val contentPendingIntent = PendingIntent.getActivity(
             this,
@@ -157,6 +185,9 @@ class BitAgentService : Service() {
 
         val stopIntent = Intent(this, AgentNotificationActionReceiver::class.java).apply {
             action = AgentNotificationActionReceiver.ACTION_STOP
+            if (!activeSessionId.isNullOrBlank()) {
+                putExtra(AgentNotificationActionReceiver.EXTRA_SESSION_ID, activeSessionId)
+            }
         }
         val stopPendingIntent = PendingIntent.getBroadcast(
             this,
@@ -165,22 +196,118 @@ class BitAgentService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val extraActions = buildList {
+            if (alertsEnabled && pendingAlert != null && !pendingAlert.isQuestion) {
+                add(
+                    NotificationCompat.Action.Builder(
+                        0,
+                        "Approve",
+                        actionBroadcastPendingIntent(
+                            action = AgentNotificationActionReceiver.ACTION_APPROVE,
+                            sessionId = pendingAlert.sessionId,
+                            requestCode = 102
+                        )
+                    ).build()
+                )
+                add(
+                    NotificationCompat.Action.Builder(
+                        0,
+                        "Deny",
+                        actionBroadcastPendingIntent(
+                            action = AgentNotificationActionReceiver.ACTION_DENY,
+                            sessionId = pendingAlert.sessionId,
+                            requestCode = 103
+                        )
+                    ).build()
+                )
+            }
+        }
+
+        val effectiveStatus = when {
+            !alertsEnabled -> "Running in background"
+            pendingAlert != null -> pendingAlert.headline
+            else -> statusText.ifBlank { "Working on your task…" }
+        }
+        val isActive = AgentRuntimeCoordinator.isAgentRunning.value
+        val promotable = com.bit.notification.LiveUpdateSupport.isLiveUpdatePromotable(
+            alertsEnabled = alertsEnabled,
+            liveUpdatesEnabled = liveUpdatesEnabled,
+            isActive = isActive,
+            statusText = statusText
+        )
+        val shortText = if (promotable) {
+            com.bit.notification.LiveUpdateSupport.liveUpdateShortText(statusText, pendingAlert)
+        } else {
+            null
+        }
+        val title = if (alertsEnabled) {
+            currentChatTitle.takeIf { it.isNotBlank() && it != "Active Chat" }?.let { "BIT · $it" } ?: "BIT Agent"
+        } else {
+            "BIT"
+        }
+
         return com.bit.notification.NotificationHelper.buildLiveProgressNotification(
             context = this,
             channelId = NotificationChannels.AGENT_LONG_RUN_PROGRESS,
-            title = "BIT Agent",
-            contentText = statusText.ifBlank { "Working on your task…" },
+            title = title,
+            contentText = effectiveStatus,
             progressPercent = 0,
             indeterminate = true,
             smallIconRes = R.drawable.ic_stat_bit,
             contentIntent = contentPendingIntent,
             stopPendingIntent = stopPendingIntent,
-            ongoing = true
+            ongoing = true,
+            promotedOngoing = promotable,
+            shortCriticalText = shortText,
+            extraActions = extraActions
         )
     }
 
-    private fun updateOngoingNotification(statusText: String) {
-        if (com.bit.notification.NotificationHelper.shouldThrottleProgress(FOREGROUND_NOTIFICATION_ID)) return
+    private fun actionBroadcastPendingIntent(
+        action: String,
+        sessionId: String,
+        requestCode: Int
+    ): PendingIntent {
+        val intent = Intent(this, AgentNotificationActionReceiver::class.java).apply {
+            this.action = action
+            putExtra(AgentNotificationActionReceiver.EXTRA_SESSION_ID, sessionId)
+        }
+        return PendingIntent.getBroadcast(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun updateOngoingNotification(statusText: String, forceImmediate: Boolean = false) {
+        val pendingAlert = AgentRuntimeCoordinator.pendingAlert.value
+        val promotable = com.bit.notification.LiveUpdateSupport.isLiveUpdatePromotable(
+            alertsEnabled = alertsEnabled,
+            liveUpdatesEnabled = liveUpdatesEnabled,
+            isActive = AgentRuntimeCoordinator.isAgentRunning.value,
+            statusText = statusText
+        )
+        val nextShort = if (promotable) {
+            com.bit.notification.LiveUpdateSupport.liveUpdateShortText(statusText, pendingAlert)
+        } else {
+            ""
+        }
+        val stateTransitioned = forceImmediate ||
+            promotable != lastPromoted ||
+            nextShort != lastShortText ||
+            pendingAlert?.sessionId != lastAlertSessionId
+        if (!stateTransitioned &&
+            com.bit.notification.NotificationHelper.shouldThrottleProgress(FOREGROUND_NOTIFICATION_ID, forceImmediate = false)
+        ) {
+            return
+        }
+        if (stateTransitioned) {
+            com.bit.notification.NotificationHelper.shouldThrottleProgress(FOREGROUND_NOTIFICATION_ID, forceImmediate = true)
+        }
+        lastPromoted = promotable
+        lastShortText = nextShort
+        lastAlertSessionId = pendingAlert?.sessionId
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         nm.notify(FOREGROUND_NOTIFICATION_ID, buildOngoingNotification(statusText))
     }

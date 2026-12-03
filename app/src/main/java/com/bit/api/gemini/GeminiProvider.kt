@@ -254,35 +254,16 @@ class GeminiProvider : LlmProvider {
         if (config.codeExecutionEnabled) tools.add(ApiTool(codeExecution = JsonObject(emptyMap())))
         if (config.googleSearchEnabled) tools.add(ApiTool(googleSearch = JsonObject(emptyMap())))
 
-        val functionDeclarations = config.tools?.map { td ->
+        val functionDeclarations = config.tools?.map { rawTd ->
+            val td = rawTd.sanitized()
             GeminiFunctionDeclaration(
                 name = td.function.name,
                 description = td.function.description,
-                parameters = JsonObject(
-                    mapOf(
-                        "type" to JsonPrimitive(td.function.parameters.type),
-                        "properties" to JsonObject(
-                            td.function.parameters.properties.mapValues { (_, prop) ->
-                                val propMap = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
-                                    "type" to JsonPrimitive(prop.type),
-                                    "description" to JsonPrimitive(prop.description)
-                                )
-                                if (prop.items != null) {
-                                    propMap["items"] = JsonObject(
-                                        mapOf(
-                                            "type" to JsonPrimitive(prop.items.type),
-                                            "description" to JsonPrimitive(prop.items.description)
-                                        )
-                                    )
-                                }
-                                JsonObject(propMap)
-                            }
-                        ),
-                        "required" to kotlinx.serialization.json.JsonArray(
-                            td.function.parameters.required.map { JsonPrimitive(it) }
-                        )
-                    )
-                )
+                parameters = if (td.function.parameters.properties.isEmpty()) {
+                    null
+                } else {
+                    td.function.parameters.toSchemaJsonObject(requireObjectProperties = true)
+                }
             )
         }
         if (!functionDeclarations.isNullOrEmpty()) {

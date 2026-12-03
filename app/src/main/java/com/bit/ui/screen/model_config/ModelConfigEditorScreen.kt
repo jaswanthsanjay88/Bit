@@ -1337,7 +1337,7 @@ private fun IntField(
             }
         }
 
-        Slider(
+        com.bit.ui.components.BitSlider(
             value = value.toFloat(),
             onValueChange = { onValueChange(it.toInt()) },
             valueRange = range.first.toFloat()..range.last.toFloat(),
@@ -1390,7 +1390,7 @@ private fun FloatField(
             }
         }
 
-        Slider(
+        com.bit.ui.components.BitSlider(
             value = value,
             onValueChange = onValueChange,
             valueRange = range,

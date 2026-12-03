@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -41,12 +42,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -97,12 +96,12 @@ fun PromptNavigatorHost(
     content: @Composable (contentModifier: Modifier) -> Unit,
 ) {
     val density = LocalDensity.current
-    val haptics = LocalHapticFeedback.current
+    val bitHaptics = com.bit.ui.theme.LocalBitHaptics.current
     val currentItems by rememberUpdatedState(items)
     val currentOnJump by rememberUpdatedState(onJump)
 
     // ---- tunables -------------------------------------------------------------------
-    val stripW = 44.dp          // touch zone on the right edge
+    val stripW = 28.dp          // narrow right-edge touch zone activated only after a long press
     val endPad = 8.dp           // gap between bars and the screen edge
     val vPad = 96.dp            // keep the rail clear of header / input bar
     val maxSpacing = 14.dp
@@ -149,11 +148,15 @@ fun PromptNavigatorHost(
 
     val activeIndex by remember(n) { derivedStateOf { indexAt(fingerY) } }
 
-    // haptic tick every time the scrub crosses into a new prompt
+    // Haptic tick only while actively scrubbing across prompts via deliberate long-press
     var lastTick by remember { mutableIntStateOf(-1) }
-    if (active && activeIndex != lastTick) {
-        if (lastTick != -1) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        lastTick = activeIndex
+    LaunchedEffect(active, activeIndex) {
+        if (!active) {
+            lastTick = -1
+        } else if (activeIndex != lastTick) {
+            if (lastTick != -1) bitHaptics.tick()
+            lastTick = activeIndex
+        }
     }
 
     val primary = MaterialTheme.colorScheme.primary
@@ -166,17 +169,34 @@ fun PromptNavigatorHost(
             .pointerInput(n) {
                 if (n < 2) return@pointerInput
                 val stripPx = stripW.toPx()
+                val longPressMs = viewConfiguration.longPressTimeoutMillis
+                val touchSlopPx = viewConfiguration.touchSlop
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    // Only the edge strip can start a scrub; everything else scrolls normally.
+                    // Only a deliberate long press on the right edge strip enters scrub mode;
+                    // normal scrolling passes through completely untouched with zero haptics.
                     if (down.position.x < size.width - stripPx) return@awaitEachGesture
 
-                    fingerY = down.position.y
-                    lastTick = -1
-                    active = true
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val longPressed: Boolean = withTimeoutOrNull<Boolean>(longPressMs) {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            val c = ev.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
+                            if (!c.pressed) return@withTimeoutOrNull false
+                            if ((c.position - down.position).getDistance() > touchSlopPx) {
+                                return@withTimeoutOrNull false
+                            }
+                        }
+                        @Suppress("UNREACHABLE_CODE")
+                        true
+                    } ?: true
+                    if (!longPressed) return@awaitEachGesture
 
-                    // Initial pass + consume: the list underneath never sees the drag.
+                    fingerY = down.position.y
+                    lastTick = indexAt(fingerY)
+                    active = true
+                    bitHaptics.longPress()
+
+                    // Initial pass + consume: the list underneath never sees the scrub drag.
                     var committed = false
                     while (true) {
                         val ev = awaitPointerEvent(PointerEventPass.Initial)
@@ -191,7 +211,7 @@ fun PromptNavigatorHost(
                     }
                     if (committed) {
                         val item = currentItems.getOrNull(indexAt(fingerY))
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        bitHaptics.selection()
                         active = false
                         if (item != null) currentOnJump(item)
                     } else {

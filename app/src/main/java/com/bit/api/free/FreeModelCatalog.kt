@@ -36,10 +36,15 @@ object FreeModelCatalog {
     const val POLLINATIONS_ENDPOINT = "https://text.pollinations.ai/openai"
     private const val CACHE_FILE_NAME = "kilo_free_catalog_cache.json"
 
+    private val previewTokenRegex = Regex("""(?:^|[^a-z0-9])preview(?:[^a-z0-9]|$)""", RegexOption.IGNORE_CASE)
+
+    fun isPreviewModel(id: String, name: String = ""): Boolean =
+        previewTokenRegex.containsMatchIn(id) || (name.isNotBlank() && previewTokenRegex.containsMatchIn(name))
+
     val SEED_FREE_MODELS = listOf(
         FreeModelDefinition(
             id = "openrouter/free",
-            modelName = "openrouter/free",
+            modelName = "OpenRouter Free",
             provider = "Kilo Gateway",
             endpoint = KILO_ENDPOINT,
             contextSize = 200_000,
@@ -50,7 +55,7 @@ object FreeModelCatalog {
         ),
         FreeModelDefinition(
             id = "kilo-auto/free",
-            modelName = "kilo-auto/free",
+            modelName = "Auto Free",
             provider = "Kilo Gateway",
             endpoint = KILO_ENDPOINT,
             contextSize = 262_144,
@@ -65,17 +70,6 @@ object FreeModelCatalog {
             provider = "Kilo Gateway",
             endpoint = KILO_ENDPOINT,
             contextSize = 1_000_000,
-            supportsThinking = true,
-            supportsTools = true,
-            supportsImages = true,
-            rateLimitNote = "Kilo · ~200 req/hour per IP"
-        ),
-        FreeModelDefinition(
-            id = "dots-studio/dots-3-note-preview:free",
-            modelName = "Dots Studio: Dots3-Note Preview (free)",
-            provider = "Kilo Gateway",
-            endpoint = KILO_ENDPOINT,
-            contextSize = 512_000,
             supportsThinking = true,
             supportsTools = true,
             supportsImages = true,
@@ -101,17 +95,6 @@ object FreeModelCatalog {
             supportsThinking = true,
             supportsTools = true,
             supportsImages = true,
-            rateLimitNote = "Kilo · ~200 req/hour per IP"
-        ),
-        FreeModelDefinition(
-            id = "baidu/ernie-5.5-flash-preview:free",
-            modelName = "Baidu: ERNIE-5.5-Flash-Preview (free)",
-            provider = "Kilo Gateway",
-            endpoint = KILO_ENDPOINT,
-            contextSize = 1_024_000,
-            supportsThinking = true,
-            supportsTools = true,
-            supportsImages = false,
             rateLimitNote = "Kilo · ~200 req/hour per IP"
         ),
         FreeModelDefinition(
@@ -251,10 +234,13 @@ object FreeModelCatalog {
         val arr = JSONArray(jsonStr)
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
+            val id = obj.getString("id")
+            val name = obj.optString("modelName", id)
+            if (isPreviewModel(id, name)) continue
             list.add(
                 FreeModelDefinition(
-                    id = obj.getString("id"),
-                    modelName = obj.optString("modelName", obj.getString("id")),
+                    id = id,
+                    modelName = name,
                     provider = obj.optString("provider", "Kilo Gateway"),
                     endpoint = obj.optString("endpoint", KILO_ENDPOINT),
                     contextSize = obj.optInt("contextSize", 262_144),
@@ -288,6 +274,7 @@ object FreeModelCatalog {
                 if (!isFree) continue
 
                 val rawName = item.optString("name", id).ifBlank { id }
+                if (isPreviewModel(id, rawName)) continue
                 val contextLen = item.optInt("context_length", 262_144).coerceAtLeast(4096)
 
                 val supportedParams = item.optJSONArray("supported_parameters")
@@ -334,11 +321,13 @@ object FreeModelCatalog {
         }
         // 2. Add remote models from live gateway
         for (m in remoteModels) {
-            map[m.id] = m
+            if (!isPreviewModel(m.id, m.modelName)) {
+                map[m.id] = m
+            }
         }
         // 3. Keep remaining non-Kilo seed models (e.g. Pollinations)
         for (s in SEED_FREE_MODELS) {
-            if (!map.containsKey(s.id)) {
+            if (!map.containsKey(s.id) && !isPreviewModel(s.id, s.modelName)) {
                 map[s.id] = s
             }
         }
@@ -419,25 +408,97 @@ object FreeModelCatalog {
         return null
     }
 
+    fun isGeneralChatToolCandidate(def: FreeModelDefinition): Boolean {
+        val idLower = def.id.lowercase()
+        return def.supportsTools &&
+            idLower != "kilo-auto/free" &&
+            idLower != "openrouter/free" &&
+            !idLower.contains("toolcall") &&
+            !idLower.contains("ling-3.2") &&
+            !idLower.contains("lyria") &&
+            !idLower.contains("embed") &&
+            !idLower.contains("rerank") &&
+            !idLower.contains("moderation") &&
+            !idLower.contains("guard") &&
+            !idLower.contains("whisper") &&
+            !idLower.contains("tts")
+    }
+
+    private fun candidatePriority(def: FreeModelDefinition): Int {
+        val id = def.id.lowercase()
+        return when {
+            id.startsWith("nvidia/nemotron-3.5-super") -> 0
+            id.startsWith("nvidia/nemotron-3-ultra") -> 1
+            id.startsWith("nvidia/nemotron-3.5-lightning") -> 2
+            id.startsWith("baidu/ernie-5.5") -> 3
+            id.startsWith("reflection/beam") -> 4
+            id.contains("1.7b") || id.contains("mini") || id.contains("nano") -> 50
+            else -> 10
+        }
+    }
+
+    private fun endpointHost(endpoint: String?): String {
+        val raw = endpoint?.trim()?.takeIf { it.isNotBlank() } ?: return ""
+        return runCatching { java.net.URI(raw).host?.lowercase().orEmpty() }
+            .getOrDefault("")
+            .ifBlank { raw.substringAfter("://", raw).substringBefore('/').lowercase() }
+    }
+
+    /** Ranked healthy fallback models for auto-free routing and error failover. */
+    fun fallbackCandidates(
+        excludeIds: Set<String> = emptySet(),
+        requiresTools: Boolean = true,
+        currentEndpoint: String? = null
+    ): List<FreeModelDefinition> {
+        val excludedLower = excludeIds.map { it.lowercase() }.toSet()
+        val targetHost = endpointHost(currentEndpoint)
+        val filtered = ALL_FREE_MODELS
+            .filter { def ->
+                def.id.lowercase() !in excludedLower &&
+                    (!requiresTools || isGeneralChatToolCandidate(def))
+            }
+        val endpointScoped = if (targetHost.isNotBlank()) {
+            filtered.filter { def -> endpointHost(def.endpoint) == targetHost }
+        } else {
+            emptyList()
+        }
+        val pool = if (endpointScoped.isNotEmpty()) endpointScoped else filtered
+        return pool.sortedWith(compareBy<FreeModelDefinition> { candidatePriority(it) })
+    }
+
     /**
      * Resolves the concrete model ID to pin for an execution run.
      * When auto-routing (e.g. kilo-auto/free or openrouter/free):
-     * - If the run requires tools, it chooses ONLY from models explicitly flagged as supporting tools.
-     * - The resolved model remains strictly pinned for the entirety of the run (never changes mid-run).
+     * - If the run requires tools, it chooses ONLY general chat+tool models (never toolcall-only routers).
+     * - The resolved model remains strictly pinned for the entirety of the run unless rotated on failure.
      */
-    fun resolveModelForRun(requestedModelId: String, requiresTools: Boolean): String {
+    fun resolveModelForRun(
+        requestedModelId: String,
+        requiresTools: Boolean,
+        endpoint: String? = null
+    ): String {
         val clean = requestedModelId.trim()
-        val isAuto = clean.isBlank() || clean.equals("kilo-auto/free", ignoreCase = true) || clean.equals("openrouter/free", ignoreCase = true)
+        val host = endpointHost(endpoint)
+        val knownDef = ALL_FREE_MODELS.firstOrNull { it.id.equals(clean, ignoreCase = true) }
+        val isMismatchedCatalogEndpoint = host.isNotBlank() &&
+            knownDef != null &&
+            endpointHost(knownDef.endpoint).let { it.isNotBlank() && it != host }
+        val isAuto = clean.isBlank() ||
+            clean.equals("kilo-auto/free", ignoreCase = true) ||
+            clean.equals("openrouter/free", ignoreCase = true) ||
+            isMismatchedCatalogEndpoint
         if (!isAuto) return clean
 
-        if (requiresTools) {
-            val toolModel = ALL_FREE_MODELS.firstOrNull {
-                it.id != "kilo-auto/free" && it.id != "openrouter/free" && it.supportsTools &&
-                    !it.id.contains("ling-3.2", ignoreCase = true)
-            }
-            return toolModel?.id ?: "nvidia/nemotron-3-ultra-550b-a55b:free"
+        if (host.contains("pollinations")) {
+            return fallbackCandidates(requiresTools = false, currentEndpoint = endpoint)
+                .firstOrNull()?.id ?: "openai-fast"
         }
-        return if (clean.isNotBlank()) clean else "kilo-auto/free"
+        if (requiresTools) {
+            return fallbackCandidates(requiresTools = true, currentEndpoint = endpoint)
+                .firstOrNull()?.id
+                ?: "nvidia/nemotron-3.5-super-vl:free"
+        }
+        return if (clean.isNotBlank() && !isMismatchedCatalogEndpoint) clean else "kilo-auto/free"
     }
 
     fun toModel(def: FreeModelDefinition, setActive: Boolean = false): Model {

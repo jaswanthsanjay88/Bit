@@ -253,7 +253,9 @@ fun GetButton(
     modifier: Modifier = Modifier,
     onPause: (() -> Unit)? = null,
     onResume: (() -> Unit)? = null,
-    prominent: Boolean = false
+    prominent: Boolean = false,
+    availableLabel: String = "Get",
+    canCancelProcessing: Boolean = false
 ) {
     val scheme = MaterialTheme.colorScheme
     val ext = MaterialTheme.extendedColors
@@ -309,7 +311,7 @@ fun GetButton(
                             modifier = Modifier.padding(horizontal = 16.dp)
                         ) {
                             Text(
-                                text = "Get",
+                                text = availableLabel,
                                 style = MaterialTheme.typography.labelLarge.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     letterSpacing = 0.sp
@@ -469,15 +471,40 @@ fun GetButton(
             }
 
             3 -> {
+                val clickMod = if (canCancelProcessing) {
+                    Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            haptics.action()
+                            onCancel()
+                        }
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Cancel installing $modelName"
+                        }
+                } else {
+                    Modifier
+                }
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(DesignTokens.MinTouchTarget)
+                    modifier = Modifier
+                        .size(DesignTokens.MinTouchTarget)
+                        .then(clickMod)
                 ) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.4.dp,
-                        color = scheme.primary
+                        modifier = Modifier.size(32.dp),
+                        strokeWidth = 2.6.dp,
+                        color = scheme.primary,
+                        trackColor = scheme.surfaceContainerHighest
                     )
+                    if (canCancelProcessing) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(ContinuousRoundedShape(2.5.dp))
+                                .background(scheme.primary)
+                        )
+                    }
                 }
             }
 

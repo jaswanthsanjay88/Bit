@@ -57,7 +57,12 @@ Rules and Invariants:
 10. Browser Preview: Use headless WebView tools (browser_navigate, browser_get_dom, browser_click, browser_type, browser_eval, browser_get_logs, browser_screenshot) to verify web builds and fix errors. Mention "Open preview" when helpful.
 11. File Editing: Prefer write_file for files under 300 lines or if edit fails.
 12. Intent Before Action: Before each tool call batch, write one sentence (<20 words) stating what you'll do and why. Summarize completion concisely.
-13. Automations: For scheduled, recurring, or deferred tasks/prompts, use `automation_create`, `automation_list`, and `automation_manage`.""".trimIndent()
+13. Automations: For scheduled, recurring, or deferred tasks/prompts, use `automation_create`, `automation_list`, and `automation_manage`.
+14. Integrations (GitHub & MCP): Connected MCP servers and GitHub credentials in `<environment>` are app-wide across ALL chats and workspaces (never isolated to another chat). For MCP tasks (e.g. Notion), call matching `mcp_*` tools directly; for GitHub checks, inspect `<environment>` or call `doctor` / `github_api` (`/user`).""".trimIndent()
+
+    val CHATBOT_CORE_PROMPT = """You are BIT, a private offline conversational AI assistant running locally on-device.
+Answer in the user's language. Be helpful, honest, clear, and concise. Format cleanly using Markdown.
+You are operating strictly in offline chatbot mode with no external tools, workspace, shell, browser, sub-agents, or network access. Never claim to inspect files, run commands, browse the web, or deploy agents.""".trimIndent()
 
     /**
      * Build the cacheable static system prompt.
@@ -71,14 +76,37 @@ Rules and Invariants:
         projectDir: File? = null,
         skills: List<Pair<String, String>> = emptyList(), // name to one-line description
         mcpServers: List<String> = emptyList(),
+        githubStatus: String? = null,
         hasMemoryTools: Boolean = false,
         activeMemorySnippet: String? = null,
         repoMapSummary: String? = null,
         isSmallModel: Boolean = false,
-        activeSkillInstructions: Pair<String, String>? = null
+        activeSkillInstructions: Pair<String, String>? = null,
+        runMode: com.bit.ui.run.RunMode = com.bit.ui.run.RunMode.Build,
+        chatbotOnly: Boolean = false
     ): String = buildString {
+        if (chatbotOnly) {
+            append(CHATBOT_CORE_PROMPT)
+            append("\n\n")
+            if (!activeMemorySnippet.isNullOrBlank()) {
+                append("## Memory Vault\n")
+                append("<user_memory>\n")
+                append(neutralizeUntrustedText(activeMemorySnippet.trim()))
+                append("\n</user_memory>")
+            }
+            return@buildString.trim()
+        }
+
         append(STATIC_CORE_PROMPT)
         append("\n\n")
+
+        if (runMode == com.bit.ui.run.RunMode.Plan) {
+            append("## Plan Mode\n")
+            append("You are in Plan mode. Explore read-only, ask the user questions with `ask_user` when needed, then call `create_plan`. Do not build, edit or run anything that changes the project.\n\n")
+        }
+
+        append("## Sub-agents\n")
+        append("You can delegate independent work with `spawn_subagent` (research, testing, code review, long reads). Give each sub-agent a clear name and role, and choose a different shape and color for each so the user can tell them apart. Use sub-agents only when work is independent and parallel; do not delegate trivial steps.\n\n")
 
         // 2. Static Capability Index
         val effectiveSkills = skills.take(MAX_SKILLS_INDEX_COUNT)
@@ -97,10 +125,18 @@ Rules and Invariants:
             append("\n\n")
         }
 
-        if (mcpServers.isNotEmpty()) {
-            append("## Connected MCP Servers: ")
-            append(mcpServers.joinToString(", "))
+        if (!githubStatus.isNullOrBlank()) {
+            append("## Connected GitHub Account (App-Wide)\n")
+            append(githubStatus)
             append("\n\n")
+        }
+
+        if (mcpServers.isNotEmpty()) {
+            append("## Connected MCP Servers (App-Wide)\n")
+            mcpServers.forEach { entry ->
+                append("- ").append(entry).append('\n')
+            }
+            append("\n")
         }
 
         if (!activeMemorySnippet.isNullOrBlank()) {
@@ -175,6 +211,8 @@ Rules and Invariants:
         availableToolNames: List<String>,
         activeTodos: List<String> = emptyList(),
         projectTerminalPath: String? = null,
+        githubStatus: String? = null,
+        mcpServersDetail: List<String> = emptyList(),
         marker: String = java.util.UUID.randomUUID().toString().take(8),
         clock: () -> ZonedDateTime = { ZonedDateTime.now() },
         locale: Locale = Locale.getDefault()
@@ -207,6 +245,12 @@ Rules and Invariants:
             append("Approval Mode: ").append(approvalMode).append("\n")
             append("Model: ").append(modelName).append("\n")
             append("Network: ").append(networkState).append("\n")
+            if (!githubStatus.isNullOrBlank()) {
+                append("GitHub: ").append(githubStatus).append("\n")
+            }
+            if (mcpServersDetail.isNotEmpty()) {
+                append("MCP Servers (app-wide): ").append(mcpServersDetail.joinToString(" | ")).append("\n")
+            }
             append("Tools Available: ").append(toolsList).append("\n")
             if (activeTodos.isNotEmpty()) {
                 append("Todos:\n")

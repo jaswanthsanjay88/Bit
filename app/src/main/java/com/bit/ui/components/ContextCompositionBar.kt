@@ -45,10 +45,12 @@ data class ContextUsageState(
     val systemPromptTokens: Int = 0,
     val toolTokens: Int = 0,
     val messageTokens: Int = 0,
+    val metaTokens: Int = 0,
     val totalUsedTokens: Int = 0,
     val tokenBudget: Int = 4096,
     val usagePercent: Int = 0,
-    val isOverThreshold: Boolean = false
+    val isOverThreshold: Boolean = false,
+    val largestToolResults: List<Pair<String, Int>> = emptyList()
 )
 
 /**

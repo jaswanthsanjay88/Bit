@@ -187,18 +187,9 @@ internal fun UsageStatsContent(
     val ext = MaterialTheme.extendedColors
     val haptics = LocalBitHaptics.current
 
-    val modelsWithPrice = remember(snapshot.byModel) {
-        snapshot.byModel.map { row ->
-            row to ModelPrices.estimatePrice(
-                model = row.model,
-                inputTokens = row.inputTokens,
-                outputTokens = row.outputTokens,
-                cachedTokens = row.cachedTokens,
-                isFreeOrLocal = row.isFreeOrLocal
-            )
-        }
+    val totalCost = remember(snapshot.byModel) {
+        snapshot.byModel.sumOf { it.estimatedCostUsd }
     }
-    val totalCost = modelsWithPrice.sumOf { it.second }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -460,9 +451,9 @@ internal fun UsageStatsContent(
                     }
 
                     val sorted = when (sort) {
-                        StatsSort.TOKENS -> modelsWithPrice.sortedByDescending { it.first.totalTokens }
-                        StatsSort.PRICE -> modelsWithPrice.sortedByDescending { it.second }
-                        StatsSort.REQUESTS -> modelsWithPrice.sortedByDescending { it.first.requests }
+                        StatsSort.TOKENS -> snapshot.byModel.sortedByDescending { it.totalTokens }
+                        StatsSort.PRICE -> snapshot.byModel.sortedByDescending { it.estimatedCostUsd }
+                        StatsSort.REQUESTS -> snapshot.byModel.sortedByDescending { it.requests }
                     }
 
                     if (sorted.isEmpty()) {
@@ -473,8 +464,9 @@ internal fun UsageStatsContent(
                         )
                     }
 
-                    val maxTokens = sorted.maxOfOrNull { it.first.totalTokens }?.coerceAtLeast(1L) ?: 1L
-                    sorted.forEachIndexed { index, (model, price) ->
+                    val maxTokens = sorted.maxOfOrNull { it.totalTokens }?.coerceAtLeast(1L) ?: 1L
+                    sorted.forEachIndexed { index, model ->
+                        val price = model.estimatedCostUsd
                         if (index > 0) HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -575,7 +567,6 @@ private fun UsageCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -603,48 +594,4 @@ private fun UsageMetric(
             color = textColor
         )
     }
-}
-
-private suspend fun loadUsageRecordsAndModels(): Pair<List<UsageMessageRecord>, Map<String, InstalledModelMeta>> {
-    val chatRepo = VaultManager.chatRepo ?: return emptyList<UsageMessageRecord>() to emptyMap()
-    val installedModelsMap = runCatching {
-        VaultManager.modelRepo?.getAllOnce().orEmpty().associate { model ->
-            model.id to InstalledModelMeta(name = model.modelName, providerType = model.providerType)
-        }
-    }.getOrDefault(emptyMap())
-
-    val allChats = runCatching { chatRepo.getAllChats() }.getOrDefault(emptyList())
-    val records = ArrayList<UsageMessageRecord>(allChats.size * 4)
-
-    for (chat in allChats) {
-        val msgs = runCatching { chatRepo.getMessagesForChat(chat.chatId) }.getOrDefault(emptyList())
-        for (m in msgs) {
-            if (m.role != Role.Assistant) continue
-            val dm = m.decodingMetrics
-            var added = 0L
-            var removed = 0L
-            var edits = 0L
-            m.toolChainSteps?.forEach { step ->
-                val delta = extractCodeLineDelta(step.toolName, step.args)
-                added += delta.added
-                removed += delta.removed
-                edits += delta.edits
-            }
-            records.add(
-                UsageMessageRecord(
-                    chatId = chat.chatId,
-                    timestamp = m.timestamp,
-                    modelId = m.modelId,
-                    tokensEvaluated = (dm?.tokensEvaluated ?: 0).toLong(),
-                    tokensPredicted = (dm?.tokensPredicted ?: 0).toLong(),
-                    reasoningTokens = (dm?.reasoningTokens ?: 0).toLong(),
-                    totalTokens = (dm?.totalTokens ?: 0).toLong(),
-                    cachedTokens = (dm?.cachedTokens ?: 0).toLong(),
-                    codeDelta = CodeActivityTotals(added = added, removed = removed, edits = edits)
-                )
-            )
-        }
-    }
-
-    return records to installedModelsMap
 }

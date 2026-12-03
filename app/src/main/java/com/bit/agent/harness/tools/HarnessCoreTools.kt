@@ -416,7 +416,16 @@ class MultiEditTool(
                     "path" to ToolProperty(type = "string", description = "Relative path to target file"),
                     "edits" to ToolProperty(
                         type = "array",
-                        description = "Array of edit objects each having 'old_string' (or 'target_chunk') and 'new_string' (or 'replacement_chunk')"
+                        description = "Array of edit objects each having 'old_string' (or 'target_chunk') and 'new_string' (or 'replacement_chunk')",
+                        items = ToolProperty(
+                            type = "object",
+                            description = "Search-and-replace edit item",
+                            properties = mapOf(
+                                "old_string" to ToolProperty(type = "string", description = "Exact text to match"),
+                                "new_string" to ToolProperty(type = "string", description = "Replacement text")
+                            ),
+                            required = listOf("old_string", "new_string")
+                        )
                     )
                 ),
                 required = listOf("path", "edits")
@@ -1534,6 +1543,7 @@ class EnvStatusTool(
     override val aliases: List<String> = listOf("time_info", "get_system_info")
     override val group: String = "shell/environment"
     override val isDefaultExposure: Boolean = false
+    override val isReadOnly: Boolean = true
 
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",

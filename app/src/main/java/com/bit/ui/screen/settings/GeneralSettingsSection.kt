@@ -20,12 +20,18 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -202,34 +209,35 @@ internal fun LazyListScope.llmSettingsSection(
     speedModeEnabled: Boolean,
     viewModel: SettingsViewModel
 ) {
-    item {
-        GlassSectionCard(
-            title = "LLM Engine",
-            icon = TnIcons.Brain,
-            description = "Fine-tune streaming behaviors, reload checks, and local context caches"
+    item(key = "responses_behavior_card") {
+        SettingsSectionCard(
+            header = "Behavior",
+            footer = "Speed mode uses parallel N-gram prediction for faster local GGUF generation."
         ) {
-            Column {
-                SettingsSwitchRow(
-                    title = "Streaming Response",
-                    description = "Stream tokens as they generate in real-time",
-                    checked = streamingEnabled,
-                    onCheckedChange = { viewModel.setStreamingEnabled(it) }
-                )
-                GlassDivider()
-                SettingsSwitchRow(
-                    title = "Chat Memory",
-                    description = "Remember previous messages in conversation (faster without)",
-                    checked = chatMemoryEnabled,
-                    onCheckedChange = { viewModel.setChatMemoryEnabled(it) }
-                )
-                GlassDivider()
-                SettingsSwitchRow(
-                    title = "Speed Mode (Speculative Decoding)",
-                    description = "Accelerates generation speed up to 2x using parallel N-gram sequence prediction.",
-                    checked = speedModeEnabled,
-                    onCheckedChange = { viewModel.setSpeedModeEnabled(it) }
-                )
-            }
+            SwitchRow(
+                title = "Streaming response",
+                icon = Icons.Rounded.Bolt,
+                tone = SettingsGroupTone.MODELS_CHAT,
+                checked = streamingEnabled,
+                showDivider = true,
+                onCheckedChange = { viewModel.setStreamingEnabled(it) }
+            )
+            SwitchRow(
+                title = "Chat memory",
+                icon = Icons.Rounded.History,
+                tone = SettingsGroupTone.MODELS_CHAT,
+                checked = chatMemoryEnabled,
+                showDivider = true,
+                onCheckedChange = { viewModel.setChatMemoryEnabled(it) }
+            )
+            SwitchRow(
+                title = "Speed mode",
+                icon = Icons.Rounded.Speed,
+                tone = SettingsGroupTone.MODELS_CHAT,
+                checked = speedModeEnabled,
+                showDivider = false,
+                onCheckedChange = { viewModel.setSpeedModeEnabled(it) }
+            )
         }
     }
 }
@@ -242,78 +250,71 @@ internal fun LazyListScope.systemPromptSection(
     globalPostpendPrompt: String,
     viewModel: SettingsViewModel
 ) {
-    item {
+    item(key = "responses_global_prompts_card") {
         var selectedTabIndex by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+        val currentValue = when (selectedTabIndex) {
+            0 -> globalSystemPrompt
+            1 -> globalPrependPrompt
+            else -> globalPostpendPrompt
+        }
+        val placeholderText = when (selectedTabIndex) {
+            0 -> "Optional system instructions for all chats…"
+            1 -> "Optional text prepended before each prompt…"
+            else -> "Optional text appended after each prompt…"
+        }
+        val onValueChange: (String) -> Unit = {
+            when (selectedTabIndex) {
+                0 -> viewModel.setGlobalSystemPrompt(it)
+                1 -> viewModel.setGlobalPrependPrompt(it)
+                else -> viewModel.setGlobalPostpendPrompt(it)
+            }
+        }
 
-        GlassSectionCard(
-            title = "Global Prompts",
-            icon = TnIcons.DeviceFloppy, // Just a placeholder icon, maybe something better later
-            description = "Manage prompts that are applied across all conversations"
+        SettingsSectionCard(
+            header = "Global prompts",
+            footer = "Applied automatically across new and existing chats."
         ) {
-            Column {
-                @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-                androidx.compose.material3.PrimaryTabRow(
-                    selectedTabIndex = selectedTabIndex,
-                    containerColor = Color.Transparent,
-                    contentColor = MaterialTheme.colorScheme.primary,
-                    indicator = {
-                        androidx.compose.material3.TabRowDefaults.PrimaryIndicator(
-                            modifier = Modifier.tabIndicatorOffset(selectedTabIndex, matchContentSize = false),
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                ) {
-                    androidx.compose.material3.Tab(
-                        selected = selectedTabIndex == 0,
-                        onClick = { selectedTabIndex = 0 },
-                        text = { Text("System", color = if (selectedTabIndex == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
-                    )
-                    androidx.compose.material3.Tab(
-                        selected = selectedTabIndex == 1,
-                        onClick = { selectedTabIndex = 1 },
-                        text = { Text("Prepend", color = if (selectedTabIndex == 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
-                    )
-                    androidx.compose.material3.Tab(
-                        selected = selectedTabIndex == 2,
-                        onClick = { selectedTabIndex = 2 },
-                        text = { Text("Postpend", color = if (selectedTabIndex == 2) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
-                    )
-                }
-
-                val currentValue = when (selectedTabIndex) {
-                    0 -> globalSystemPrompt
-                    1 -> globalPrependPrompt
-                    2 -> globalPostpendPrompt
-                    else -> ""
-                }
-
-                val onValueChange: (String) -> Unit = {
-                    when (selectedTabIndex) {
-                        0 -> viewModel.setGlobalSystemPrompt(it)
-                        1 -> viewModel.setGlobalPrependPrompt(it)
-                        2 -> viewModel.setGlobalPostpendPrompt(it)
-                    }
-                }
-
-                androidx.compose.material3.OutlinedTextField(
-                    value = currentValue,
-                    onValueChange = onValueChange,
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(Standards.SpacingSm),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                    minLines = 3,
-                    maxLines = 10,
-                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                        cursorColor = MaterialTheme.colorScheme.primary,
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    com.bit.ui.components.AppleSegmentedPill(
+                        options = listOf(0 to "System", 1 to "Prepend", 2 to "Postpend"),
+                        selected = selectedTabIndex,
+                        onSelect = { selectedTabIndex = it }
                     )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
                 )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    if (currentValue.isEmpty()) {
+                        Text(
+                            text = placeholderText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                        )
+                    }
+                    BasicTextField(
+                        value = currentValue,
+                        onValueChange = onValueChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        minLines = 3,
+                        maxLines = 10
+                    )
+                }
             }
         }
     }
@@ -325,16 +326,14 @@ internal fun LazyListScope.chatSettingsSection(
     codeHighlightEnabled: Boolean,
     viewModel: SettingsViewModel
 ) {
-    item {
-        GlassSectionCard(
-            title = "Chat Experience",
-            icon = TnIcons.Adjustments,
-            description = "Configure syntax rendering, markdown parsing, and code scrolling presets"
-        ) {
-            SettingsSwitchRow(
-                title = "Code Syntax Highlighting",
-                description = "Colorize code blocks based on language (disable for faster scrolling)",
+    item(key = "responses_display_card") {
+        SettingsSectionCard(header = "Display") {
+            SwitchRow(
+                title = "Code syntax highlighting",
+                icon = Icons.Rounded.Code,
+                tone = SettingsGroupTone.MODELS_CHAT,
                 checked = codeHighlightEnabled,
+                showDivider = false,
                 onCheckedChange = { viewModel.setCodeHighlightEnabled(it) }
             )
         }
@@ -568,11 +567,27 @@ internal fun LazyListScope.imageGenerationSection(
 
 // ── About Section ──
 
-internal fun LazyListScope.aboutSection(appVersion: String, onTriggerCredits: () -> Unit) {
+internal fun LazyListScope.aboutSection(
+    appVersion: String,
+    onTriggerCredits: () -> Unit,
+    onReplayWelcome: () -> Unit = {}
+) {
     // ── Hero Block Card ──
     item {
         val haptics = com.bit.ui.theme.LocalBitHaptics.current
-        
+        val showcasePoses = remember {
+            listOf(
+                com.bit.ui.bitbot.AvatarState.Idle to com.bit.ui.bitbot.BitExpression.Neutral,
+                com.bit.ui.bitbot.AvatarState.Thinking to com.bit.ui.bitbot.BitExpression.Thinking,
+                com.bit.ui.bitbot.AvatarState.Searching to com.bit.ui.bitbot.BitExpression.Curious,
+                com.bit.ui.bitbot.AvatarState.Writing to com.bit.ui.bitbot.BitExpression.Working,
+                com.bit.ui.bitbot.AvatarState.Waiting to com.bit.ui.bitbot.BitExpression.WaitingForYou,
+                com.bit.ui.bitbot.AvatarState.Success to com.bit.ui.bitbot.BitExpression.Happy
+            )
+        }
+        var poseIndex by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+        val (activeState, activeExpression) = showcasePoses[poseIndex]
+
         GlassCard(
             onClick = {},
             modifier = Modifier.fillMaxWidth(),
@@ -586,18 +601,25 @@ internal fun LazyListScope.aboutSection(appVersion: String, onTriggerCredits: ()
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(Standards.SpacingMd)
             ) {
-                // App Logo Container: Big BIT mascot logo
+                // App Logo Container: Big animated BIT mascot logo
                 Box(
-                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                    modifier = Modifier
+                        .padding(top = 8.dp, bottom = 4.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .clickable {
+                            haptics.selection()
+                            poseIndex = (poseIndex + 1) % showcasePoses.size
+                        },
                     contentAlignment = Alignment.Center
                 ) {
-                    com.bit.ui.bitbot.InteractiveBitBot(
-                        expression = com.bit.ui.bitbot.BitExpression.Neutral,
-                        modifier = Modifier.size(112.dp),
-                        bodyColor = MaterialTheme.colorScheme.onSurface
+                    com.bit.ui.bitbot.CustomizableBitAvatar(
+                        expression = activeExpression,
+                        avatarState = activeState,
+                        size = 112.dp,
+                        contentDescription = "BIT App Mascot"
                     )
                 }
-                
+
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -630,7 +652,7 @@ internal fun LazyListScope.aboutSection(appVersion: String, onTriggerCredits: ()
                         headlineContent = { Text("Application Version") },
                         trailingContent = { Text("v$appVersion (${BuildConfig.VERSION_CODE})", fontWeight = FontWeight.Bold) },
                         colors = androidx.compose.material3.ListItemDefaults.colors(
-                            containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                            containerColor = Color.Transparent,
                             headlineColor = Glass.TextPrimary,
                             supportingColor = Glass.TextSecondary,
                             trailingIconColor = Glass.TextSecondary
@@ -649,7 +671,7 @@ internal fun LazyListScope.aboutSection(appVersion: String, onTriggerCredits: ()
                         )
                     },
                     colors = androidx.compose.material3.ListItemDefaults.colors(
-                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        containerColor = Color.Transparent,
                         headlineColor = Glass.TextPrimary,
                         supportingColor = Glass.TextSecondary,
                         trailingIconColor = Glass.TextSecondary
@@ -660,7 +682,7 @@ internal fun LazyListScope.aboutSection(appVersion: String, onTriggerCredits: ()
                     headlineContent = { Text("Build Time") },
                     trailingContent = { Text(BuildConfig.BUILD_TIME_ISO, style = MaterialTheme.typography.bodySmall) },
                     colors = androidx.compose.material3.ListItemDefaults.colors(
-                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        containerColor = Color.Transparent,
                         headlineColor = Glass.TextPrimary,
                         supportingColor = Glass.TextSecondary,
                         trailingIconColor = Glass.TextSecondary
@@ -671,18 +693,18 @@ internal fun LazyListScope.aboutSection(appVersion: String, onTriggerCredits: ()
                     headlineContent = { Text("Build Type") },
                     trailingContent = { Text(BuildConfig.BUILD_TYPE_NAME) },
                     colors = androidx.compose.material3.ListItemDefaults.colors(
-                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        containerColor = Color.Transparent,
                         headlineColor = Glass.TextPrimary,
                         supportingColor = Glass.TextSecondary,
                         trailingIconColor = Glass.TextSecondary
                     )
                 )
-                
+
                 androidx.compose.material3.ListItem(
                     headlineContent = { Text("Developer") },
                     trailingContent = { Text("Jaswanth Sanjay Nekkanti") },
                     colors = androidx.compose.material3.ListItemDefaults.colors(
-                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        containerColor = Color.Transparent,
                         headlineColor = Glass.TextPrimary,
                         supportingColor = Glass.TextSecondary,
                         trailingIconColor = Glass.TextSecondary
@@ -737,6 +759,16 @@ internal fun LazyListScope.aboutSection(appVersion: String, onTriggerCredits: ()
         val haptics = com.bit.ui.theme.LocalBitHaptics.current
         
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AboutLinkRow(
+                title = "Replay welcome",
+                description = "Walk through the welcome tour and avatar setup again",
+                icon = TnIcons.Sparkles,
+                onClick = {
+                    haptics.selection()
+                    onReplayWelcome()
+                }
+            )
+
             AboutLinkRow(
                 title = "Rate on Google Play",
                 description = "Support BIT with a 5-star review on Play Store",

@@ -185,7 +185,10 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
                 workspaceId = rec.getString(Tags.Chat.WORKSPACE_ID),
                 origin = rec.getString(Tags.Chat.ORIGIN) ?: "user",
                 projectId = rec.getString(Tags.Chat.PROJECT_ID),
-                userRenamed = rec.getInt(Tags.Chat.USER_RENAMED) == 1
+                userRenamed = rec.getInt(Tags.Chat.USER_RENAMED) == 1,
+                runMode = rec.getString(Tags.Chat.RUN_MODE)?.takeIf { it.isNotBlank() } ?: "BUILD",
+                automationId = rec.getString(Tags.Chat.AUTOMATION_ID)?.takeIf { it.isNotBlank() },
+                automationSchedule = rec.getString(Tags.Chat.AUTOMATION_SCHEDULE)?.takeIf { it.isNotBlank() }
             )
         }.sortedByDescending { it.lastMessageTime ?: it.createdAt }
     }
@@ -202,7 +205,10 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
             workspaceId = rec.getString(Tags.Chat.WORKSPACE_ID),
             origin = rec.getString(Tags.Chat.ORIGIN) ?: "user",
             projectId = rec.getString(Tags.Chat.PROJECT_ID),
-            userRenamed = rec.getInt(Tags.Chat.USER_RENAMED) == 1
+            userRenamed = rec.getInt(Tags.Chat.USER_RENAMED) == 1,
+            runMode = rec.getString(Tags.Chat.RUN_MODE)?.takeIf { it.isNotBlank() } ?: "BUILD",
+            automationId = rec.getString(Tags.Chat.AUTOMATION_ID)?.takeIf { it.isNotBlank() },
+            automationSchedule = rec.getString(Tags.Chat.AUTOMATION_SCHEDULE)?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -238,6 +244,72 @@ class UmsChatRepository(private val ums: UnifiedMemorySystem) {
                 .map { it.toMessages() }
                 .takeLast(limit)
         }
+
+    suspend fun getMessagesPageBefore(
+        chatId: String,
+        beforeTimestampMs: Long? = null,
+        beforeMsgId: String? = null,
+        limit: Int = 30
+    ): com.bit.models.vault.MessagePage = withContext(Dispatchers.IO) {
+        val safeLimit = limit.coerceIn(1, 200)
+        val sorted = ums.queryString(messages, Tags.Message.CHAT_ID, chatId)
+            .sortedWith(compareBy<UmsRecord> { it.getTimestamp(Tags.Message.TIMESTAMP) ?: 0L }.thenBy { it.id })
+        val cutoffExclusiveIndex = when {
+            !beforeMsgId.isNullOrBlank() -> {
+                val idx = sorted.indexOfFirst { it.getString(Tags.Message.MSG_ID) == beforeMsgId }
+                if (idx >= 0) idx else if (beforeTimestampMs != null) {
+                    sorted.indexOfFirst { (it.getTimestamp(Tags.Message.TIMESTAMP) ?: 0L) >= beforeTimestampMs }.let { if (it < 0) sorted.size else it }
+                } else sorted.size
+            }
+            beforeTimestampMs != null -> {
+                sorted.indexOfFirst { (it.getTimestamp(Tags.Message.TIMESTAMP) ?: 0L) >= beforeTimestampMs }.let { if (it < 0) sorted.size else it }
+            }
+            else -> sorted.size
+        }
+        val start = (cutoffExclusiveIndex - safeLimit).coerceAtLeast(0)
+        val slice = sorted.subList(start, cutoffExclusiveIndex).map { it.toMessages() }
+        com.bit.models.vault.MessagePage(messages = slice, hasMoreOlder = start > 0)
+    }
+
+    suspend fun savePendingQuestion(chatId: String, payloadJson: String?) = migrationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val chatRec = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId).firstOrNull() ?: return@withContext
+            val updated = chatRec.toBuilder()
+                .replaceStringTag(Tags.Chat.PENDING_QUESTION, payloadJson.orEmpty())
+                .build()
+            ums.put(chats, updated)
+        }
+    }
+
+    suspend fun getPendingQuestion(chatId: String): String? = withContext(Dispatchers.IO) {
+        val chatRec = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId).firstOrNull() ?: return@withContext null
+        chatRec.getString(Tags.Chat.PENDING_QUESTION)?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun updateChatRunMode(chatId: String, runMode: String) = migrationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val chatRec = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId).firstOrNull() ?: return@withContext
+            val updated = chatRec.toBuilder()
+                .replaceStringTag(Tags.Chat.RUN_MODE, runMode)
+                .build()
+            ums.put(chats, updated)
+        }
+    }
+
+    suspend fun updateChatAutomationMeta(
+        chatId: String,
+        automationId: String?,
+        scheduleSummary: String?
+    ) = migrationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val chatRec = ums.queryString(chats, Tags.Chat.CHAT_ID, chatId).firstOrNull() ?: return@withContext
+            val updated = chatRec.toBuilder()
+                .replaceStringTag(Tags.Chat.AUTOMATION_ID, automationId.orEmpty())
+                .replaceStringTag(Tags.Chat.AUTOMATION_SCHEDULE, scheduleSummary.orEmpty())
+                .build()
+            ums.put(chats, updated)
+        }
+    }
 
     // ── Search ──
 

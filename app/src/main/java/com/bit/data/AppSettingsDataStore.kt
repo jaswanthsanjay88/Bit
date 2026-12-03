@@ -26,6 +26,20 @@ enum class AppMode {
 }
 
 
+enum class ToolAccessMode(val label: String, val description: String) {
+    AUTO("Auto", "Expose tools matched to your prompt while keeping core tools ready."),
+    ON_DEMAND("On demand", "Keep context lean; expose extra tools only when asked."),
+    ALWAYS_AVAILABLE("Always available", "Expose all enabled tools on every turn.");
+
+    companion object {
+        fun fromString(value: String?): ToolAccessMode = when (value?.uppercase()) {
+            "ON_DEMAND" -> ON_DEMAND
+            "ALWAYS_AVAILABLE" -> ALWAYS_AVAILABLE
+            else -> AUTO
+        }
+    }
+}
+
 private val Context.appSettingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "app_settings")
 
 class AppSettingsDataStore(private val context: Context) {
@@ -89,6 +103,7 @@ class AppSettingsDataStore(private val context: Context) {
         private val NOTIF_PLAN_READY = booleanPreferencesKey("notif_plan_ready_enabled")
         private val NOTIF_FINISH_FAIL = booleanPreferencesKey("notif_finish_fail_enabled")
         private val NOTIF_LONG_RUN_PROGRESS = booleanPreferencesKey("notif_long_run_progress_enabled")
+        private val NOTIF_LIVE_UPDATES = booleanPreferencesKey("notif_live_updates_enabled")
         private val NOTIF_LOCKSCREEN_PREVIEW = booleanPreferencesKey("notif_lockscreen_preview_enabled")
         private val NOTIF_FIRST_BG_PROMPT_SHOWN = booleanPreferencesKey("notif_first_bg_prompt_shown")
         private val CUSTOM_PALETTES_JSON = stringPreferencesKey("custom_palettes_json")
@@ -121,9 +136,24 @@ class AppSettingsDataStore(private val context: Context) {
         private val MEMORY_BIOMETRIC_LOCK = booleanPreferencesKey("memory_biometric_lock_enabled")
         private val MEMORY_V2_MIGRATED = booleanPreferencesKey("memory_v2_migration_completed")
         private val SHOW_REMEMBERED_ACTIVITY = booleanPreferencesKey("show_remembered_activity")
+        private val TOOL_ACCESS_MODE = stringPreferencesKey("tool_access_mode")
         val DONATION_NOTICE_DISMISSED = booleanPreferencesKey("donation_notice_dismissed")
         val DONATION_DISMISSED_AT = androidx.datastore.preferences.core.longPreferencesKey("donation_dismissed_at")
         val APP_SESSION_COUNT = androidx.datastore.preferences.core.intPreferencesKey("app_session_count")
+        private val RUMBLE_ENABLED = booleanPreferencesKey("rumble_enabled")
+        private val RUMBLE_STRENGTH = androidx.datastore.preferences.core.intPreferencesKey("rumble_strength")
+        private val RUMBLE_SMOOTHNESS = androidx.datastore.preferences.core.intPreferencesKey("rumble_smoothness")
+        private val RUMBLE_ENGINE = stringPreferencesKey("rumble_engine")
+        private val RUMBLE_IN_CHAT = booleanPreferencesKey("rumble_in_chat")
+        private val RUMBLE_IN_CODE = booleanPreferencesKey("rumble_in_code")
+        private val RUMBLE_FLOW = booleanPreferencesKey("rumble_flow")
+        private val RUMBLE_SPACING_MS = androidx.datastore.preferences.core.intPreferencesKey("rumble_spacing_ms")
+        private val RUMBLE_SKIP_BATTERY = booleanPreferencesKey("rumble_skip_on_battery_saver")
+        private val RUMBLE_CUES = stringPreferencesKey("rumble_cues")
+        private val RUMBLE_COMBO = androidx.datastore.preferences.core.intPreferencesKey("rumble_combo")
+        private val LIVE_MODE_JSON = stringPreferencesKey("live_mode_settings")
+        private val PIXEL_BOARD_JSON = stringPreferencesKey("pixel_board_settings")
+        private val TYPE_SETTINGS_JSON = stringPreferencesKey("type_settings")
     }
 
     val donationNoticeDismissed: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
@@ -443,6 +473,14 @@ class AppSettingsDataStore(private val context: Context) {
         context.appSettingsDataStore.edit { it[SHOW_REMEMBERED_ACTIVITY] = enabled }
     }
 
+    val toolAccessMode: Flow<ToolAccessMode> = context.appSettingsDataStore.data.map { prefs ->
+        ToolAccessMode.fromString(prefs[TOOL_ACCESS_MODE])
+    }
+
+    suspend fun updateToolAccessMode(mode: ToolAccessMode) {
+        context.appSettingsDataStore.edit { it[TOOL_ACCESS_MODE] = mode.name }
+    }
+
     val globalSystemPrompt: Flow<String> = context.appSettingsDataStore.data.map { prefs ->
         val raw = prefs[GLOBAL_SYSTEM_PROMPT] ?: PredefinedVariables.compile(
             DefaultSystemPrompt.create().systemItems,
@@ -617,7 +655,7 @@ class AppSettingsDataStore(private val context: Context) {
     }
 
     val showSiteIcons: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
-        prefs[SHOW_SITE_ICONS] ?: false
+        prefs[SHOW_SITE_ICONS] ?: true
     }
 
     suspend fun saveShowSiteIcons(enabled: Boolean) {
@@ -706,7 +744,7 @@ class AppSettingsDataStore(private val context: Context) {
             fontScale = (prefs[FONT_SCALE] ?: 1.0f).coerceIn(0.8f, 2.0f),
             avatar = com.bit.ui.theme.AvatarPrefs(
                 shapeId = prefs[AVATAR_SHAPE] ?: "round",
-                colorId = prefs[AVATAR_COLOR_ID] ?: "theme",
+                colorId = prefs[AVATAR_COLOR_ID] ?: com.bit.ui.bitbot.AvatarPalette.DEFAULT_COLOR_ID,
                 customColorArgb = prefs[AVATAR_CUSTOM_ARGB] ?: 0xFF6366F1L,
                 showWhileWorking = prefs[AVATAR_SHOW_WHILE_WORKING] ?: true,
                 playfulStatusWords = prefs[AVATAR_PLAYFUL_STATUS] ?: false,
@@ -960,6 +998,7 @@ class AppSettingsDataStore(private val context: Context) {
         val planReadyEnabled: Boolean = true,
         val finishAndFailureEnabled: Boolean = true,
         val longRunProgressEnabled: Boolean = true,
+        val liveUpdatesEnabled: Boolean = true,
         val showLockscreenPreview: Boolean = false,
         val firstBgPromptShown: Boolean = false
     )
@@ -970,6 +1009,7 @@ class AppSettingsDataStore(private val context: Context) {
             planReadyEnabled = prefs[NOTIF_PLAN_READY] ?: true,
             finishAndFailureEnabled = prefs[NOTIF_FINISH_FAIL] ?: true,
             longRunProgressEnabled = prefs[NOTIF_LONG_RUN_PROGRESS] ?: true,
+            liveUpdatesEnabled = prefs[NOTIF_LIVE_UPDATES] ?: true,
             showLockscreenPreview = prefs[NOTIF_LOCKSCREEN_PREVIEW] ?: false,
             firstBgPromptShown = prefs[NOTIF_FIRST_BG_PROMPT_SHOWN] ?: false
         )
@@ -991,12 +1031,185 @@ class AppSettingsDataStore(private val context: Context) {
         context.appSettingsDataStore.edit { it[NOTIF_LONG_RUN_PROGRESS] = enabled }
     }
 
+    suspend fun saveNotifLiveUpdates(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[NOTIF_LIVE_UPDATES] = enabled }
+    }
+
     suspend fun saveNotifLockscreenPreview(enabled: Boolean) {
         context.appSettingsDataStore.edit { it[NOTIF_LOCKSCREEN_PREVIEW] = enabled }
     }
 
     suspend fun saveNotifFirstBgPromptShown(shown: Boolean) {
         context.appSettingsDataStore.edit { it[NOTIF_FIRST_BG_PROMPT_SHOWN] = shown }
+    }
+
+    val rumbleStyle: Flow<RumbleStyle> = context.appSettingsDataStore.data.map { prefs ->
+        val engine = prefs[RUMBLE_ENGINE]?.let { raw ->
+            runCatching { RumbleEngine.valueOf(raw) }.getOrNull()
+        } ?: RumbleEngine.AUTO
+        val combo = (prefs[RUMBLE_COMBO] ?: RUMBLE_DEFAULT_COMBO).coerceIn(0, RUMBLE_COMBO_COUNT - 1)
+        RumbleStyle(
+            enabled = prefs[RUMBLE_ENABLED] ?: true,
+            strength = (prefs[RUMBLE_STRENGTH] ?: RUMBLE_DEFAULT_STRENGTH).coerceIn(5, 100),
+            smoothness = (prefs[RUMBLE_SMOOTHNESS] ?: RUMBLE_DEFAULT_SMOOTHNESS).coerceIn(0, 100),
+            engine = engine,
+            inChat = prefs[RUMBLE_IN_CHAT] ?: true,
+            inCode = prefs[RUMBLE_IN_CODE] ?: true,
+            flow = prefs[RUMBLE_FLOW] ?: true,
+            spacingMs = (prefs[RUMBLE_SPACING_MS] ?: RUMBLE_DEFAULT_SPACING_MS).coerceIn(RUMBLE_MIN_SPACING_MS, RUMBLE_MAX_SPACING_MS),
+            skipOnBatterySaver = prefs[RUMBLE_SKIP_BATTERY] ?: true,
+            cues = decodeRumbleCues(prefs[RUMBLE_CUES]),
+            combo = combo
+        )
+    }
+
+    suspend fun setRumbleEnabled(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[RUMBLE_ENABLED] = enabled }
+    }
+
+    suspend fun setRumbleStrength(strength: Int) {
+        context.appSettingsDataStore.edit { it[RUMBLE_STRENGTH] = strength.coerceIn(5, 100) }
+    }
+
+    suspend fun setRumbleSmoothness(smoothness: Int) {
+        context.appSettingsDataStore.edit { it[RUMBLE_SMOOTHNESS] = smoothness.coerceIn(0, 100) }
+    }
+
+    suspend fun setRumbleEngine(engine: RumbleEngine) {
+        context.appSettingsDataStore.edit { it[RUMBLE_ENGINE] = engine.name }
+    }
+
+    suspend fun setRumbleInChat(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[RUMBLE_IN_CHAT] = enabled }
+    }
+
+    suspend fun setRumbleInCode(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[RUMBLE_IN_CODE] = enabled }
+    }
+
+    suspend fun setRumbleFlow(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[RUMBLE_FLOW] = enabled }
+    }
+
+    suspend fun setRumbleSpacing(spacingMs: Int) {
+        context.appSettingsDataStore.edit {
+            it[RUMBLE_SPACING_MS] = spacingMs.coerceIn(RUMBLE_MIN_SPACING_MS, RUMBLE_MAX_SPACING_MS)
+        }
+    }
+
+    suspend fun setRumbleSkipOnBatterySaver(skip: Boolean) {
+        context.appSettingsDataStore.edit { it[RUMBLE_SKIP_BATTERY] = skip }
+    }
+
+    suspend fun setRumbleCue(cue: RumbleCue, config: RumbleCueConfig) {
+        context.appSettingsDataStore.edit { prefs ->
+            val saved = decodeRumbleCues(prefs[RUMBLE_CUES]).toMutableMap()
+            val combo = (prefs[RUMBLE_COMBO] ?: RUMBLE_DEFAULT_COMBO).coerceIn(0, RUMBLE_COMBO_COUNT - 1)
+            if (config == rumbleComboConfig(combo, cue)) saved.remove(cue.name) else saved[cue.name] = config
+            prefs[RUMBLE_CUES] = encodeRumbleCues(saved)
+        }
+    }
+
+    suspend fun ensureRumbleCombo() {
+        context.appSettingsDataStore.edit { prefs ->
+            if (RUMBLE_COMBO !in prefs) {
+                prefs[RUMBLE_COMBO] = kotlin.random.Random.nextInt(RUMBLE_COMBO_COUNT)
+            }
+        }
+    }
+
+    suspend fun shuffleRumbleCombo(): Int {
+        var next = RUMBLE_DEFAULT_COMBO
+        context.appSettingsDataStore.edit { prefs ->
+            val current = (prefs[RUMBLE_COMBO] ?: RUMBLE_DEFAULT_COMBO).coerceIn(0, RUMBLE_COMBO_COUNT - 1)
+            next = (0 until RUMBLE_COMBO_COUNT).filter { it != current }.random()
+            prefs[RUMBLE_COMBO] = next
+            prefs.remove(RUMBLE_CUES)
+        }
+        return next
+    }
+
+    suspend fun resetRumble() {
+        context.appSettingsDataStore.edit { prefs ->
+            listOf(
+                RUMBLE_ENABLED, RUMBLE_STRENGTH, RUMBLE_SMOOTHNESS,
+                RUMBLE_IN_CHAT, RUMBLE_IN_CODE, RUMBLE_FLOW,
+                RUMBLE_SPACING_MS, RUMBLE_SKIP_BATTERY, RUMBLE_ENGINE, RUMBLE_CUES
+            ).forEach { prefs.remove(it) }
+            prefs[RUMBLE_COMBO] = kotlin.random.Random.nextInt(RUMBLE_COMBO_COUNT)
+        }
+    }
+
+    private val liveModeJsonCodec = kotlinx.serialization.json.Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    val liveModeSettings: Flow<LiveModeSettings> = context.appSettingsDataStore.data.map { prefs ->
+        val raw = prefs[LIVE_MODE_JSON]
+        if (raw.isNullOrBlank()) {
+            LiveModeSettings()
+        } else {
+            runCatching { liveModeJsonCodec.decodeFromString<LiveModeSettings>(raw) }
+                .getOrDefault(LiveModeSettings())
+        }
+    }
+
+    suspend fun updateLiveModeSettings(transform: (LiveModeSettings) -> LiveModeSettings) {
+        context.appSettingsDataStore.edit { prefs ->
+            val current = prefs[LIVE_MODE_JSON]?.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { liveModeJsonCodec.decodeFromString<LiveModeSettings>(raw) }.getOrNull()
+            } ?: LiveModeSettings()
+            val updated = transform(current).let { s ->
+                s.copy(
+                    silenceMs = s.silenceMs.coerceIn(
+                        LiveModeSettings.MIN_SILENCE_MS,
+                        LiveModeSettings.MAX_SILENCE_MS
+                    )
+                )
+            }
+            prefs[LIVE_MODE_JSON] = liveModeJsonCodec.encodeToString(LiveModeSettings.serializer(), updated)
+        }
+    }
+
+    val typeSettings: Flow<TypeSettings> = context.appSettingsDataStore.data.map { prefs ->
+        val raw = prefs[TYPE_SETTINGS_JSON]
+        if (raw.isNullOrBlank()) {
+            TypeSettings()
+        } else {
+            runCatching { liveModeJsonCodec.decodeFromString<TypeSettings>(raw) }
+                .getOrDefault(TypeSettings())
+        }
+    }
+
+    suspend fun updateTypeSettings(transform: (TypeSettings) -> TypeSettings) {
+        context.appSettingsDataStore.edit { prefs ->
+            val current = prefs[TYPE_SETTINGS_JSON]?.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { liveModeJsonCodec.decodeFromString<TypeSettings>(raw) }.getOrNull()
+            } ?: TypeSettings()
+            val updated = transform(current)
+            prefs[TYPE_SETTINGS_JSON] = liveModeJsonCodec.encodeToString(TypeSettings.serializer(), updated)
+        }
+    }
+
+    val pixelBoardSettings: Flow<PixelBoardSettings> = context.appSettingsDataStore.data.map { prefs ->
+        val raw = prefs[PIXEL_BOARD_JSON]
+        if (raw.isNullOrBlank()) {
+            PixelBoardSettings()
+        } else {
+            runCatching { liveModeJsonCodec.decodeFromString<PixelBoardSettings>(raw) }
+                .getOrDefault(PixelBoardSettings())
+        }
+    }
+
+    suspend fun updatePixelBoardSettings(transform: (PixelBoardSettings) -> PixelBoardSettings) {
+        context.appSettingsDataStore.edit { prefs ->
+            val current = prefs[PIXEL_BOARD_JSON]?.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { liveModeJsonCodec.decodeFromString<PixelBoardSettings>(raw) }.getOrNull()
+            } ?: PixelBoardSettings()
+            val updated = transform(current)
+            prefs[PIXEL_BOARD_JSON] = liveModeJsonCodec.encodeToString(PixelBoardSettings.serializer(), updated)
+        }
     }
 
     suspend fun clear() {

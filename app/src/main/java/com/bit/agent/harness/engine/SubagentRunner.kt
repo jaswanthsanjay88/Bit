@@ -33,19 +33,52 @@ import java.util.UUID
  * produces a final synthesized answer.
  */
 class SubagentRunner(
-    private val logger: HarnessLogger = NoOpHarnessLogger
+    private val logger: HarnessLogger = NoOpHarnessLogger,
+    private val toolRegistryProvider: (() -> com.bit.agent.harness.tools.AgentToolRegistry?)? = null
 ) : SubagentExecutor {
 
     companion object {
         private const val TAG = "SubagentRunner"
-        private const val FORBIDDEN_TOOL = "invoke_subagent"
+        private val FORBIDDEN_TOOLS = setOf("spawn_subagent", "invoke_subagent", "ralph")
         private const val MAX_SUB_STEPS = 100
 
         /** Text-only rounds shorter than this are treated as mid-work chatter, not the final report. */
-        private const val MIN_FINAL_ANSWER_CHARS = 100
+        private const val MIN_FINAL_ANSWER_CHARS = 80
 
         /** Concurrency cap for parallel fan-out (device LLM/API friendliness). */
         private const val MAX_PARALLEL_SUBAGENTS = 3
+
+        private val DEFAULT_CHILD_ALLOWED_TOOLS = setOf(
+            "read_file", "read_slice", "search_code", "search_files", "grep", "list_dir",
+            "list_directory", "outline_symbols", "git_diff", "git_status", "git_log",
+            "workspace_read_file", "workspace_list_files", "workspace_read_document", "workspace_read_pdf",
+            "web_search", "search_web", "web_fetch", "fetch_page",
+            "vault_query", "query_memory", "memory_read", "memory_list", "read_memory_file", "list_memory_files"
+        )
+
+        /**
+         * Resolves child tool subset honoring parent denials (a child can NEVER re-enable a denied tool).
+         */
+        fun resolveChildToolNames(
+            requestedTools: List<String>,
+            deniedTools: Set<String>,
+            availableNames: Set<String>
+        ): Set<String> {
+            val normalizedDenied = deniedTools.map { it.lowercase().trim() }.toSet() + FORBIDDEN_TOOLS
+            val baseAllowed = if (requestedTools.isNotEmpty()) {
+                requestedTools.map { it.lowercase().trim() }.filter { it.isNotBlank() }.toSet()
+            } else {
+                DEFAULT_CHILD_ALLOWED_TOOLS
+            }
+            return baseAllowed
+                .filter { it in availableNames.map { n -> n.lowercase() } || baseAllowed === requestedTools.toSet() }
+                .filterNot { it in normalizedDenied }
+                .toSet()
+                .let { filtered ->
+                    if (requestedTools.isNotEmpty()) baseAllowed.filterNot { it in normalizedDenied }.toSet()
+                    else (baseAllowed.filterNot { it in normalizedDenied }).toSet()
+                }
+        }
     }
 
     /**
@@ -87,23 +120,32 @@ class SubagentRunner(
 
             val maxSteps = task.maxSteps.coerceIn(1, MAX_SUB_STEPS)
             val jsonSerializer = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-            val subagentAllowedTools = setOf(
-                "read_slice", "search_code", "list_dir", "outline_symbols", "git_diff", "git_status",
-                "workspace_read_file", "workspace_list_files", "workspace_read_document", "workspace_read_pdf",
-                "vault_query", "query_memory", "read_memory_file", "list_memory_files"
+            val registry = toolRegistryProvider?.invoke()
+            val registryTools = registry?.tools().orEmpty()
+            val normalizedDenied = task.deniedTools.map { it.lowercase().trim() }.toSet() + FORBIDDEN_TOOLS
+            val allowedSet = resolveChildToolNames(
+                requestedTools = task.allowedTools,
+                deniedTools = normalizedDenied,
+                availableNames = registryTools.map { it.definition.function.name }.toSet()
             )
-            val tools = PluginManager.getEnabledToolDefinitions()
+
+            val pluginDefs = PluginManager.getEnabledToolDefinitions()
                 .mapNotNull { builder ->
                     runCatching {
                         val defJson = builder.build().toOpenAIFormat()
                         val fnName = defJson.optJSONObject("function")?.optString("name").orEmpty().lowercase()
-                        if (fnName.isBlank() || fnName == FORBIDDEN_TOOL || fnName !in subagentAllowedTools) {
+                        if (fnName.isBlank() || fnName in FORBIDDEN_TOOLS || fnName in normalizedDenied || fnName !in allowedSet) {
                             null
                         } else {
                             jsonSerializer.decodeFromString<com.bit.api.ToolDefinition>(defJson.toString())
                         }
                     }.getOrNull()
                 }
+            val registryDefs = registryTools.filter { tool ->
+                val fnName = tool.definition.function.name.lowercase()
+                fnName !in FORBIDDEN_TOOLS && fnName !in normalizedDenied && fnName in allowedSet
+            }.map { it.definition }
+            val tools = (registryDefs + pluginDefs).distinctBy { it.function.name.lowercase() }
 
             val systemPrompt = buildSystemPrompt(task)
             val chatMessages = mutableListOf<ChatMessage>()
@@ -112,8 +154,20 @@ class SubagentRunner(
             var finalText = ""
             var endedCleanly = false
 
-            // Live session tracking so the UI can show this subagent working for the user
-            SubagentSessionBus.start(task.id, task.role, task.goal, maxSteps)
+            // Live session tracking with deterministic distinct identity
+            val liveSession = SubagentSessionBus.start(
+                id = task.id,
+                role = task.role,
+                missionPrompt = task.goal,
+                maxSteps = maxSteps,
+                name = task.name.ifBlank { task.role },
+                requestedShape = task.shape,
+                requestedColor = task.color,
+                parentChatId = task.parentChatId,
+                parentRunId = task.parentRunId,
+                parentColorId = task.parentColorId,
+                siblingIndex = task.siblingIndex
+            )
             coroutineContext[kotlinx.coroutines.Job]?.let { SubagentSessionBus.attachJob(task.id, it) }
 
             while (stepsCompleted < maxSteps && !SubagentSessionBus.isStopRequested(task.id)) {
@@ -175,21 +229,46 @@ class SubagentRunner(
                     continue
                 }
 
-                // Execute tool calls sequentially in the isolated context
+                // Execute tool calls sequentially in the isolated context (depth 1 + parent denials enforced)
                 var executedAny = false
                 for ((name, argsJson, callId) in pendingCalls) {
-                    if (name.equals(FORBIDDEN_TOOL, ignoreCase = true)) continue
+                    val norm = name.lowercase().trim()
+                    if (norm in FORBIDDEN_TOOLS || norm in normalizedDenied || norm !in allowedSet) {
+                        val deniedJson = JSONObject().put("error", "Tool '$name' is denied in this sub-agent.").toString()
+                        val toolCallData = ToolCallData(
+                            toolName = name,
+                            arguments = argsJson,
+                            result = deniedJson,
+                            toolCallId = callId ?: com.bit.api.util.buildToolCallId(name, argsJson)
+                        )
+                        chatMessages.add(ChatMessage(id = com.bit.api.Constants.TOOL_MSG_PREFIX + UUID.randomUUID(), text = "", participant = Participant.MODEL, toolCall = toolCallData))
+                        chatMessages.add(ChatMessage(id = com.bit.api.Constants.RESULT_MSG_PREFIX + UUID.randomUUID(), text = "", participant = Participant.USER, toolCall = toolCallData))
+                        continue
+                    }
                     val safeArgs = sanitizeArguments(argsJson)
                     SubagentSessionBus.log(
                         task.id, stepsCompleted,
                         "Calling $name(${safeArgs.toString().take(120)}${if (safeArgs.toString().length > 120) "…" else ""})"
                     )
-                    val result = PluginManager.executeToolForMultiTurn(
-                        com.dark.gguf_lib.toolcalling.ToolCall(name = name, arguments = safeArgs),
-                        context = null,
-                        callId = callId ?: UUID.randomUUID().toString(),
-                        eventSink = ResearchSessionBus
-                    )
+                    val regTool = registry?.get(name)
+                    val result = if (regTool != null && PluginManager.getEnabledToolNames().none { it.equals(name, ignoreCase = true) }) {
+                        val toolStart = System.currentTimeMillis()
+                        val obs = regTool.execute(safeArgs.toString(), eventSink = ResearchSessionBus)
+                        com.bit.plugins.MultiTurnToolResult(
+                            toolName = name,
+                            pluginName = "harness",
+                            resultJson = obs.payload ?: obs.summary,
+                            isError = !obs.isSuccess,
+                            executionTimeMs = System.currentTimeMillis() - toolStart
+                        )
+                    } else {
+                        PluginManager.executeToolForMultiTurn(
+                            com.dark.gguf_lib.toolcalling.ToolCall(name = name, arguments = safeArgs),
+                            context = null,
+                            callId = callId ?: UUID.randomUUID().toString(),
+                            eventSink = ResearchSessionBus
+                        )
+                    }
                     extractArtifacts(safeArgs, result.resultJson).forEach { artifact ->
                         if (artifact !in artifacts) artifacts.add(artifact)
                     }
@@ -295,21 +374,28 @@ class SubagentRunner(
                     "Completed in $maxSteps step(s) without a final answer"
                 },
                 output = finalText.ifBlank { "No final text produced." },
+                name = liveSession.name,
+                shapeId = liveSession.shapeId,
+                colorId = liveSession.colorId,
                 artifacts = artifacts,
                 stepsCompleted = stepsCompleted,
                 claims = extractedClaims
             ).also {
-                logger.d(TAG, "Subagent [${task.role}] finished in ${System.currentTimeMillis() - startTime}ms")
+                logger.d(TAG, "Subagent [${liveSession.name}] finished in ${System.currentTimeMillis() - startTime}ms")
             }
         } catch (e: Exception) {
             logger.e(TAG, "Subagent [${task.role}] failed: ${e.message}", e)
             SubagentSessionBus.finish(task.id, "FAILED", "Subagent crashed: ${e.message ?: "unknown error"}")
+            val errSession = SubagentSessionBus.sessions.value[task.id]
             SubagentResult(
                 taskId = task.id,
                 role = task.role,
                 isSuccess = false,
                 summary = "Subagent crashed: ${e.message ?: "unknown error"}",
                 output = e.stackTraceToString().take(2000),
+                name = errSession?.name ?: task.name,
+                shapeId = errSession?.shapeId ?: (task.shape ?: "round"),
+                colorId = errSession?.colorId ?: (task.color ?: "cobalt"),
                 artifacts = emptyList(),
                 stepsCompleted = 0
             )
@@ -395,7 +481,19 @@ class SubagentRunner(
     }
 
     private suspend fun executeLocalSubagent(task: SubagentTask, startTime: Long): SubagentResult {
-        SubagentSessionBus.start(task.id, task.role, task.goal, 1)
+        val liveSession = SubagentSessionBus.start(
+            id = task.id,
+            role = task.role,
+            missionPrompt = task.goal,
+            maxSteps = 1,
+            name = task.name.ifBlank { task.role },
+            requestedShape = task.shape,
+            requestedColor = task.color,
+            parentChatId = task.parentChatId,
+            parentRunId = task.parentRunId,
+            parentColorId = task.parentColorId,
+            siblingIndex = task.siblingIndex
+        )
         val systemPrompt = buildSystemPrompt(task)
         val messages = JSONArray().apply {
             put(JSONObject().apply {
@@ -429,6 +527,9 @@ class SubagentRunner(
             isSuccess = success,
             summary = if (success) "Completed task via local model" else "Local execution failed: ${errorMsg ?: "empty output"}",
             output = text.ifBlank { errorMsg ?: "No output produced" },
+            name = liveSession.name,
+            shapeId = liveSession.shapeId,
+            colorId = liveSession.colorId,
             artifacts = emptyList(),
             stepsCompleted = 1
         )
