@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.2.0-beta.2
+
+Changes since `v2.2.0-beta.1`.
+
+### Live Mode & Chat Status
+- Added Live Mode voice conversations with configurable model selection, access levels (`Talk`, `Read`, `Start Tasks`), silence timing, and handoff into background tasks.
+- Added an inline live action status row directly under your prompt with debounced transitions, expandable completed steps, and automatic Retry recovery on stalls or errors.
+- Refined Bit Bot states: dots-only Thinking wave, magnifying glass for local lookups, binoculars for web search, and a balanced Downloading arrow.
+
+### Storage & Offline Controls
+- Redesigned System Storage & Backups layout for clearer space breakdown and maintenance actions, plus offline-only web access controls.
+
+### Build & Reliability
+- Fixed unit-test working directory resolution for bundled skill assets on Linux CI runners.
+
 ## 2.2.0-beta.1
 
 Changes since the last APK, `v2.1.9`.

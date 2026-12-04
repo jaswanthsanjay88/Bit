@@ -171,9 +171,14 @@ class PortedHarnessToolsTest {
 
     @Test
     fun bundledSkillsAssetsContainAllPortedSkillsWithValidFrontmatter() {
-        val skillsDir = File("app/src/main/assets/skills").takeIf { it.isDirectory }
-            ?: File("E:/BIT/app/src/main/assets/skills")
-        assertTrue("Skills directory must exist", skillsDir.isDirectory)
+        val skillsDir = listOf(
+            File("src/main/assets/skills"),
+            File("app/src/main/assets/skills")
+        ).firstOrNull { it.isDirectory }
+        assertTrue(
+            "Skills directory must exist (cwd=${File(".").absolutePath})",
+            skillsDir != null && skillsDir.isDirectory
+        )
 
         val expectedSkills = listOf(
             "android-build", "android-compose", "android-crash", "architecture-diagram",
