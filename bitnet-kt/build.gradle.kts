@@ -2,6 +2,11 @@ plugins {
     id("com.android.library")
 }
 
+val hasLocalBitnetSdk = rootProject.file("scratch/BitNet/build-android-arm64/3rdparty/llama.cpp/src/libllama.a").exists()
+val forceBitnetCmake = project.findProperty("buildBitnetNative")?.toString()?.toBoolean() == true
+val prebuiltBitnetSo = file("src/main/jniLibs/arm64-v8a/libbitnet_engine.so")
+val enableBitnetCmake = forceBitnetCmake || (hasLocalBitnetSdk && !prebuiltBitnetSo.exists())
+
 android {
     namespace = "com.bit.bitnet"
     compileSdk = 36
@@ -11,15 +16,17 @@ android {
         minSdk = 29
 
         consumerProguardFiles("consumer-rules.pro")
-        externalNativeBuild {
-            cmake {
-                cppFlags("-std=c++17")
-                arguments(
-                    "-DANDROID_STL=c++_shared",
-                    "-Wno-deprecated",
-                    "-Wno-dev"
-                )
-                abiFilters.addAll(listOf("arm64-v8a"))
+        if (enableBitnetCmake) {
+            externalNativeBuild {
+                cmake {
+                    cppFlags("-std=c++17")
+                    arguments(
+                        "-DANDROID_STL=c++_shared",
+                        "-Wno-deprecated",
+                        "-Wno-dev"
+                    )
+                    abiFilters.addAll(listOf("arm64-v8a"))
+                }
             }
         }
     }
@@ -37,10 +44,12 @@ android {
         }
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+    if (enableBitnetCmake) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
         }
     }
 

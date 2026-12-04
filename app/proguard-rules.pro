@@ -388,3 +388,9 @@
 -keep class com.bit.workspace.** { *; }
 -keepclassmembers class com.bit.workspace.** { *; }
 -keeppackagenames com.bit.workspace.**
+
+# -- Eclipse JGit (desktop management/JGSS APIs absent on Android) --
+-dontwarn java.lang.management.**
+-dontwarn javax.management.**
+-dontwarn org.ietf.jgss.**
+-dontwarn org.eclipse.jgit.**

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.0-beta.3
+
+Changes since `v2.2.0-beta.2`.
+
+### Build & Release
+- Tracked stripped `arm64-v8a` `libbitnet_engine.so` and gated `:bitnet-kt` CMake builds on local `scratch/BitNet` availability so release CI builds without external artifacts.
+- Added R8 `-dontwarn` rules for Eclipse JGit desktop JVM references and fixed `:bitnet-kt` consumer ProGuard keep rules (`com.bit.bitnet`).
+
 ## 2.2.0-beta.2
 
 Changes since `v2.2.0-beta.1`.

@@ -104,6 +104,7 @@ evals/baseline/
 
 # Disassembly dumps and local binaries
 *.so
+!bitnet-kt/src/main/jniLibs/**/*.so
 *.jar
 *.dump.txt
 *.asm.txt
