@@ -5,10 +5,35 @@
 // try as much as possible to not include this header in the rest of the codebase
 
 #include "llama.h"
+#include "llama-arch.h"
 
 #include <cstdint>
 #include <map>
+#include <string>
 #include <vector>
+
+//
+// llama architecture queries
+//
+
+// all the LLM architectures known to the library
+LLAMA_API std::vector<llm_arch> llama_arch_all();
+
+// the canonical name of an architecture (e.g. "llama"), or "unknown"
+LLAMA_API const char * llama_arch_name(llm_arch arch);
+
+// the architecture with the given canonical name, or LLM_ARCH_UNKNOWN
+LLAMA_API llm_arch llama_arch_from_string(const std::string & name);
+
+// the arch-resolved GGUF key of a KV id, e.g. LLM_KV_CONTEXT_LENGTH -> "llama.context_length"
+LLAMA_API std::string llama_arch_kv_name(llm_arch arch, llm_kv key);
+
+LLAMA_API bool llama_arch_supports_sm_tensor(llm_arch arch);
+
+LLAMA_API bool llama_arch_supports_mixed_batch(llm_arch arch);
+
+// FIXME temporary function for better error messages
+LLAMA_API bool llama_arch_supports_save(llm_arch arch);
 
 // Reserve a new compute graph. It is valid until the next call to llama_graph_reserve.
 LLAMA_API struct ggml_cgraph * llama_graph_reserve(
@@ -91,55 +116,39 @@ LLAMA_API ggml_backend_dev_t llama_model_get_device(const struct llama_model * m
 
 LLAMA_API llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * ctx);
 
-// Set whether the context outputs nextn embeddings or not
-// If masked == true,  output the embeddings only for the tokens with batch.logits != 0
-// If masked == false, output the embeddings for all tokens in the batch regardless of batch.logits
-LLAMA_API void llama_set_embeddings_nextn(struct llama_context * ctx, bool value, bool masked);
+LLAMA_API std::vector<ggml_tensor *> llama_memory_get_tensors(const llama_memory_t mem);
 
-// Select which appended NextN block the DECODER_MTP graph runs (offset past
-// the trunk: il = n_layer() + offset). Used by the speculative NextN driver to
-// chain multiple trained NextN heads. Default 0 (first head).
-LLAMA_API void llama_set_nextn_layer_offset(struct llama_context * ctx, int32_t offset);
+// the backend buffers that a state write of this memory would touch - empty caches report none
+LLAMA_API std::vector<ggml_backend_buffer_t> llama_memory_get_buffers(const llama_memory_t mem);
 
-// ARC-LAB: chained MTP drafts (single NextN head, qwen35). llama_mtp_chain_support: 0 = not available on this context,
-// bit 0 = available, bit 1 = the head has a trimmed draft vocabulary (in-graph token lookups can stay on the device).
-// llama_set_mtp_chain(ctx, n): the next llama_decode on this MTP context drafts n tokens in one graph. Its batch must be
-// one ubatch: catch-up rows (no output), the anchor row (id_last at n_past, output), then n-1 rows at n_past+1.. whose
-// token and embd are placeholders (the graph writes their K/V). Reset with n = 0 after the decode.
-// llama_get_mtp_chain_ids: after that decode, the n greedy draft tokens (synchronizes), or nullptr.
-LLAMA_API int32_t             llama_mtp_chain_support(const struct llama_context * ctx);
-LLAMA_API void                llama_set_mtp_chain    (struct llama_context * ctx, int32_t n_steps);
-LLAMA_API const llama_token * llama_get_mtp_chain_ids(struct llama_context * ctx);
+// Turn the KV cache attention rotation on or off for the contexts created from this model.
+// Useful for testing purposes.
+LLAMA_API void llama_model_set_attn_rot(struct llama_model * model, bool value);
 
-// mirrors:
-// LLAMA_API float * llama_get_embeddings(struct llama_context * ctx);
-LLAMA_API float * llama_get_embeddings_nextn(struct llama_context * ctx);
+// Marks the entries that a decision head (clef, vllm-decision2) reads, the default is 0
+// See https://github.com/ggml-org/llama.cpp/pull/29831 for details
+// A run of entries with the same value is one span, spans must be separated by entries with value 0
+// An option belongs to the last question before it
+enum llama_decision_order {
+    LLAMA_DECISION_ORDER_NONE            = 0, // not read by the head
+    LLAMA_DECISION_ORDER_QUESTION_NOUL   = 1, // text of a question
+    LLAMA_DECISION_ORDER_QUESTION_CHOICE = 2,
+    LLAMA_DECISION_ORDER_QUESTION_SCORE  = 3,
+    LLAMA_DECISION_ORDER_OPTION          = 4, // text of an option
+};
+// The embeddings output has one value per entry: row i is the score of option i
+LLAMA_API bool llama_batch_ext_set_decision_order(struct llama_batch_ext * batch, int32_t idx, enum llama_decision_order order);
 
-// LLAMA_API float * llama_get_embeddings_ith(struct llama_context * ctx, int32_t i);
-LLAMA_API float * llama_get_embeddings_nextn_ith(struct llama_context * ctx, int32_t i);
+// Questions packed after a shared state in one sequence, contexts without memory only
+// 0 (default) is the state, k > 0 the k-th question; full attention layers hide other questions from a question
+LLAMA_API bool llama_batch_ext_set_decision_group(struct llama_batch_ext * batch, int32_t idx, int32_t group);
 
-// Set whether the context outputs the input embeddings of a specific layer
-LLAMA_API void llama_set_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid, bool value);
-
-// mirrors:
-// LLAMA_API float * llama_get_embeddings(struct llama_context * ctx);
-LLAMA_API float * llama_get_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid);
-
-LLAMA_API llama_context * llama_get_ctx_other(struct llama_context * ctx);
+// Label of option i of a decision model ("<arch>.decision.labels"), nullptr past the last one
+LLAMA_API const char * llama_model_decision_label(const struct llama_model * model, uint32_t i);
 
 //
 // model/context data extraction
 //
-
-LLAMA_API int32_t llama_model_dflash_selector_top_k(const struct llama_model * model);
-
-// returns pointer to the target-model layer indices
-LLAMA_API const int32_t * llama_model_target_layer_ids  (const struct llama_model * model);
-// returns the number of extracted layers from target model
-LLAMA_API uint32_t        llama_model_target_layer_ids_n(const struct llama_model * model);
-// returns true if the draft model carries a DSpark Markov head. Both lineages declare
-// general.architecture = dflash, so this is how to tell them apart.
-LLAMA_API bool            llama_model_has_dspark_markov_head(const struct llama_model * model);
 
 // retrieves the whole token embedding matrix in F32 format (n_embd * n_vocab)
 // returns total number of elements or 0 on error
@@ -147,89 +156,12 @@ LLAMA_API bool            llama_model_has_dspark_markov_head(const struct llama_
 // caller must allocate enough memory for out before calling
 LLAMA_API uint32_t llama_model_get_tok_embd(const struct llama_model * model, float * out);
 
-//
-// multi-layer hidden-state tap (EAGLE3 / dspark target-feature reuse)
-//
-// Register an ordered set of intermediate decoder layers to capture. After a
-// decode, the per-layer outputs are concatenated per position into a row of
-// width [n_capture_layers * n_embd], laid out [layer0 | layer1 | ...] in the
-// same order as layer_ids. Pass n_layers == 0 to disable.
-//
-// This is the shared primitive both EAGLE3-proper and dspark consume: where the
-// pre-norm path above exposes one final-layer hidden vector, this exposes an
-// arbitrary set of intermediate layers in one concatenated row.
-LLAMA_API void llama_set_capture_layers(struct llama_context * ctx, const int32_t * layer_ids, size_t n_layers);
+// same as above, but only the rows of the given tokens, in order (n_tokens * n_embd elements)
+// returns the number of elements written or 0 on error
+LLAMA_API uint32_t llama_model_get_tok_embd_rows(const struct llama_model * model, const llama_token * tokens, uint32_t n_tokens, float * out);
 
-LLAMA_API uint32_t llama_get_n_capture(struct llama_context * ctx);
+// realtime models: number of tokens the output lags behind the audio input, used by mtmd; 0 if not applicable
+LLAMA_API uint32_t llama_model_n_tokens_delay(const struct llama_model * model);
 
-// mirrors llama_get_embeddings_pre_norm / _ith
-LLAMA_API float * llama_get_embeddings_capture(struct llama_context * ctx);
-LLAMA_API float * llama_get_embeddings_capture_ith(struct llama_context * ctx, int32_t i);
-
-//
-// dspark drafter: target-tap context window staging
-//
-// The dspark speculative-decoding drafter (EAGLE-style, block-diffusion) attends
-// to a small, growing window of the TARGET model's captured multi-layer tap
-// features (see llama_set_capture_layers above) as well as its own draft-block
-// tokens. The context window doesn't fit llama_batch.token/embd: it has a
-// different width (n_embd_cap = n_capture_layers * n_embd, i.e. RAW pre-fc tap
-// concatenation) and a different row count than the draft block, so it is
-// staged out of band, consumed by the drafter's graph on its next decode() call.
-//
-// feat is [n_ctx_rows * n_embd_cap] row-major (row i = position pos[i]'s
-// concatenated tap feature). pos may be null, in which case rows are assumed
-// to be contiguous positions starting at 0 (only useful for one-shot testing;
-// real multi-round callers should always pass explicit positions). Pass
-// n_ctx_rows <= 0 or feat == nullptr to clear the staged context.
-LLAMA_API void llama_set_dspark_ctx(struct llama_context * ctx,
-                                    const float *          feat,
-                                    int64_t                n_ctx_rows,
-                                    int64_t                n_embd_cap,
-                                    const int32_t *        pos);
-
-//
-// dspark drafter: model-level metadata + auxiliary-head weights
-//
-// The Phase 2 block-draft loop (common/speculative.cpp) needs a handful of
-// dspark hparams that aren't reachable through the public llama.h surface:
-//   - n_capture (target_layer_ids count): dspark ships no tokenizer of its own
-//     (converter calls _set_vocab_none()), so the real vocab width and the
-//     target-tap layer count both live outside the normal vocab/hparams path
-//     that other archs expose generically. See src/models/dspark.cpp's
-//     load_arch_tensors for the mirror-image loader-side fix.
-//   - the Markov head's raw weights: the resample that applies them
-//     (base_logits[step] + markov_w2(markov_w1(prev_token))) runs host-side,
-//     strictly sequentially -- one step at a time, chaining the ACTUALLY
-//     sampled token into the next step's lookup, never batched across the
-//     block. At low rank this is cheap enough
-//     as a plain host embedding-lookup + dot-product loop, so it doesn't need
-//     a graph -- it just needs the weights as host floats.
-struct llama_dspark_meta {
-    int64_t n_embd          = 0;
-    int64_t n_vocab         = 0;  // from token_embd.weight's own shape, not the (empty) vocab
-    int64_t n_capture       = 0;  // target_layer_ids count
-    int64_t n_embd_cap      = 0;  // n_capture * n_embd (raw pre-fc tap width)
-    int32_t block_size      = 0;
-    int32_t mask_token_id   = 0;
-    int64_t markov_rank     = 0;      // 0 if the checkpoint has no markov head
-    bool    graph_corrected = false;  // greedy predecessor chain already applied on device
-};
-
-// Returns false if `model` is not a loaded dspark model (block_size == 0).
-LLAMA_API bool llama_model_dspark_get_meta(const struct llama_model * model, llama_dspark_meta * out);
-
-// Only the "vanilla" markov head (a plain low-rank embedding + linear pair,
-// VanillaMarkov in the DeepSpec reference) is supported here: it's the only
-// variant present in shipped GGUFs today -- gated/rnn markov heads carry
-// extra gate_proj/joint_proj tensors that dspark's GGUF converter and
-// load_arch_tensors() don't currently map (see src/models/dspark.cpp).
-//
-// w1 and w2 are both returned as [n_vocab * n_rank] row-major (rank
-// fastest-varying), matching their GGUF storage (ne = [n_rank, n_vocab]):
-//   w1[token_id * n_rank + r] == markov_w1.weight[token_id][r]  (embedding row)
-//   w2[token_id * n_rank + r] == markov_w2.weight[token_id][r]  (mul_mat weight row)
-// Returns false (leaving w1/w2 untouched) if the model has no markov head.
-LLAMA_API bool llama_model_dspark_get_markov(const struct llama_model * model,
-                                             std::vector<float> &       w1,
-                                             std::vector<float> &       w2);
+// each sequence is paired with an unconditional one at n_seq_max / 2 + seq_id, in a unified KV cache
+LLAMA_API bool llama_model_classifier_free_guidance(const struct llama_model * model);

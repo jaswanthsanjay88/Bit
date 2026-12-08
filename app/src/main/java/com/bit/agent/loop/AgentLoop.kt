@@ -109,6 +109,37 @@ object ProjectCommandApprovalStore {
             if (updated.isEmpty()) file.delete() else file.writeText(updated.joinToString("\n"))
         } catch (_: Exception) {}
     }
+
+    fun loadAllowedTools(projectDir: File): Set<String> {
+        val file = File(projectDir, ".bit_allowed_tools")
+        if (!file.exists()) return emptySet()
+        return try {
+            file.readLines().map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    fun addAllowedTool(projectDir: File, toolKey: String) {
+        val clean = toolKey.trim()
+        if (clean.isEmpty()) return
+        val file = File(projectDir, ".bit_allowed_tools")
+        try {
+            val current = loadAllowedTools(projectDir).toMutableSet()
+            current.add(clean)
+            file.parentFile?.mkdirs()
+            file.writeText(current.joinToString("\n"))
+        } catch (_: Exception) {}
+    }
+
+    fun removeAllowedTool(projectDir: File, toolKey: String) {
+        try {
+            val file = File(projectDir, ".bit_allowed_tools")
+            if (!file.exists()) return
+            val updated = loadAllowedTools(projectDir).filterNot { it == toolKey.trim() }
+            if (updated.isEmpty()) file.delete() else file.writeText(updated.joinToString("\n"))
+        } catch (_: Exception) {}
+    }
 }
 
 /**
@@ -149,7 +180,10 @@ class AgentLoop(
     val toolAccessModeProvider: (() -> com.bit.data.ToolAccessMode)? = null,
     private val firstTokenTimeoutMs: Long = 45_000L,
     private val streamIdleTimeoutMs: Long = 90_000L,
-    private val imageTextProvider: (suspend (String) -> String?)? = null
+    private val imageTextProvider: (suspend (String) -> String?)? = null,
+    private val approvalModeProvider: (() -> com.bit.agent.approval.ApprovalMode)? = null,
+    private val perWorkspaceApprovalsProvider: (() -> Set<String>)? = null,
+    private val alwaysAllowedPrefixesProvider: (() -> Set<String>)? = null
 ) {
     val alwaysAllowedPrefixes: MutableSet<String> = initialAllowedPrefixes.toMutableSet()
 
@@ -307,13 +341,22 @@ class AgentLoop(
         val sharedToolExecutor = SharedToolExecutor(
             approvalGate = approvalGate,
             questionGate = questionGate,
-            approvalMode = { approvalMode },
-            runMode = { runMode },
+            approvalMode = { approvalModeProvider?.invoke() ?: approvalMode },
+            runMode = { runModeProvider?.invoke() ?: runMode },
             chatKind = { chatKindProvider?.invoke() ?: "AGENT" },
             sessionId = { sessionId },
             workspaceRoot = { projectDir },
-            alwaysAllowedPrefixes = { alwaysAllowedPrefixes },
-            isToolSensitive = { name, args -> toolMap[name]?.needsApproval(args) == true },
+            perWorkspaceApprovals = {
+                val dynamic = perWorkspaceApprovalsProvider?.invoke().orEmpty()
+                val persisted = projectDir?.let { ProjectCommandApprovalStore.loadAllowedTools(it) }.orEmpty()
+                dynamic + persisted
+            },
+            alwaysAllowedPrefixes = {
+                val dynamic = alwaysAllowedPrefixesProvider?.invoke().orEmpty()
+                val persisted = projectDir?.let { ProjectCommandApprovalStore.loadAllowedPrefixes(it) }.orEmpty()
+                alwaysAllowedPrefixes + dynamic + persisted
+            },
+            isToolSensitive = { name, args -> resolveAgentTool(name)?.needsApproval(args) == true },
             isToolMarkedReadOnly = { name -> resolveAgentTool(name)?.isReadOnly == true }
         )
         var createdPlanTitle: String? = null

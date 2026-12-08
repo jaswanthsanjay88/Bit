@@ -1164,10 +1164,13 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection
             val projectPrefixes = remember(prefixVersion, wsRootDir) {
                 com.bit.agent.loop.ProjectCommandApprovalStore.loadAllowedPrefixes(wsRootDir).toList()
             }
+            val projectTools = remember(prefixVersion, wsRootDir) {
+                com.bit.agent.loop.ProjectCommandApprovalStore.loadAllowedTools(wsRootDir).toList()
+            }
             AppleSectionHeader("Remembered permissions")
             AppleSettingsCard {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (sessionGrantsMap.isEmpty() && projectPrefixes.isEmpty()) {
+                    if (sessionGrantsMap.isEmpty() && projectPrefixes.isEmpty() && projectTools.isEmpty()) {
                         Text(
                             text = "No remembered permissions yet.",
                             style = MaterialTheme.typography.bodySmall,
@@ -1194,6 +1197,36 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection
                                 }
                                 androidx.compose.material3.TextButton(onClick = {
                                     com.bit.agent.loop.ProjectCommandApprovalStore.removeAllowedPrefix(wsRootDir, prefix)
+                                    prefixVersion++
+                                }) {
+                                    Text("Revoke", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                        projectTools.forEach { toolKey ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (toolKey == com.bit.agent.approval.ShellSafetyPolicy.FILE_WRITE_GROUP_GRANT_KEY) {
+                                            "Project file edits"
+                                        } else {
+                                            "Project tool: $toolKey"
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Always allowed in project",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                androidx.compose.material3.TextButton(onClick = {
+                                    com.bit.agent.loop.ProjectCommandApprovalStore.removeAllowedTool(wsRootDir, toolKey)
                                     prefixVersion++
                                 }) {
                                     Text("Revoke", color = MaterialTheme.colorScheme.error)
@@ -1232,6 +1265,9 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection
                                 com.bit.agent.approval.RememberedGrants.clearAll()
                                 projectPrefixes.forEach {
                                     com.bit.agent.loop.ProjectCommandApprovalStore.removeAllowedPrefix(wsRootDir, it)
+                                }
+                                projectTools.forEach {
+                                    com.bit.agent.loop.ProjectCommandApprovalStore.removeAllowedTool(wsRootDir, it)
                                 }
                                 prefixVersion++
                             }) {

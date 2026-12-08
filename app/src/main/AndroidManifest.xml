@@ -183,19 +183,6 @@
             android:foregroundServiceType="dataSync"
             tools:targetApi="29" />
 
-        <service
-            android:name=".type.BitTypeInputMethodService"
-            android:label="BIT Typed (Whisper Flow)"
-            android:exported="true"
-            android:permission="android.permission.BIND_INPUT_METHOD">
-            <intent-filter>
-                <action android:name="android.view.InputMethod" />
-            </intent-filter>
-            <meta-data
-                android:name="android.view.im"
-                android:resource="@xml/bit_type_method" />
-        </service>
-
         <receiver
             android:name=".receiver.AgentNotificationActionReceiver"
             android:exported="false">

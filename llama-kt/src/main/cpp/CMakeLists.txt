@@ -115,9 +115,16 @@ add_subdirectory(${LLAMA_DIR} ${CMAKE_CURRENT_BINARY_DIR}/llama)
 if (NOT TARGET cpp-httplib)
     add_subdirectory(${LLAMA_DIR}/vendor/cpp-httplib ${CMAKE_CURRENT_BINARY_DIR}/cpp-httplib)
 endif()
-# Since BUILD_SHARED_LIBS is ON, llama-common is built as a shared library.
-# It doesn't use export macros, so we must set its visibility to default.
-set_target_properties(llama-common PROPERTIES CXX_VISIBILITY_PRESET default C_VISIBILITY_PRESET default)
+# Since BUILD_SHARED_LIBS is ON, internal llama.cpp / ggml shared libraries
+# must keep default ELF visibility so cross-library symbols (e.g. ggml_backend_window_*)
+# remain visible to libllama.so and libgguf_lib.so.
+foreach(_upstream_tgt IN ITEMS llama llama-common ggml ggml-base ggml-cpu)
+    if(TARGET ${_upstream_tgt})
+        set_target_properties(${_upstream_tgt} PROPERTIES
+            CXX_VISIBILITY_PRESET default
+            C_VISIBILITY_PRESET default)
+    endif()
+endforeach()
 
 set(RAG_INGEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/rag_ingest)
 set(PDFIUM_DIR     ${RAG_INGEST_DIR}/third_party/pdfium)
@@ -164,6 +171,7 @@ set(VLM_SOURCES
 add_library(${CMAKE_PROJECT_NAME} SHARED
     gguf_lib.cpp
     error_tracker.cpp
+    edge0_provider.cpp
     bitnet/bitnet_lut.cpp
     ${LLAMA_DIR}/engine/tn-log.cpp
     ${LLAMA_DIR}/engine/thread-engine.cpp

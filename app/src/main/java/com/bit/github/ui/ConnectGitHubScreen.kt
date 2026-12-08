@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,6 +52,8 @@ fun ConnectGitHubScreen(
     var showDisconnectDialog by remember { mutableStateOf(false) }
     var showPatSheet by remember { mutableStateOf(false) }
     var patInput by remember { mutableStateOf("") }
+    var allowWorkflow by remember { mutableStateOf(false) }
+    val hasClientId = remember(authManager) { authManager.isOAuthConfigured }
 
     // Auto-detect completion when app returns to foreground
     DisposableEffect(lifecycleOwner) {
@@ -239,8 +242,8 @@ fun ConnectGitHubScreen(
                         } else {
                             // Device code not yet requested
                             Button(
-                                onClick = { authManager.startDeviceFlow(workflow = false) },
-                                enabled = !state.isBusy,
+                                onClick = { authManager.startDeviceFlow(workflow = allowWorkflow) },
+                                enabled = !state.isBusy && hasClientId,
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
@@ -249,12 +252,31 @@ fun ConnectGitHubScreen(
                                 Text("Continue to GitHub")
                             }
 
-                            TextButton(
-                                onClick = { authManager.refreshConnection() },
-                                enabled = !state.isBusy,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Refresh connection")
+                            if (hasClientId) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = allowWorkflow,
+                                        onCheckedChange = { allowWorkflow = it },
+                                        enabled = !state.isBusy
+                                    )
+                                    Text(
+                                        text = "Allow editing GitHub Actions workflows",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = "GitHub sign-in is unavailable in this build. You can use a Personal Access Token.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
                             }
                         }
 
@@ -299,12 +321,34 @@ fun ConnectGitHubScreen(
                             }
                         }
 
-                        // PAT Alternative Link
-                        TextButton(
-                            onClick = { showPatSheet = true },
-                            modifier = Modifier.padding(top = 4.dp)
-                        ) {
-                            Text("Or connect with Personal Access Token", style = MaterialTheme.typography.labelMedium)
+                        // PAT option: primary when OAuth Client ID is unavailable, secondary otherwise
+                        if (state.deviceCode == null) {
+                            if (!hasClientId) {
+                                Button(
+                                    onClick = { showPatSheet = true },
+                                    enabled = !state.isBusy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Use a Personal Access Token")
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { showPatSheet = true },
+                                    enabled = !state.isBusy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Or connect with Personal Access Token")
+                                }
+                            }
+                        } else {
+                            TextButton(
+                                onClick = { showPatSheet = true },
+                                modifier = Modifier.padding(top = 4.dp)
+                            ) {
+                                Text("Or connect with Personal Access Token", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }
@@ -466,14 +510,22 @@ fun ConnectGitHubScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Paste a GitHub Personal Access Token (classic or fine-grained) with 'repo' scope.",
+                        text = "For fine-grained tokens, include the target repositories with Contents: read and write (and Workflows if editing CI files). Or use a classic token with repo scope.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    OutlinedButton(
+                        onClick = { openBrowser("https://github.com/settings/tokens?type=beta") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Create a token on GitHub")
+                    }
                     OutlinedTextField(
                         value = patInput,
                         onValueChange = { patInput = it },
                         label = { Text("Token (ghp_... or github_pat_...)") },
+                        visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -491,7 +543,7 @@ fun ConnectGitHubScreen(
                     },
                     enabled = patInput.isNotBlank()
                 ) {
-                    Text("Connect")
+                    Text("Verify & connect")
                 }
             },
             dismissButton = {

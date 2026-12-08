@@ -67,16 +67,16 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
     // ==================== Setup Model Definitions ====================
 
     val lfm350mModel = HuggingFaceModel(
-        id = "lfm2-350m-q8",
-        name = "LFM2 350M",
-        description = "Ultra-fast tiny model from Liquid AI. Instant responses, runs smoothly on any device.",
-        fileUri = "https://huggingface.co/LiquidAI/LFM2-350M-GGUF/resolve/main/LFM2-350M-Q8_0.gguf",
-        approximateSize = "400 MB",
+        id = "bonsai-1.7b-q1_0",
+        name = "Bonsai 1.7B (1-bit)",
+        description = "Ultra-compact 1-bit quantized model (237 MB). Instant responses on low-RAM phones.",
+        fileUri = "https://huggingface.co/prism-ml/Bonsai-1.7B-gguf/resolve/main/Bonsai-1.7B-Q1_0.gguf",
+        approximateSize = "237 MB",
         modelType = ModelType.GGUF,
         isZip = false,
-        tags = listOf("GGUF", "Q8_0", "LFM2 (350M)", "Ultra Fast"),
+        tags = listOf("GGUF", "Q1_0", "1-Bit", "Ultra Fast"),
         requiresNPU = false,
-        repositoryUrl = "LiquidAI/LFM2-350M-GGUF"
+        repositoryUrl = "prism-ml/Bonsai-1.7B-gguf"
     )
 
     val gemma1bModel = HuggingFaceModel(

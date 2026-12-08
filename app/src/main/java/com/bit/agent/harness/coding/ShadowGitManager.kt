@@ -2,10 +2,11 @@ package com.bit.agent.harness.coding
 
 import android.util.Log
 import java.io.File
-import java.io.IOException
+import java.nio.file.Files
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Shadow Git Checkpoint Manager (Reversibility & Instant Undo).
@@ -26,6 +27,14 @@ object ShadowGitManager {
     private const val SHADOW_BASE_DIR = "shadow_git"
     private const val SHADOW_GIT_DIR = "shadow.git"
     private const val SNAPSHOTS_FALLBACK_DIR = "snapshots"
+    private const val MAX_FALLBACK_SNAPSHOTS = 15
+
+    private val storageLocks = ConcurrentHashMap<String, Any>()
+
+    private fun lockFor(shadowStorage: File): Any {
+        val key = runCatching { shadowStorage.canonicalPath }.getOrDefault(shadowStorage.absolutePath)
+        return storageLocks.computeIfAbsent(key) { Any() }
+    }
 
     /**
      * Resolves app-private shadow storage outside the workspace.
@@ -47,6 +56,13 @@ object ShadowGitManager {
     fun init(projectRoot: File, projectId: String? = null, appFilesDir: File? = null): Boolean {
         if (!projectRoot.exists() || !projectRoot.isDirectory) return false
         val shadowStorage = resolveShadowStorage(projectRoot, projectId, appFilesDir)
+        return synchronized(lockFor(shadowStorage)) {
+            initLocked(projectRoot, shadowStorage)
+        }
+    }
+
+    private fun initLocked(projectRoot: File, shadowStorage: File): Boolean {
+        if (!projectRoot.exists() || !projectRoot.isDirectory) return false
         val shadowGit = File(shadowStorage, SHADOW_GIT_DIR)
         val fallbackDir = File(shadowStorage, SNAPSHOTS_FALLBACK_DIR)
         fallbackDir.mkdirs()
@@ -95,21 +111,24 @@ object ShadowGitManager {
         projectId: String? = null,
         appFilesDir: File? = null
     ): String {
-        init(projectRoot, projectId, appFilesDir)
         val shadowStorage = resolveShadowStorage(projectRoot, projectId, appFilesDir)
-        val shadowGit = File(shadowStorage, SHADOW_GIT_DIR)
-        val fallbackDir = File(shadowStorage, SNAPSHOTS_FALLBACK_DIR)
+        return synchronized(lockFor(shadowStorage)) {
+            initLocked(projectRoot, shadowStorage)
+            val shadowGit = File(shadowStorage, SHADOW_GIT_DIR)
+            val fallbackDir = File(shadowStorage, SNAPSHOTS_FALLBACK_DIR)
 
-        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val snapshotId = "snap_${turnId}_$timestamp"
+            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val safeTurn = turnId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val snapshotId = "snap_${safeTurn}_$timestamp"
 
-        // 1. Always create resilient file-mirror fallback snapshot
-        tryFallbackSnapshot(projectRoot, fallbackDir, snapshotId)
+            // 1. Always create resilient file-mirror fallback snapshot
+            tryFallbackSnapshot(projectRoot, fallbackDir, snapshotId)
 
-        // 2. Also try shadow git commit
-        tryGitCommit(projectRoot, shadowGit, snapshotId, description)
+            // 2. Also try shadow git commit
+            tryGitCommit(projectRoot, shadowGit, snapshotId, description)
 
-        return snapshotId
+            snapshotId
+        }
     }
 
     /**
@@ -122,18 +141,20 @@ object ShadowGitManager {
         appFilesDir: File? = null
     ): Boolean {
         val shadowStorage = resolveShadowStorage(projectRoot, projectId, appFilesDir)
-        val shadowGit = File(shadowStorage, SHADOW_GIT_DIR)
-        val fallbackDir = File(shadowStorage, SNAPSHOTS_FALLBACK_DIR)
+        return synchronized(lockFor(shadowStorage)) {
+            val shadowGit = File(shadowStorage, SHADOW_GIT_DIR)
+            val fallbackDir = File(shadowStorage, SNAPSHOTS_FALLBACK_DIR)
 
-        // Try shadow git checkout first
-        val gitSuccess = runGitCommand(projectRoot, shadowGit, "checkout", "HEAD", "--", ".")
-        if (gitSuccess) {
-            Log.i(TAG, "Successfully rolled back workspace via shadow git")
-            return true
+            // Try shadow git checkout first
+            val gitSuccess = runGitCommand(projectRoot, shadowGit, "checkout", "HEAD", "--", ".")
+            if (gitSuccess) {
+                Log.i(TAG, "Successfully rolled back workspace via shadow git")
+                true
+            } else {
+                // Fallback to file mirror restore
+                restoreFallbackSnapshot(projectRoot, fallbackDir, snapshotId)
+            }
         }
-
-        // Fallback to file mirror restore
-        return restoreFallbackSnapshot(projectRoot, fallbackDir, snapshotId)
     }
 
     /**
@@ -147,46 +168,48 @@ object ShadowGitManager {
         appFilesDir: File? = null
     ): Boolean {
         val shadowStorage = resolveShadowStorage(projectRoot, projectId, appFilesDir)
-        val shadowGit = File(shadowStorage, SHADOW_GIT_DIR)
-        val fallbackDir = File(shadowStorage, SNAPSHOTS_FALLBACK_DIR)
+        return synchronized(lockFor(shadowStorage)) {
+            val shadowGit = File(shadowStorage, SHADOW_GIT_DIR)
+            val fallbackDir = File(shadowStorage, SNAPSHOTS_FALLBACK_DIR)
 
-        val norm = relPath.replace('\\', '/').trimStart('/')
-        val target = File(projectRoot, norm)
+            val norm = relPath.replace('\\', '/').trimStart('/')
+            val target = File(projectRoot, norm)
 
-        val gitSuccess = runGitCommand(projectRoot, shadowGit, "checkout", "HEAD", "--", norm)
-        if (gitSuccess) {
-            // Also check if file was newly created in this turn (untracked in HEAD snapshot)
-            val isTracked = runGitCommand(projectRoot, shadowGit, "ls-files", "--error-unmatch", norm)
-            if (!isTracked && target.exists()) {
-                if (target.isDirectory) target.deleteRecursively() else target.delete()
-            }
-            Log.i(TAG, "Successfully rolled back path $norm via shadow git")
-            return true
-        }
-
-        // Fallback: restore single file or directory from the latest fallback snapshot
-        return try {
-            val latest = fallbackDir.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.lastModified() }
-            if (latest != null) {
-                val src = File(latest, norm)
-                if (src.exists() && src.isFile) {
-                    target.parentFile?.mkdirs()
-                    src.copyTo(target, overwrite = true)
-                    true
-                } else if (src.exists() && src.isDirectory) {
-                    target.mkdirs()
-                    src.copyRecursively(target, overwrite = true)
-                    true
-                } else if (!src.exists() && target.exists()) {
+            val gitSuccess = runGitCommand(projectRoot, shadowGit, "checkout", "HEAD", "--", norm)
+            if (gitSuccess) {
+                // Also check if file was newly created in this turn (untracked in HEAD snapshot)
+                val isTracked = runGitCommand(projectRoot, shadowGit, "ls-files", "--error-unmatch", norm)
+                if (!isTracked && target.exists()) {
                     if (target.isDirectory) target.deleteRecursively() else target.delete()
-                    true
-                } else {
-                    false
                 }
-            } else false
-        } catch (e: Exception) {
-            Log.w(TAG, "Fallback rollbackFile failed for $norm: ${e.message}")
-            false
+                Log.i(TAG, "Successfully rolled back path $norm via shadow git")
+                return@synchronized true
+            }
+
+            // Fallback: restore single file or directory from the latest fallback snapshot
+            try {
+                val latest = fallbackDir.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.lastModified() }
+                if (latest != null) {
+                    val src = File(latest, norm)
+                    if (src.exists() && src.isFile) {
+                        target.parentFile?.mkdirs()
+                        src.copyTo(target, overwrite = true)
+                        true
+                    } else if (src.exists() && src.isDirectory) {
+                        target.mkdirs()
+                        src.copyRecursively(target, overwrite = true)
+                        true
+                    } else if (!src.exists() && target.exists()) {
+                        if (target.isDirectory) target.deleteRecursively() else target.delete()
+                        true
+                    } else {
+                        false
+                    }
+                } else false
+            } catch (e: Exception) {
+                Log.w(TAG, "Fallback rollbackFile failed for $norm: ${e.message}")
+                false
+            }
         }
     }
 
@@ -195,20 +218,22 @@ object ShadowGitManager {
      */
     fun getDiff(projectRoot: File, projectId: String? = null, appFilesDir: File? = null): String {
         val shadowStorage = resolveShadowStorage(projectRoot, projectId, appFilesDir)
-        val shadowGit = File(shadowStorage, SHADOW_GIT_DIR)
+        return synchronized(lockFor(shadowStorage)) {
+            val shadowGit = File(shadowStorage, SHADOW_GIT_DIR)
 
-        val result = runGitCommandWithOutput(projectRoot, shadowGit, "diff", "HEAD")
-        if (result.isNotBlank()) {
-            return result
+            val result = runGitCommandWithOutput(projectRoot, shadowGit, "diff", "HEAD")
+            if (result.isNotBlank()) {
+                return@synchronized result
+            }
+
+            // Check untracked files
+            val untracked = runGitCommandWithOutput(projectRoot, shadowGit, "status", "--porcelain")
+            if (untracked.isNotBlank()) {
+                return@synchronized "Pending changes:\n$untracked"
+            }
+
+            "No changes detected."
         }
-
-        // Check untracked files
-        val untracked = runGitCommandWithOutput(projectRoot, shadowGit, "status", "--porcelain")
-        if (untracked.isNotBlank()) {
-            return "Pending changes:\n$untracked"
-        }
-
-        return "No changes detected."
     }
 
     data class FileHistoryEntry(
@@ -324,26 +349,40 @@ object ShadowGitManager {
             val targetDir = File(fallbackDir, snapshotId)
             targetDir.mkdirs()
 
-            // Copy non-hidden source files, skipping .bit, .git, node_modules, build
+            // Skip symlinks, internal metadata, shadow dirs, and container rootfs/build dirs
             projectRoot.walkTopDown()
+                .onEnter { dir ->
+                    if (Files.isSymbolicLink(dir.toPath())) return@onEnter false
+                    val path = dir.relativeTo(projectRoot).path.replace('\\', '/')
+                    if (path.isEmpty()) return@onEnter true
+                    val top = path.substringBefore('/')
+                    top !in setOf(".bit", ".git", ".bit_shadow_store", "shadow_git", "linux", "tmp", "rootfs_cache", "node_modules", ".gradle") &&
+                        !path.contains("/build/") && !path.endsWith("/build")
+                }
                 .filter { file ->
-                    val path = file.relativeTo(projectRoot).path.replace('\\', '/')
-                    !path.startsWith(".bit") &&
-                    !path.startsWith(".git") &&
-                    !path.contains("node_modules") &&
-                    !path.contains("/build/") &&
-                    !path.contains("/.gradle/")
+                    !Files.isSymbolicLink(file.toPath()) &&
+                        file != projectRoot
                 }
                 .forEach { file ->
-                    val relative = file.relativeTo(projectRoot)
-                    val dest = File(targetDir, relative.path)
-                    if (file.isDirectory) {
-                        dest.mkdirs()
-                    } else if (file.isFile && file.length() < 1024 * 1024 * 2) { // Under 2MB
-                        dest.parentFile?.mkdirs()
-                        file.copyTo(dest, overwrite = true)
+                    try {
+                        val relative = file.relativeTo(projectRoot)
+                        val dest = File(targetDir, relative.path)
+                        if (file.isDirectory) {
+                            dest.mkdirs()
+                        } else if (file.isFile && file.length() < 1024 * 1024 * 2) { // Under 2MB
+                            dest.parentFile?.mkdirs()
+                            file.copyTo(dest, overwrite = true)
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Skipped file during fallback snapshot (${file.name}): ${e.message}")
                     }
                 }
+
+            // Prune oldest fallback snapshots beyond MAX_FALLBACK_SNAPSHOTS
+            val allSnaps = fallbackDir.listFiles()?.filter { it.isDirectory }?.sortedByDescending { it.lastModified() }.orEmpty()
+            allSnaps.drop(MAX_FALLBACK_SNAPSHOTS).forEach { stale ->
+                runCatching { stale.deleteRecursively() }
+            }
             return snapshotId
         } catch (e: Exception) {
             Log.w(TAG, "Fallback snapshot failed: ${e.message}")

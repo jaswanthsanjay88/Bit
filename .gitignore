@@ -13,10 +13,14 @@ local.properties
 .DS_Store
 /build
 /app/build
+/bitnet-kt/build
+/llama-kt/build
+/file_ops/build
 /app/google-services.json
 /captures
 .externalNativeBuild
 .cxx
+*.mp4
 /app/release/app-release.apk
 /app/release/baselineProfiles/0/app-release.dm
 /app/release/baselineProfiles/1/app-release.dm

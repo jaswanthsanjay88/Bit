@@ -86,8 +86,8 @@ data class OnboardingUiState(
     val recommendedOfflineModel: RecommendedModelItem
         get() {
             val preferredId = when {
-                totalRamGb < 5.0f -> "liquid-lfm2-350m"
-                totalRamGb >= 9.0f -> "qwen2.5-1.5b-q4km"
+                totalRamGb < 5.0f -> "bonsai-1.7b-q1_0"
+                totalRamGb >= 9.0f -> "lfm3-1.7b-q4km"
                 else -> "qwen3.5-0.8b-q4km"
             }
             return offlineModels.firstOrNull { it.id == selectedOfflineModelId }
@@ -96,13 +96,13 @@ data class OnboardingUiState(
                 ?: RecommendedModelItem(
                     id = preferredId,
                     name = when (preferredId) {
-                        "liquid-lfm2-350m" -> "Liquid LFM2 350M"
-                        "qwen2.5-1.5b-q4km" -> "Qwen 2.5 1.5B"
+                        "bonsai-1.7b-q1_0" -> "Bonsai 1.7B (1-bit)"
+                        "lfm3-1.7b-q4km" -> "LFM3 1.7B"
                         else -> "Qwen 3.5 0.8B"
                     },
                     size = when (preferredId) {
-                        "liquid-lfm2-350m" -> "280 MB"
-                        "qwen2.5-1.5b-q4km" -> "1.1 GB"
+                        "bonsai-1.7b-q1_0" -> "237 MB"
+                        "lfm3-1.7b-q4km" -> "1.0 GB"
                         else -> "600 MB"
                     },
                     desc = "Fits your phone"

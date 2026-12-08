@@ -19,12 +19,12 @@ const FAQS: FaqItem[] = [
   {
     id: 'devices',
     question: 'Which Android devices and processors are supported?',
-    answer: 'Any Android phone running Android 12.0 (API level 31) or newer with an ARM64-v8a processor. Lightweight 4-bit models like Qwen 3.5 0.8B and Liquid LFM2 350M require only 4GB of physical RAM and run comfortably on mid-tier chips (Snapdragon 695, Helio G99). Larger 7B and 8B models recommend 8GB to 12GB of RAM with a flagship processor (Snapdragon 8 Gen 1+, Dimensity 9000+, or Tensor G2+).'
+    answer: 'Any Android phone running Android 12.0 (API level 31) or newer with an ARM64-v8a processor. Lightweight models like Bonsai 1.7B (Q1_0), Qwen 3.5 0.8B, and Liquid LFM2.5/LFM3 require only 4GB of physical RAM and run comfortably on mid-tier chips (Snapdragon 695, Helio G99). Larger 7B and 8B models recommend 8GB to 12GB of RAM with a flagship processor (Snapdragon 8 Gen 1+, Dimensity 9000+, or Tensor G2+).'
   },
   {
     id: 'models',
     question: 'Which open-source models can I download and run?',
-    answer: 'BIT supports any standard GGUF-quantized model. The built-in Model Store provides tested, one-tap downloads for Qwen 3.5 (0.8B, 2B), Liquid LFM2, and SmolLM. Advanced users can also sideload custom GGUF weights directly from local storage or transfer them from a computer.'
+    answer: 'BIT supports any standard GGUF-quantized model. The built-in Model Store provides tested, one-tap downloads for Liquid LFM3 / LFM2.5, Qwen 3.5, Google Gemma 4 / Gemma 3, and PrismML Bonsai 1-bit models. Advanced users can also sideload custom GGUF weights directly from local storage or transfer them from a computer.'
   },
   {
     id: 'voice',

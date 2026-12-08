@@ -19,6 +19,8 @@ import com.bit.agent.runtime.AgentRuntimeCoordinator
 import com.bit.data.AppSettingsDataStore
 import com.bit.receiver.AgentNotificationActionReceiver
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Centralised helper for building and posting BIT notifications:
@@ -40,6 +42,8 @@ object NotificationHelper {
     const val EXTRA_TARGET_SCROLL = "notif_target_scroll"
 
     private val lastProgressPostMs = ConcurrentHashMap<Int, Long>()
+    private val resultNotificationCounter = AtomicInteger(0)
+    private val postedResultIds = ConcurrentHashMap<String, CopyOnWriteArrayList<Int>>()
 
     fun hasPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -61,6 +65,24 @@ object NotificationHelper {
     fun chatNotificationId(chatId: String?, kind: String): Int {
         val key = "${chatId.orEmpty()}:$kind"
         return (key.hashCode() and 0x0FFFFFFF) + 10_000
+    }
+
+    /**
+     * Generates a distinct notification ID for completion/failure alerts so simultaneous or
+     * back-to-back runs in the same or different chats do not overwrite each other.
+     */
+    fun distinctResultNotificationId(chatId: String?, kind: String): Int {
+        val seq = resultNotificationCounter.incrementAndGet() and 0xFFFF
+        val base = (("${chatId.orEmpty()}:$kind".hashCode() and 0x0FFF) shl 16)
+        val id = (base or seq) + 100_000
+        if (!chatId.isNullOrBlank()) {
+            val list = postedResultIds.getOrPut(chatId) { CopyOnWriteArrayList() }
+            list.add(id)
+            while (list.size > 12) {
+                list.removeAt(0)
+            }
+        }
+        return id
     }
 
     fun shouldThrottleProgress(notificationId: Int, forceImmediate: Boolean = false): Boolean {
@@ -278,7 +300,7 @@ object NotificationHelper {
             .applyLockscreenPrivacy(context, NotificationChannels.AGENT_RUN_FINISHED, prefs.showLockscreenPreview, "Task finished in BIT")
             .build()
 
-        safeNotify(context, chatNotificationId(chatId, "result"), notif)
+        safeNotify(context, distinctResultNotificationId(chatId, "finished"), notif)
         postGroupSummary(context, showPreview = prefs.showLockscreenPreview)
     }
 
@@ -308,7 +330,7 @@ object NotificationHelper {
             .applyLockscreenPrivacy(context, NotificationChannels.AGENT_RUN_FAILED, prefs.showLockscreenPreview, "Task needs attention in BIT")
             .build()
 
-        safeNotify(context, chatNotificationId(chatId, "result"), notif)
+        safeNotify(context, distinctResultNotificationId(chatId, "failed"), notif)
         postGroupSummary(context, showPreview = prefs.showLockscreenPreview)
     }
 
@@ -317,6 +339,9 @@ object NotificationHelper {
         cancelChatKind(context, chatId, "approval")
         cancelChatKind(context, chatId, "plan")
         cancelChatKind(context, chatId, "result")
+        postedResultIds.remove(chatId)?.forEach { id ->
+            runCatching { NotificationManagerCompat.from(context).cancel(id) }
+        }
     }
 
     private fun cancelChatKind(context: Context, chatId: String, kind: String) {

@@ -293,14 +293,13 @@ class ChatViewModel @Inject constructor(
     fun enqueueMessage(text: String) {
         val trimmed = text.trim()
         if (trimmed.isBlank()) return
-        // Ignore an exact repeat of the in-flight user message (double-fire / re-tap).
-        val lastUiMessage = _messages.lastOrNull()
-        if (lastUiMessage?.role == Role.User &&
-            lastUiMessage.content.content.trim() == trimmed &&
-            !lastUiMessage.isInternal) {
+        val cid = _currentChatId.value
+        val dedupeKey = "${cid ?: "default"}|$trimmed"
+        val now = System.currentTimeMillis()
+        if (now - (lastSendTimestamps[dedupeKey] ?: 0L) < 400L) {
             return
         }
-        if (_queuedMessages.value.any { it.text == trimmed }) return
+        lastSendTimestamps[dedupeKey] = now
         val item = com.bit.ui.components.QueuedMessageItem(
             id = java.util.UUID.randomUUID().toString(),
             text = trimmed
@@ -549,30 +548,66 @@ class ChatViewModel @Inject constructor(
         targetChatId: String? = null,
         rememberForProject: Boolean = false
     ) {
-        val cid = targetChatId ?: _currentChatId.value
-        val session = com.bit.agent.run.ChatSessionRegistry.sessionFor(cid)
+        val initialCid = targetChatId ?: _currentChatId.value
+        val requestedSession = com.bit.agent.run.ChatSessionRegistry.sessionFor(initialCid)
+        val session = if (
+            targetChatId == null &&
+            requestedSession.pendingApproval.value == null &&
+            requestedSession.pendingApprovalDeferred == null &&
+            harnessEngine.state.value !is com.bit.agent.harness.state.AgentHarnessState.AwaitingApproval
+        ) {
+            com.bit.agent.run.ChatSessionRegistry.firstWaitingApprovalSessionOrNull() ?: requestedSession
+        } else {
+            requestedSession
+        }
+        val cid = targetChatId
+            ?: session.chatId.takeIf { it != com.bit.agent.run.ChatSessionRegistry.DRAFT_CHAT_ID }
+            ?: _currentChatId.value
         val current = session.pendingApproval.value
-        if (current != null) {
-            emitStepEvent(StepEvent.Resumed(current.activeStep.id, toolLabel(current.toolName)), targetSession = session)
-            if (rememberForSession || rememberForProject) {
-                val cmd = com.bit.agent.loop.AgentLoop.extractCommandString(current.toolArguments)
-                val grantKey = com.bit.agent.approval.ShellSafetyPolicy.computeGrantKey(current.toolName, cmd)
-                val sid = cid ?: "default"
-                com.bit.agent.approval.RememberedGrants.remember(sid, grantKey)
-                if (rememberForProject || current.toolName == "workspace_shell") {
-                    val prefix = cmd.split(" ").firstOrNull()?.trim() ?: cmd
-                    if (prefix.isNotBlank()) {
+        if (current != null || session.pendingApprovalDeferred != null) {
+            if (current != null) {
+                emitStepEvent(StepEvent.Resumed(current.activeStep.id, toolLabel(current.toolName)), targetSession = session)
+                if (rememberForSession || rememberForProject) {
+                    val cmd = com.bit.agent.loop.AgentLoop.extractCommandString(current.toolArguments)
+                    val canonicalTool = com.bit.agent.approval.ShellSafetyPolicy.canonicalToolName(current.toolName)
+                    val grantKey = com.bit.agent.approval.ShellSafetyPolicy.computeGrantKey(current.toolName, cmd)
+                    val canonicalGrantKey = com.bit.agent.approval.ShellSafetyPolicy.computeGrantKey(canonicalTool, cmd)
+                    val sid = cid ?: "default"
+                    com.bit.agent.approval.RememberedGrants.remember(sid, grantKey)
+                    com.bit.agent.approval.RememberedGrants.remember(sid, canonicalGrantKey)
+                    com.bit.agent.approval.RememberedGrants.remember(sid, canonicalTool)
+                    if (com.bit.agent.approval.ShellSafetyPolicy.isFileWriteOrEditTool(current.toolName)) {
+                        com.bit.agent.approval.RememberedGrants.remember(
+                            sid,
+                            com.bit.agent.approval.ShellSafetyPolicy.FILE_WRITE_GROUP_GRANT_KEY
+                        )
+                    }
+                    if (rememberForProject) {
                         val binding = resolveChatBindingFor(cid)
                         val root = resolveProjectRootFile(binding.project, binding.workspaceId)
                             ?: com.bit.workspace.WorkspacePaths.root(appContext)
-                        com.bit.agent.loop.ProjectCommandApprovalStore.addAllowedPrefix(root, prefix)
+                        if (canonicalTool == "shell") {
+                            if (com.bit.agent.approval.ShellSafetyPolicy.canAlwaysAllow(current.toolName, cmd)) {
+                                val prefix = cmd.split(Regex("\\s+")).firstOrNull()?.trim() ?: cmd
+                                if (prefix.isNotBlank()) {
+                                    com.bit.agent.loop.ProjectCommandApprovalStore.addAllowedPrefix(root, prefix)
+                                }
+                            }
+                        } else if (com.bit.agent.approval.ShellSafetyPolicy.canAlwaysAllow(current.toolName, current.toolArguments)) {
+                            com.bit.agent.loop.ProjectCommandApprovalStore.addAllowedTool(root, canonicalTool)
+                            if (com.bit.agent.approval.ShellSafetyPolicy.isFileWriteOrEditTool(current.toolName)) {
+                                com.bit.agent.loop.ProjectCommandApprovalStore.addAllowedTool(
+                                    root,
+                                    com.bit.agent.approval.ShellSafetyPolicy.FILE_WRITE_GROUP_GRANT_KEY
+                                )
+                            }
+                        }
                     }
                 }
             }
-            val deferred = session.pendingApprovalDeferred
-            session.setApproval(session.activeRunId.value.orEmpty(), null, null)
-            deferred?.complete(true)
+            session.resolvePendingApproval(allow = true)
             com.bit.agent.runtime.AgentRuntimeCoordinator.clearPendingAlert()
+            com.bit.notification.NotificationHelper.cancelChatAlert(appContext, cid)
             return
         }
         val harnessCurrent = harnessEngine.state.value
@@ -583,15 +618,29 @@ class ChatViewModel @Inject constructor(
     }
 
     fun denyPendingAgentStep(targetChatId: String? = null) {
-        val cid = targetChatId ?: _currentChatId.value
-        val session = com.bit.agent.run.ChatSessionRegistry.sessionFor(cid)
+        val initialCid = targetChatId ?: _currentChatId.value
+        val requestedSession = com.bit.agent.run.ChatSessionRegistry.sessionFor(initialCid)
+        val session = if (
+            targetChatId == null &&
+            requestedSession.pendingApproval.value == null &&
+            requestedSession.pendingApprovalDeferred == null &&
+            harnessEngine.state.value !is com.bit.agent.harness.state.AgentHarnessState.AwaitingApproval
+        ) {
+            com.bit.agent.run.ChatSessionRegistry.firstWaitingApprovalSessionOrNull() ?: requestedSession
+        } else {
+            requestedSession
+        }
+        val cid = targetChatId
+            ?: session.chatId.takeIf { it != com.bit.agent.run.ChatSessionRegistry.DRAFT_CHAT_ID }
+            ?: _currentChatId.value
         val current = session.pendingApproval.value
-        if (current != null) {
-            emitStepEvent(StepEvent.Resumed(current.activeStep.id, toolLabel(current.toolName)), targetSession = session)
-            val deferred = session.pendingApprovalDeferred
-            session.setApproval(session.activeRunId.value.orEmpty(), null, null)
-            deferred?.complete(false)
+        if (current != null || session.pendingApprovalDeferred != null) {
+            if (current != null) {
+                emitStepEvent(StepEvent.Resumed(current.activeStep.id, toolLabel(current.toolName)), targetSession = session)
+            }
+            session.resolvePendingApproval(allow = false)
             com.bit.agent.runtime.AgentRuntimeCoordinator.clearPendingAlert()
+            com.bit.notification.NotificationHelper.cancelChatAlert(appContext, cid)
             return
         }
         val harnessCurrent = harnessEngine.state.value
@@ -870,9 +919,22 @@ class ChatViewModel @Inject constructor(
             if (_currentChatId.value != chatId) return@runOnMainOrDirect
             val existingIndex = if (message.msgId.isNotBlank()) {
                 val byId = _allMessages.indexOfFirst { it.msgId == message.msgId }
-                if (byId != -1) byId else _allMessages.indexOfLast { it.role == message.role && (it.msgId.isBlank() || it.content.content == message.content.content) }
+                if (byId != -1) {
+                    byId
+                } else {
+                    val lastIdx = _allMessages.lastIndex
+                    if (lastIdx >= 0 &&
+                        _allMessages[lastIdx].role == message.role &&
+                        _allMessages[lastIdx].msgId.isBlank() &&
+                        _allMessages[lastIdx].content.content == message.content.content
+                    ) {
+                        lastIdx
+                    } else {
+                        -1
+                    }
+                }
             } else {
-                _allMessages.indexOfLast { it.role == message.role && it.content.content == message.content.content }
+                -1
             }
             if (existingIndex != -1) {
                 _allMessages[existingIndex] = message
@@ -1102,8 +1164,7 @@ class ChatViewModel @Inject constructor(
                                 isListening = false
                             )
                         } else {
-                            val ramblerCleaned = com.bit.stt.PixelBoardRambler.cleanLocal(finalText, pixelBoardSettings.value)
-                            val nextCommitted = joinDictationText(cur.committed, ramblerCleaned)
+                            val nextCommitted = joinDictationText(cur.committed, finalText)
                             val fullDraft = joinDictationText(cur.prefix, nextCommitted)
                             _liveDictationState.value = LiveDictationUi(
                                 prefix = cur.prefix,
@@ -1113,7 +1174,6 @@ class ChatViewModel @Inject constructor(
                                 isListening = false
                             )
                             setComposerDraft(fullDraft)
-                            maybeRefineDictationWithLlm(cur.prefix, nextCommitted)
                         }
                         _liveSttRecording.value = false
                         _liveSttAmplitude.value = 0f
@@ -1337,8 +1397,7 @@ class ChatViewModel @Inject constructor(
                 val latest = _liveDictationState.value
                 val finalWords = transcribedText.ifBlank { latest.partial.trim() }
                 if (finalWords.isNotBlank()) {
-                    val ramblerCleaned = com.bit.stt.PixelBoardRambler.cleanLocal(finalWords, pixelBoardSettings.value)
-                    val fullCommitted = joinDictationText(latest.committed, ramblerCleaned)
+                    val fullCommitted = joinDictationText(latest.committed, finalWords)
                     val fullDraft = joinDictationText(latest.prefix, fullCommitted)
                     _liveDictationState.value = LiveDictationUi(
                         prefix = latest.prefix,
@@ -1349,8 +1408,7 @@ class ChatViewModel @Inject constructor(
                         isTranscribing = false
                     )
                     setComposerDraft(fullDraft)
-                    maybeRefineDictationWithLlm(latest.prefix, fullCommitted)
-                    onTranscribed(ramblerCleaned)
+                    onTranscribed(finalWords)
                 } else {
                     _liveDictationState.value = LiveDictationUi(
                         prefix = latest.prefix,
@@ -3288,95 +3346,6 @@ class ChatViewModel @Inject constructor(
     val liveModeSettings: StateFlow<com.bit.data.LiveModeSettings> = appSettings.liveModeSettings
         .stateIn(viewModelScope, SharingStarted.Eagerly, com.bit.data.LiveModeSettings())
 
-    val pixelBoardSettings: StateFlow<com.bit.data.PixelBoardSettings> = appSettings.pixelBoardSettings
-        .stateIn(viewModelScope, SharingStarted.Eagerly, com.bit.data.PixelBoardSettings())
-
-    private val _isRamblerPolishing = MutableStateFlow(false)
-    val isRamblerPolishing: StateFlow<Boolean> = _isRamblerPolishing.asStateFlow()
-
-    private fun maybeRefineDictationWithLlm(prefix: String, spokenText: String) {
-        val pb = pixelBoardSettings.value
-        if (!pb.ramblerEnabled || pb.cleanupMode != com.bit.data.PixelBoardRamblerMode.SMART_LLM) return
-        if (!isAnyTextModelLoaded || _isGenerating.value || spokenText.length < 18) return
-        val beforeRefineDraft = joinDictationText(prefix, spokenText)
-        viewModelScope.launch(Dispatchers.IO) {
-            val polished = rewriteWithPixelBoardRambler(spokenText, pb)
-            withContext(Dispatchers.Main.immediate) {
-                if (polished.isNotBlank() && _composerDraft.value == beforeRefineDraft) {
-                    setComposerDraft(joinDictationText(prefix, polished))
-                }
-            }
-        }
-    }
-
-    fun polishTypedDraftWithRambler(
-        toneOverride: com.bit.data.PixelBoardWritingTone? = null
-    ) {
-        val raw = _composerDraft.value.trim()
-        if (raw.isEmpty()) return
-        val pb = pixelBoardSettings.value.let { cur ->
-            if (toneOverride != null) cur.copy(ramblerEnabled = true, writingTone = toneOverride) else cur
-        }
-        val locallyCleaned = com.bit.stt.PixelBoardRambler.cleanLocal(
-            raw,
-            pb.copy(
-                ramblerEnabled = true,
-                cleanupMode = if (pb.cleanupMode == com.bit.data.PixelBoardRamblerMode.OFF) {
-                    com.bit.data.PixelBoardRamblerMode.FAST_RULES
-                } else pb.cleanupMode
-            )
-        )
-        setComposerDraft(locallyCleaned)
-        if (pb.cleanupMode != com.bit.data.PixelBoardRamblerMode.SMART_LLM && toneOverride == null) {
-            return
-        }
-        if (!isAnyTextModelLoaded || _isGenerating.value) return
-        viewModelScope.launch {
-            _isRamblerPolishing.value = true
-            try {
-                val expectedDraft = locallyCleaned
-                val aiPolished = withContext(Dispatchers.IO) {
-                    rewriteWithPixelBoardRambler(raw, pb)
-                }
-                if (aiPolished.isNotBlank() && _composerDraft.value.trim() == expectedDraft) {
-                    setComposerDraft(aiPolished)
-                }
-            } finally {
-                _isRamblerPolishing.value = false
-            }
-        }
-    }
-
-    private suspend fun rewriteWithPixelBoardRambler(
-        rawText: String,
-        settings: com.bit.data.PixelBoardSettings
-    ): String {
-        val cleaned = com.bit.stt.PixelBoardRambler.cleanLocal(rawText, settings)
-        val descriptor = resolveLiveModelDescriptor(null) ?: return cleaned
-        if (descriptor.isLocalGguf) return cleaned
-        val endpoint = descriptor.endpoint ?: return cleaned
-        return runCatching {
-            val provider = LlmProviderResolver.resolveProvider(endpoint, descriptor.apiModel ?: descriptor.modelId)
-            val config = com.bit.api.ProviderConfig(
-                apiKey = LlmProviderResolver.cleanApiKey(descriptor.authHeader),
-                modelId = descriptor.apiModel ?: descriptor.modelId,
-                systemPrompt = com.bit.stt.PixelBoardRambler.buildLlmPrompt(settings.writingTone),
-                baseUrl = LlmProviderResolver.cleanBaseUrl(endpoint),
-                thinkingEnabled = false,
-                temperature = 0.2f,
-                maxTokens = 512
-            )
-            val sb = StringBuilder()
-            provider.generateResponse(
-                listOf(com.bit.api.ChatMessage(text = rawText, participant = com.bit.api.Participant.USER)),
-                config
-            ).collect { ev ->
-                if (ev is com.bit.api.StreamEvent.TextChunk) sb.append(ev.text)
-            }
-            sb.toString().trim().removeSurrounding("\"").ifBlank { cleaned }
-        }.getOrDefault(cleaned)
-    }
-
     private val liveSaveLock = kotlinx.coroutines.sync.Mutex()
     private data class LiveCardRecord(val messageId: String, val from: Int, val until: Int)
     private val liveCardRecords = java.util.concurrent.ConcurrentHashMap<String, LiveCardRecord>()
@@ -3873,20 +3842,13 @@ class ChatViewModel @Inject constructor(
             _pendingImageAttachments.value = emptyList()
         }
         val cidForCheck = _currentChatId.value ?: "default"
+        val checkSession = com.bit.agent.run.ChatSessionRegistry.sessionFor(_currentChatId.value)
         if (!isContinuation) {
-            // Suppress duplicate submissions of the same prompt (double IME/button fire,
-            // re-tap before the run starts, or a replay of the message already in flight).
-            val lastUiMessage = _messages.lastOrNull()
-            if (lastUiMessage?.role == Role.User &&
-                !lastUiMessage.isInternal &&
-                lastUiMessage.content.content.trim() == effectivePrompt) {
-                Log.i(TAG, "Ignoring duplicate send of the in-flight prompt")
-                return
-            }
+            // Only ignore an accidental rapid double-tap within 400ms (never block re-sending after stop/completion).
             val dedupeKey = "$cidForCheck|$effectivePrompt"
             val now = System.currentTimeMillis()
-            if (now - (lastSendTimestamps[dedupeKey] ?: 0L) < 2000L) {
-                Log.i(TAG, "Ignoring duplicate send within debounce window")
+            if (checkSession.isGenerating.value && now - (lastSendTimestamps[dedupeKey] ?: 0L) < 400L) {
+                Log.i(TAG, "Ignoring accidental double-tap within 400ms debounce window")
                 return
             }
             lastSendTimestamps[dedupeKey] = now
@@ -3973,6 +3935,7 @@ class ChatViewModel @Inject constructor(
 
         activeGeneratingChatId = initialChatId
         initialSession.startRun(turnId, title = initialTitle)
+        com.bit.agent.runtime.AgentRuntimeCoordinator.setRunning(true, "Thinking...")
         initialSession.composerDraft.value = ""
         _currentGenerationType.value = ModelType.TEXT_GENERATION
 
@@ -4244,6 +4207,7 @@ class ChatViewModel @Inject constructor(
                     workspaceId = runBinding.workspaceId,
                     projectRoot = runProjRoot,
                     projectId = runBinding.projectId,
+                    projectRelativePath = runBinding.project?.relativePath,
                     sessionId = chatId
                 )
                 withContext(com.bit.agent.harness.tools.WorkspaceToolContext.runScopeThreadLocal.asContextElement(runScope)) {
@@ -4928,37 +4892,78 @@ class ChatViewModel @Inject constructor(
 
         val prompt = lastUserMsg.content.content
 
+        val regenSession = com.bit.agent.run.ChatSessionRegistry.sessionFor(chatId)
+        val priorActiveJob = chatJobs.remove(chatId)
+        if (priorActiveJob != null) {
+            priorActiveJob.cancel()
+            stoppingChatJobs[chatId] = priorActiveJob
+            priorActiveJob.invokeOnCompletion { stoppingChatJobs.remove(chatId, priorActiveJob) }
+        }
+
         val turnId = java.util.UUID.randomUUID().toString()
-        _streamingTurnId.value = turnId
-        _reasoningText.value = ""
+        activeGeneratingChatId = chatId
+        regenSession.startRun(turnId, title = _currentChatTitle.value)
+        com.bit.agent.runtime.AgentRuntimeCoordinator.setRunning(true, "Thinking...")
 
         // Set up generation state without creating a new user message
-        _isGenerating.value = true
         _streamingUserMessage.value = prompt
-        _streamingAssistantMessage.value = ""
         currentUserMessage = lastUserMsg // needed for stop() rollback
         userMessageAdded.set(true) // already added — skip re-adding user message
         currentMetrics = null
-        _error.value = null
 
         var job: Job? = null
         job = viewModelScope.launch {
             try {
+                job?.let { currentJob ->
+                    val existing = chatJobs.put(chatId, currentJob)
+                    if (existing != null && existing !== currentJob) {
+                        existing.cancel()
+                        kotlinx.coroutines.withTimeoutOrNull(2_000L) { existing.join() }
+                    }
+                }
+                val stoppingPrev = stoppingChatJobs.remove(chatId)
+                if (stoppingPrev != null && stoppingPrev.isActive) {
+                    stoppingPrev.cancel()
+                    kotlinx.coroutines.withTimeoutOrNull(2_000L) { stoppingPrev.join() }
+                }
+
                 val maxTokens = getCurrentModelMaxTokens()
                 val activeProviderType = ActiveModelSession.currentModelType.value
-                val hasTools = PluginManager.hasEnabledTools()
-                        && (PluginManager.isToolCallingModelLoaded.value || activeProviderType == ProviderType.API)
                 LlmModelWorker.setThinkingEnabledGguf(_thinkingModeEnabled.value)
                 val ragContext = _currentRagContext.value
 
                 val willHaveSteps = _thinkingModeEnabled.value
                 if (willHaveSteps) {
-                    _thinkingUi.value = ThinkingUi(turnId = turnId, startedAtMs = System.currentTimeMillis())
+                    regenSession.thinkingUi.value = ThinkingUi(turnId = turnId, startedAtMs = System.currentTimeMillis())
                 } else {
-                    _thinkingUi.value = null
+                    regenSession.thinkingUi.value = null
                 }
 
-                executeUnifiedGeneration(prompt, ragContext, maxTokens, isNewChat = false, isRegeneration = true)
+                val runBinding = resolveChatBindingFor(chatId)
+                val runProjRoot = runBinding.project?.let { resolveProjectRootFile(it, runBinding.workspaceId) }
+                    ?: runBinding.workspaceId?.takeIf { it.isNotBlank() }?.let { ws ->
+                        com.bit.workspace.WorkspacePaths.root(appContext, ws)
+                    }
+                val runScope = com.bit.agent.harness.tools.WorkspaceRunScope(
+                    workspaceId = runBinding.workspaceId,
+                    projectRoot = runProjRoot,
+                    projectId = runBinding.projectId,
+                    projectRelativePath = runBinding.project?.relativePath,
+                    sessionId = chatId
+                )
+                withContext(com.bit.agent.harness.tools.WorkspaceToolContext.runScopeThreadLocal.asContextElement(runScope)) {
+                    executeUnifiedGeneration(
+                        prompt = prompt,
+                        ragContext = ragContext,
+                        maxTokens = maxTokens,
+                        isNewChat = false,
+                        isRegeneration = true,
+                        targetChatId = chatId,
+                        targetSession = regenSession,
+                        runId = turnId,
+                        runUserMessage = lastUserMsg
+                    )
+                }
 
                 // Non-destructive regeneration: previous version is preserved in tree!
                 regenerationSnapshot = null
@@ -4970,9 +4975,20 @@ class ChatViewModel @Inject constructor(
                 restoreRegenerationSnapshot()
                 reportError(e.message)
             } finally {
-                if (generationJob == job) {
-                    resetStreamingState()
+                if (chatJobs[chatId] == job) {
+                    chatJobs.remove(chatId)
+                    resetStreamingStateForChat(chatId, regenSession, turnId)
+                } else if (generationJob == job) {
+                    resetStreamingStateForChat(chatId, regenSession, turnId)
+                } else {
+                    regenSession.finishRun(turnId)
                 }
+            }
+        }
+        job?.let { j ->
+            if (j.isActive) {
+                chatJobs.putIfAbsent(chatId, j)
+                j.invokeOnCompletion { chatJobs.remove(chatId, j) }
             }
         }
         generationJob = job
@@ -5093,7 +5109,7 @@ class ChatViewModel @Inject constructor(
         },
         questionGate = { toolName, args ->
             val deferred = kotlinx.coroutines.CompletableDeferred<String>()
-            val effectiveRunId = targetSession.activeRunId.value ?: runId ?: ""
+            val effectiveRunId = runId ?: targetSession.activeRunId.value ?: ""
             val stepId = "ask_${System.currentTimeMillis()}"
             val batch = com.bit.agent.harness.tools.AskUserTool.parseBatch(args, stepId)
             val step = com.bit.agent.harness.state.TaskStep(
@@ -5167,11 +5183,14 @@ class ChatViewModel @Inject constructor(
         chatKind = { _currentChatKind.value },
         sessionId = { chatId ?: targetSession.chatId },
         workspaceRoot = workspaceRootProvider,
+        perWorkspaceApprovals = {
+            workspaceRootProvider()?.let { com.bit.agent.loop.ProjectCommandApprovalStore.loadAllowedTools(it) }.orEmpty()
+        },
         alwaysAllowedPrefixes = {
             workspaceRootProvider()?.let { com.bit.agent.loop.ProjectCommandApprovalStore.loadAllowedPrefixes(it) }.orEmpty()
         },
         isToolSensitive = { name, args ->
-            val tool = harnessEngine.toolRegistry?.tools()?.firstOrNull { it.definition.function.name == name }
+            val tool = harnessEngine.toolRegistry?.get(name)
             tool?.needsApproval(args) == true
         },
         isToolMarkedReadOnly = { name ->
@@ -5205,9 +5224,18 @@ class ChatViewModel @Inject constructor(
         toolExecutor: com.bit.agent.loop.SharedToolExecutor = sharedToolExecutor,
         workspaceRoot: File? = getActiveProjectRoot(),
         targetChatId: String? = _currentChatId.value,
-        includeTools: Boolean = true
+        includeTools: Boolean = true,
+        excludeNetworkTools: Boolean = false
     ): com.bit.agent.loop.AgentLoop {
-        val baseTools = if (includeTools) harnessEngine.toolRegistry?.tools() ?: emptyList() else emptyList()
+        val baseTools = if (includeTools) {
+            (harnessEngine.toolRegistry?.tools() ?: emptyList()).let { all ->
+                if (excludeNetworkTools) {
+                    all.filterNot { com.bit.agent.harness.engine.CapabilityIntentRouter.isNetworkDependentTool(it.definition.function.name) }
+                } else {
+                    all
+                }
+            }
+        } else emptyList()
         val tools = baseTools.map { tool ->
             if (tool is com.bit.agent.harness.tools.TodoWriteTool) {
                 com.bit.agent.harness.tools.TodoWriteTool(
@@ -5239,7 +5267,12 @@ class ChatViewModel @Inject constructor(
             pendingSteerMessageProvider = { pendingSteerMessage.getAndSet(null) },
             runModeProvider = { currentRunModeForChat(targetChatId) },
             toolAccessModeProvider = { toolAccessMode.value },
-            imageTextProvider = { path -> com.bit.data.ImageText.getInstance(appContext).of(path) }
+            imageTextProvider = { path -> com.bit.data.ImageText.getInstance(appContext).of(path) },
+            approvalModeProvider = { approvalMode.value },
+            perWorkspaceApprovalsProvider = toolExecutor.perWorkspaceApprovals,
+            alwaysAllowedPrefixesProvider = {
+                workspaceRoot?.let { com.bit.agent.loop.ProjectCommandApprovalStore.loadAllowedPrefixes(it) }.orEmpty()
+            }
         )
     }
 
@@ -5520,18 +5553,29 @@ class ChatViewModel @Inject constructor(
         }
 
         val isSlm = ActiveModelSession.isSlmTier.value
-        val hasToolIntent = !isOfflineOnly && hasLiveOrToolIntent(prompt)
+        val localAgentContextPref = if (activeProviderType != ProviderType.API) {
+            runCatching { appSettings.localModelAgentContext.first() }.getOrDefault(false)
+        } else {
+            true
+        }
+        val localAgentContextForTurn = !isOfflineOnly &&
+            activeProviderType != ProviderType.API &&
+            localAgentContextPref &&
+            !ActiveModelSession.isSubBillion.value
+        val hasToolIntent = !isOfflineOnly && localAgentContextForTurn && hasLiveOrToolIntent(prompt)
         val isGatedOutForTools = if (isOfflineOnly) {
             true
         } else if (activeProviderType == ProviderType.API) {
             false
+        } else if (!localAgentContextForTurn) {
+            true
         } else {
             isSlm && !hasToolIntent
         }
         val registryHasTools = !harnessEngine.toolRegistry?.tools().isNullOrEmpty()
         val hasTools = !isOfflineOnly
                 && (PluginManager.hasEnabledTools() || registryHasTools)
-                && (PluginManager.isToolCallingModelLoaded.value || activeProviderType == ProviderType.API)
+                && (activeProviderType == ProviderType.API || localAgentContextForTurn)
                 && !isGatedOutForTools
 
         val steps = mutableListOf<ToolChainStepData>()
@@ -5578,6 +5622,15 @@ class ChatViewModel @Inject constructor(
             com.bit.api.free.FreeModelCatalog.resolveModelForRun(cfg.model, effectiveHasTools, cfg.endpoint)
         } ?: activeModelId
 
+        val localSchema = if (activeProviderType != ProviderType.API) {
+            LlmModelWorker.lastLoadedGgufConfig?.let { cfg ->
+                GgufEngineSchema.fromJson(cfg.modelLoadingParams, cfg.modelInferenceParams)
+            } ?: GgufEngineSchema()
+        } else null
+        val localContextBudget = if (localSchema != null) {
+            localSchema.loadingParams.ctxSize.takeIf { it > 0 }
+                ?: com.bit.models.ModelContextDefaults.resolve(pinnedRunModelId, ProviderType.GGUF)
+        } else 131_072
         val baseConfig = remoteCfg?.let { cfg ->
             val apiKey = LlmProviderResolver.cleanApiKey(cfg.authHeader)
             val baseUrl = LlmProviderResolver.cleanBaseUrl(cfg.endpoint)
@@ -5597,10 +5650,26 @@ class ChatViewModel @Inject constructor(
                 topP = effectiveTopP,
                 maxTokens = if (cfg.maxTokens > 0) cfg.maxTokens else capability.maxOutputTokens
             )
+        } ?: localSchema?.let { schema ->
+            com.bit.api.ProviderConfig(
+                apiKey = "",
+                modelId = pinnedRunModelId.ifBlank { "local-gguf" },
+                baseUrl = "local://${pinnedRunModelId.ifBlank { "gguf" }}",
+                thinkingEnabled = _thinkingModeEnabled.value,
+                includeImages = supportsVisionForModel(pinnedRunModelId, activeProviderType),
+                temperature = schema.inferenceParams.temperature,
+                topP = schema.inferenceParams.topP,
+                maxTokens = schema.inferenceParams.maxTokens.takeIf { it > 0 } ?: maxTokens
+            )
         }
         val activeProviderForLoop = remoteCfg?.let { cfg ->
             LlmProviderResolver.resolveProvider(cfg.endpoint, pinnedRunModelId)
-        }
+        } ?: if (activeProviderType != ProviderType.API) {
+            com.bit.local.LocalModelProvider(
+                agentContextEnabled = { localAgentContextForTurn },
+                imageOcrFallback = { path -> com.bit.data.ImageText.getInstance(appContext).of(path) }
+            )
+        } else null
         val isAutoMode = remoteCfg?.let { cfg ->
             cfg.model.equals("kilo-auto/free", ignoreCase = true) ||
             cfg.model.equals("openrouter/free", ignoreCase = true) ||
@@ -5609,6 +5678,7 @@ class ChatViewModel @Inject constructor(
             cfg.endpoint.contains("kilo", ignoreCase = true) ||
             cfg.endpoint.contains("pollinations", ignoreCase = true)
         } ?: false
+        val excludeNetworkForRun = isOfflineOnly || !com.bit.network.NetworkMonitor.isConnected.value
         val runBindingAtStart = resolveChatBindingFor(runChatId)
         val runProjRootAtStart = resolveProjectRootFile(runBindingAtStart.project, runBindingAtStart.workspaceId)
         val runToolExecutor = createToolExecutor(
@@ -5624,12 +5694,13 @@ class ChatViewModel @Inject constructor(
             createAgentLoop(
                 it,
                 baseConfig = baseConfig,
-                contextBudgetTokens = remoteCfg?.contextSize ?: 131_072,
+                contextBudgetTokens = remoteCfg?.contextSize ?: localContextBudget,
                 isAutoMode = isAutoMode,
                 toolExecutor = runToolExecutor,
                 workspaceRoot = runProjRootAtStart,
                 targetChatId = runChatId,
-                includeTools = effectiveHasTools
+                includeTools = effectiveHasTools,
+                excludeNetworkTools = excludeNetworkForRun
             )
         }
 
@@ -5714,18 +5785,20 @@ class ChatViewModel @Inject constructor(
             }
         }
 
-        if (activeProviderType == ProviderType.API) {
-            if (isOfflineOnly) {
-                val msg = "Offline chatbot only runs local on-device models. Switch to BYOK & Agent in Settings -> Operating mode to use cloud models."
-                runSession.error.value = msg
-                if (_currentChatId.value == runChatId) reportError(msg)
-                return
-            }
-            val loop = agentLoop ?: run {
-                runSession.error.value = "Remote API model is missing valid endpoint configuration"
-                if (_currentChatId.value == runChatId) reportError("Remote API model is missing valid endpoint configuration")
-                return
-            }
+        if (activeProviderType == ProviderType.API && isOfflineOnly) {
+            val msg = "Offline chatbot only runs local on-device models. Switch to BYOK & Agent in Settings -> Operating mode to use cloud models."
+            runSession.error.value = msg
+            if (_currentChatId.value == runChatId) reportError(msg)
+            return
+        }
+        if (activeProviderType == ProviderType.API && agentLoop == null) {
+            runSession.error.value = "Remote API model is missing valid endpoint configuration"
+            if (_currentChatId.value == runChatId) reportError("Remote API model is missing valid endpoint configuration")
+            return
+        }
+
+        if (agentLoop != null) {
+            val loop = agentLoop
             if (runChatId != null && runBindingAtStart.projectId == null && runBindingAtStart.workspaceId.isNullOrBlank()) {
                 val routeCat = com.bit.agent.harness.engine.CapabilityIntentRouter.routeCategory(prompt, isOpenProject = true)
                 if (routeCat == com.bit.agent.harness.engine.CapabilityIntentRouter.ToolCategory.CODING ||
@@ -5743,17 +5816,27 @@ class ChatViewModel @Inject constructor(
             }
             val latestBinding = resolveChatBindingFor(runChatId)
             val effectiveRunMode = runSession.runMode.value
-            val fullSystemPrompt = getCurrentModelSystemPrompt(
-                userQuery = prompt,
-                hasTools = effectiveHasTools,
-                runMode = effectiveRunMode
-            )
+            val pureLocalFastChat = activeProviderType != ProviderType.API && !effectiveHasTools && !localAgentContextForTurn
+            val fullSystemPrompt = if (pureLocalFastChat) {
+                ""
+            } else {
+                getCurrentModelSystemPrompt(
+                    userQuery = prompt,
+                    hasTools = effectiveHasTools,
+                    runMode = effectiveRunMode,
+                    chatbotOnly = isOfflineOnly
+                )
+            }
             val projRoot = resolveProjectRootFile(latestBinding.project, latestBinding.workspaceId)
             StreamDebugLog.log(
                 "WORKSPACE_BIND",
                 "chat=${runChatId ?: "none"} root=${projRoot?.name ?: "none"} bound=${projRoot != null}"
             )
-            val availableTools = harnessEngine.toolRegistry?.tools() ?: emptyList()
+            val availableTools = (harnessEngine.toolRegistry?.tools() ?: emptyList()).let { all ->
+                if (excludeNetworkForRun) {
+                    all.filterNot { com.bit.agent.harness.engine.CapabilityIntentRouter.isNetworkDependentTool(it.definition.function.name) }
+                } else all
+            }
             val toolNames = if (effectiveHasTools) {
                 val isOpenProj = com.bit.agent.loop.AgentLoop.hasOpenProject(projRoot)
                 val cat = com.bit.agent.harness.engine.CapabilityIntentRouter.routeCategory(prompt, isOpenProj)
@@ -5781,7 +5864,7 @@ class ChatViewModel @Inject constructor(
                 projectDir = projRoot,
                 approvalMode = approvalMode.value.name,
                 modelName = pinnedRunModelId,
-                networkState = if (com.bit.network.NetworkMonitor.isConnected.value) "CONNECTED" else "OFFLINE",
+                networkState = if (isOfflineOnly || !com.bit.network.NetworkMonitor.isConnected.value) "OFFLINE" else "CONNECTED",
                 availableToolNames = toolNames,
                 activeTodos = activeTodosList,
                 projectTerminalPath = projTerminalPath,
@@ -5793,7 +5876,11 @@ class ChatViewModel @Inject constructor(
             } else {
                 prompt
             }
-            val fullPromptForTurn = com.bit.agent.harness.prompt.PromptPipeline.attachEnvironmentToPrompt(turnPrompt, envBlock)
+            val fullPromptForTurn = if (pureLocalFastChat) {
+                turnPrompt
+            } else {
+                com.bit.agent.harness.prompt.PromptPipeline.attachEnvironmentToPrompt(turnPrompt, envBlock)
+            }
             val rawHistory = buildChatMessageHistory(prompt, isContinuation = isContinuationTurn)
             val history = com.bit.api.util.HistoryMessageRepairer.normalizeCrossModelHistory(rawHistory, pinnedRunModelId)
             var currentStepStartMonotonic = android.os.SystemClock.elapsedRealtime()
@@ -6156,7 +6243,7 @@ class ChatViewModel @Inject constructor(
                 outputTokens = loopResult.completionTokens.toLong(),
                 cachedTokens = loopResult.sessionCachedTokens,
                 requests = loopResult.providerRequestsCount.toLong().coerceAtLeast(1L),
-                isLocal = false
+                isLocal = activeProviderType != ProviderType.API
             )
 
             if (loopResult.exitReason == com.bit.agent.loop.AgentLoopExitReason.FINAL_ANSWER) {
@@ -8450,13 +8537,6 @@ class ChatViewModel @Inject constructor(
             assembledSys
         }
 
-        val isLocalGguf = ActiveModelSession.currentModelType.value == ProviderType.GGUF
-        if (isLocalGguf && effectiveHasTools && PluginManager.hasEnabledTools()) {
-            val toolsContent = PluginManager.getToolSignaturesText()
-            val formatter = com.bit.prompt.ModelPromptRegistry.resolveFormatter(modelId)
-            return "$baseSys\n\n${formatter.formatToolSchema(toolsContent)}"
-        }
-
         return baseSys
     }
 
@@ -9672,20 +9752,23 @@ class ChatViewModel @Inject constructor(
 
         if (targetChatId != null && userMsg != null) {
             val existing = chatManager.getChatMessages(targetChatId).getOrNull() ?: emptyList()
-            if (existing.none { it.msgId == userMsg.msgId || (it.role == Role.User && it.content.content == userMsg.content.content) }) {
+            val userAlreadyInDb = (userMsg.msgId.isNotBlank() && existing.any { it.msgId == userMsg.msgId }) ||
+                existing.lastOrNull()?.let { it.role == Role.User && it.content.content == userMsg.content.content } == true
+            if (!userAlreadyInDb) {
                 chatManager.addMessage(targetChatId, userMsg)
             }
 
             if (!isSwitchingChat && !wasUserAdded) {
-                val alreadyPresent = _allMessages.any { it.role == Role.User && (it.msgId == userMsg.msgId || it.content.content == userMsg.content.content) }
-                if (!alreadyPresent) {
+                val userAlreadyInState = (userMsg.msgId.isNotBlank() && _allMessages.any { it.msgId == userMsg.msgId }) ||
+                    _allMessages.lastOrNull()?.let { it.role == Role.User && it.content.content == userMsg.content.content } == true
+                if (!userAlreadyInState) {
                     addMessageToState(userMsg)
                 }
             }
 
             val assistantMessage = Messages(
                 msgId = _streamingTurnId.value ?: java.util.UUID.randomUUID().toString(),
-                parentId = userMsg.msgId,
+                parentId = userMsg.msgId.takeIf { it.isNotBlank() },
                 role = Role.Assistant,
                 content = MessageContent(contentType = ContentType.Text, content = cleanContent),
                 modelId = currentModelId,
@@ -9698,7 +9781,11 @@ class ChatViewModel @Inject constructor(
 
             if (!isSwitchingChat) {
                 val lastMsg = _messages.lastOrNull()
-                if (lastMsg != null && lastMsg.role == Role.Assistant && lastMsg.content.contentType == ContentType.Text) {
+                val sameTurnAssistant = lastMsg != null &&
+                    lastMsg.role == Role.Assistant &&
+                    lastMsg.content.contentType == ContentType.Text &&
+                    (lastMsg.msgId == assistantMessage.msgId || (userMsg.msgId.isNotBlank() && lastMsg.parentId == userMsg.msgId))
+                if (sameTurnAssistant && lastMsg != null) {
                     val updatedMsg = lastMsg.copy(
                         content = lastMsg.content.copy(content = cleanContent),
                         toolChainSteps = currentSteps ?: lastMsg.toolChainSteps,
@@ -10465,7 +10552,8 @@ class ChatViewModel @Inject constructor(
 
         /**
          * Sanitizes loaded messages from database or session:
-         * 1. Eliminates consecutive identical user prompts.
+         * 1. Eliminates exact duplicate DB rows sharing the same non-blank msgId while preserving
+         *    intentional consecutive retries of the same prompt after stopped turns.
          * 2. Neutralizes unclosed or orphan <tool_call> tags in assistant messages that lack results,
          *    preventing API 400 Bad Request errors and local model confusion.
          */
@@ -10477,8 +10565,10 @@ class ChatViewModel @Inject constructor(
             for (i in messages.indices) {
                 val msg = messages[i]
                 val last = result.lastOrNull()
-                if (last != null && last.role == Role.User && msg.role == Role.User && last.content.content == msg.content.content) {
-                    // Skip duplicate consecutive identical user messages
+                if (last != null && last.role == Role.User && msg.role == Role.User &&
+                    last.msgId.isNotBlank() && last.msgId == msg.msgId
+                ) {
+                    // Skip exact duplicate DB message IDs, never distinct consecutive user sends
                     continue
                 }
 

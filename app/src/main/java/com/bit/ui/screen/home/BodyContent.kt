@@ -517,10 +517,16 @@ fun BodyContent(
             if (msg.content.contentType == ContentType.PluginResult) continue
             if (liveStreamingTurnId != null && msg.msgId == liveStreamingTurnId) continue
             if (msg.role == Role.User && !msg.isInternal) {
-                val lastUser = list.lastOrNull { it.role == Role.User && !it.isInternal }
-                if (lastUser != null && lastUser.content.content == msg.content.content &&
-                    (lastUser.msgId == msg.msgId || lastUser.msgId.isBlank() || msg.msgId.isBlank())
+                // Only collapse an adjacent unpersisted optimistic copy of the same turn,
+                // never suppress a re-sent message after a stopped/completed turn.
+                val prev = list.lastOrNull()
+                if (prev != null && prev.role == Role.User && !prev.isInternal &&
+                    prev.content.content == msg.content.content &&
+                    ((prev.msgId.isBlank() && msg.msgId.isNotBlank()) || (msg.msgId.isBlank() && prev.msgId.isNotBlank()))
                 ) {
+                    if (prev.msgId.isBlank() && msg.msgId.isNotBlank()) {
+                        list[list.lastIndex] = msg
+                    }
                     continue
                 }
             }
@@ -686,7 +692,7 @@ fun BodyContent(
         if (isWaitingForUser && waitingApprovalId != null) {
             val activeKey = "stream-${latestGroup?.id ?: "active_run"}-$waitingApprovalId"
             val itemIdx = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeKey }?.index
-                ?: (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                ?: 0
             if (listState.layoutInfo.totalItemsCount > 0) {
                 try {
                     listState.animateScrollToItem(itemIdx)

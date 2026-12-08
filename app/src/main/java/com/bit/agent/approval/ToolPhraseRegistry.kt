@@ -83,7 +83,7 @@ object ToolPhraseRegistry {
                     question = if (shortPath.isNotBlank()) "Save edits to $shortPath?" else "Modify files in this project?",
                     target = path.ifBlank { "Workspace file" },
                     riskTier = ApprovalRiskTier.MEDIUM,
-                    canAlwaysAllowProject = false
+                    canAlwaysAllowProject = true
                 )
             }
             norm.startsWith("browser_") -> {

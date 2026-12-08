@@ -329,9 +329,14 @@ open class AgentToolRegistry {
 
             bridge?.let { b ->
                 try {
+                    val registeredToolNames = map { it.definition.function.name.lowercase() }.toSet()
                     PluginManager.getEnabledToolDefinitions().forEach { builder ->
                         val toolNameLower = builder.name.lowercase()
                         val prefixedLower = if (toolNameLower.startsWith("mcp_")) toolNameLower else "mcp_$toolNameLower"
+                        // Never shadow native harness tools (e.g. WorkspaceTools) with flattened PluginBackedTool wrappers
+                        if (toolNameLower in registeredToolNames) {
+                            return@forEach
+                        }
                         // Skip McpPlugin flattened stubs when live McpAgentTool from mcpManager already covers them
                         if (mcpManager != null && (toolNameLower in registeredMcpNames || prefixedLower in registeredMcpNames || toolNameLower.startsWith("mcp_"))) {
                             return@forEach

@@ -64,6 +64,9 @@ class GitHubAuthManager(
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<GitHubConnectionState> = _state.asStateFlow()
 
+    val isOAuthConfigured: Boolean
+        get() = clientIdProvider().trim().isNotBlank()
+
     private var pollingJob: Job? = null
     private var activeDeviceCode: GitHubDeviceCode? = null
 
@@ -105,7 +108,7 @@ class GitHubAuthManager(
         val clientId = clientIdProvider().trim()
         if (clientId.isBlank()) {
             _state.value = _state.value.copy(
-                error = "GitHub Client ID is not configured. Set GITHUB_CLIENT_ID in local.properties or enter a Personal Access Token.",
+                error = "GitHub sign-in is unavailable in this build. Use a Personal Access Token instead.",
                 isBusy = false
             )
             return

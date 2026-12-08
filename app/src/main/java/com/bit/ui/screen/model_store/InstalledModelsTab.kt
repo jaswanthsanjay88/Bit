@@ -9,8 +9,10 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -197,7 +199,7 @@ internal fun InstalledModelsTab(
                 start = DesignTokens.Space16,
                 end = DesignTokens.Space16,
                 top = topContentPadding,
-                bottom = DesignTokens.BottomDockReservedPadding
+                bottom = DesignTokens.bottomDockReservedPadding()
             ),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.Space12)
         ) {
@@ -214,6 +216,7 @@ internal fun InstalledModelsTab(
                     Surface(
                         shape = DesignTokens.ShapeCard,
                         color = scheme.surfaceContainerLow,
+                        border = BorderStroke(0.5.dp, scheme.outlineVariant.copy(alpha = 0.35f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -223,19 +226,36 @@ internal fun InstalledModelsTab(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "On-device storage used",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = scheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = formatCompactBytes(totalInstalledBytes ?: 0L),
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = scheme.onSurface
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "On-device storage",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = scheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = formatCompactBytes(totalInstalledBytes ?: 0L),
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = scheme.onSurface
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = scheme.surfaceContainerHighest,
+                                onClick = {
+                                    bitHaptics.selection()
+                                    showImportSheet = true
+                                }
+                            ) {
+                                Text(
+                                    text = "Import",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = scheme.primary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -384,6 +404,7 @@ internal fun InstalledModelsTab(
                         Surface(
                             shape = DesignTokens.ShapeGroup,
                             color = scheme.surfaceContainerLow,
+                            border = BorderStroke(0.5.dp, scheme.outlineVariant.copy(alpha = 0.35f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
@@ -408,7 +429,7 @@ internal fun InstalledModelsTab(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = DesignTokens.BottomDockReservedPadding)
+                .padding(bottom = DesignTokens.bottomDockReservedPadding())
         )
     }
 
@@ -429,6 +450,7 @@ internal fun InstalledModelsTab(
                     showImportSheet = false
                     context.startActivity(Intent(context, ModelPickerActivity::class.java))
                 },
+                shape = CircleShape,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(DesignTokens.MinTouchTarget)

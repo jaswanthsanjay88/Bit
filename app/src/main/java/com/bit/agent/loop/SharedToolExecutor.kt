@@ -82,23 +82,35 @@ class SharedToolExecutor(
             return true
         }
 
+        val canonicalTool = ShellSafetyPolicy.canonicalToolName(toolName)
         val grantKey = ShellSafetyPolicy.computeGrantKey(toolName, cmd)
+        val canonicalGrantKey = ShellSafetyPolicy.computeGrantKey(canonicalTool, cmd)
+        val isFileMutation = ShellSafetyPolicy.isFileWriteOrEditTool(toolName)
 
         // 2. Check in-memory remembered grants for this chat session
-        if (RememberedGrants.isGranted(sid, grantKey)) {
+        if (RememberedGrants.isGranted(sid, grantKey) ||
+            RememberedGrants.isGranted(sid, canonicalGrantKey) ||
+            RememberedGrants.isGranted(sid, canonicalTool) ||
+            (isFileMutation && RememberedGrants.isGranted(sid, ShellSafetyPolicy.FILE_WRITE_GROUP_GRANT_KEY))
+        ) {
             return false
         }
 
         // 3. Per-workspace tool approvals override
         val wsApprovals = perWorkspaceApprovals()
-        if (wsApprovals.contains(grantKey) || wsApprovals.contains(toolName)) {
+        if (wsApprovals.contains(grantKey) ||
+            wsApprovals.contains(canonicalGrantKey) ||
+            wsApprovals.contains(toolName) ||
+            wsApprovals.contains(canonicalTool) ||
+            (isFileMutation && wsApprovals.contains(ShellSafetyPolicy.FILE_WRITE_GROUP_GRANT_KEY))
+        ) {
             return false
         }
 
         // 4. Check workspace always-allowed command prefixes
-        if (toolName == "workspace_shell" || toolName == "shell") {
+        if (canonicalTool == "shell") {
             for (prefix in alwaysAllowedPrefixes()) {
-                if (prefix.isNotBlank() && cmd.startsWith(prefix)) {
+                if (ShellSafetyPolicy.matchesAllowedPrefix(cmd, prefix)) {
                     return false
                 }
             }
@@ -117,8 +129,8 @@ class SharedToolExecutor(
             ApprovalMode.DEFAULT -> {
                 when {
                     ShellSafetyPolicy.isReadOnlyTool(toolName, cmd, workspaceRoot()) -> false
-                    toolName == "workspace_shell" || toolName == "shell" -> {
-                        val isAutoAllowed = alwaysAllowedPrefixes().any { it.isNotBlank() && cmd.startsWith(it) }
+                    canonicalTool == "shell" -> {
+                        val isAutoAllowed = alwaysAllowedPrefixes().any { ShellSafetyPolicy.matchesAllowedPrefix(cmd, it) }
                         !isAutoAllowed
                     }
                     toolName in setOf("browser_navigate", "browser_click", "browser_type", "browser_eval") -> true

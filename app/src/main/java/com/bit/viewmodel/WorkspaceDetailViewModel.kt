@@ -276,21 +276,16 @@ class WorkspaceDetailViewModel @Inject constructor(
 
     fun deleteFile(entry: WorkspaceFileEntry) {
         val id = _workspaceId.value ?: return
+        val area = _currentArea.value
         viewModelScope.launch {
-            val rootDir = repository.workspaceDir(id)
-            if (rootDir.exists()) {
-                com.bit.agent.harness.coding.ShadowGitManager.createSnapshot(
-                    rootDir,
-                    "delete_${entry.name}",
-                    "Before deleting ${entry.path}"
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                repository.deleteFile(
+                    id = id,
+                    path = entry.path,
+                    recursive = entry.isDirectory,
+                    area = area,
                 )
             }
-            repository.deleteFile(
-                id = id,
-                path = entry.path,
-                recursive = entry.isDirectory,
-                area = _currentArea.value,
-            )
             loadFiles()
         }
     }

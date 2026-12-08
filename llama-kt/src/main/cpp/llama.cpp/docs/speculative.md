@@ -74,52 +74,54 @@ llama-server -m Qwen3-4B.gguf -md Qwen3-4B-DFlash.gguf \
 
 `--spec-draft-n-max` is clamped to the draft model's trained block size.
 
+DFlash2, DSpark and LiliCorr drafts are DFlash backbones with a head on the block, and the head is read from the draft model.
+`draft-dflash` runs each of them with the driver of its head.
+The other spec types must match the head of the draft model: `draft-dspark` needs the Markov head, `draft-dflash2` the candidate selector and `draft-lilicorr` the candidate scorer. On a mismatch, speculative decoding is not initialized.
+Without `--spec-type`, the type is detected from the draft model.
+
 See:
 
 - #22105
 
-### DFly
+### DFlash2 (`draft-dflash2`)
 
-DFly (AngelSpec) is a DFlash variant, so it runs through `draft-dflash` and is detected from the
-checkpoint rather than selected with its own `--spec-type`. It differs from plain DFlash in two
-ways: the captured target features are fused once per *draft layer* instead of once for the whole
-draft model, and a predecessor correction is applied to each block position before the target head,
-chained on the token drafted at the previous position.
+[DFlash2](https://inco.ai/blog/dflash2/) adds a local convolution to the DFlash layers and a _candidate selector_ on the block.
 
-Convert it with `--target-model-dir`, as for DFlash. Pin a revision: the reference checkpoint's
-`main` states a target depth and vocabulary that do not match its weights, which loads cleanly and
-then mis-projects.
+DFlash2 drafts convert like DFlash drafts, with `--target-model-dir`:
 
 ```bash
-python convert_hf_to_gguf.py AngelSlim/Qwen3-8B-DFly-Block8 \
-    --target-model-dir Qwen/Qwen3-8B --outtype bf16 --outfile Qwen3-8B-DFly.gguf
+python convert_hf_to_gguf.py <dflash2-draft-dir> \
+    --target-model-dir <target-model-dir> --outtype bf16 --outfile DFlash2.gguf
 
-llama-server -m Qwen3-8B.gguf -md Qwen3-8B-DFly.gguf \
-    --spec-draft-n-max 6 -fa on --jinja
+llama-server -m target.gguf -md DFlash2.gguf \
+    --spec-type draft-dflash2 --spec-draft-n-max 7 -fa on --jinja
 ```
 
-#### Tuning `--spec-draft-n-max`
+`--spec-draft-p-min P` truncates the draft at the first step whose selector probability falls below `P`.
 
-The correction runs one full output-head projection per block position, so a DFly draft round costs
-roughly `fixed + k * per_position` while the tokens it commits saturate with depth. The optimum is
-therefore interior, and the default (the trained block size minus one) is not always it.
+With `--spec-draft-sampling probabilistic`, the draft samples the path at the request's temperature
+and the target verifies it by rejection sampling.
 
-Measured on an M5 Pro with the pairing above, greedy, interleaved rounds:
+On a single Metal GPU, an unmanaged Inkling 2 Mini target with the eight-position, top-16
+DFlash2 selector defaults to four proposals and probabilistic draft sampling. With automatic
+server parallelism this profile uses one slot. The selector evaluates the whole trained
+block and the target verifies up to four proposals. Explicit parallelism above one, greedy
+draft sampling, other proposal widths, adaptive depth and undersized batches retain their
+normal behavior. Set `LLAMA_EXPERIMENTAL_METAL_DFLASH2_NATIVE_BLOCK=0` to disable the
+automatic profile and full-block evaluation. [Run instructions](../README.md#run-inkling-with-dflash2)
 
-| `--spec-draft-n-max` | tok/s | acceptance | committed tokens per round |
-|---|---|---|---|
-| 5 | 35.7 | 57.5% | 4.00 |
-| 6 | 42.0 | 64.9% | 4.99 |
-| 7 (default for block size 8) | 37.5 | 52.7% | 4.82 |
+See:
 
-Sweep it rather than assuming the largest value wins. The optimum depends on how the backend prices
-a multi-row verify, so it moves with hardware and with the target, and is not a property of the
-drafter alone. Note also that changing the value changes the shape of the drafted block, so the
-drafts differ entirely between settings rather than simply being truncated.
+- #27816, #30663
 
 ### DSpark (`draft-dspark`)
 
-DSpark extends DFlash with a semi-autoregressive _Markov head_: the draft still emits a whole
+For budgeted Inkling 2 Mini on Apple Silicon, pass AtomicChat's published
+`dspark-Inkling-2-Mini-Q8_0.gguf` directly with `-md`. The IQ2_M, IQ3_S and
+Q4_K targets share the same file. [Inkling Metal download and launch command](../README.md#run-inkling-2-mini-on-apple-silicon).
+
+
+[DSpark](https://arxiv.org/pdf/2607.05147) extends DFlash with a semi-autoregressive _Markov head_: the draft still emits a whole
 block per forward pass, but each block position's logits are biased by a low-rank term keyed on
 the previous token, chained in-graph across the block. This keeps drafting at one decode per
 block while recovering some of the left-to-right signal that pure block diffusion loses.
@@ -139,8 +141,9 @@ llama-server -m Qwen3-4B.gguf -md Qwen3-4B-DSpark.gguf \
 
 `--spec-draft-n-max` is clamped to the draft model's trained block size.
 
-`--spec-draft-conf-min P` truncates each drafted block at the first position whose predicted
-acceptance (from the draft's confidence head, if present) falls below `P` (default 0 = disabled).
+`--spec-draft-p-min P` truncates each drafted block at the first position whose predicted
+acceptance (from the draft's confidence head) falls below `P` (default 0 = disabled).
+Values above 0 require a draft with a confidence head.
 
 Currently only drafts with a Qwen3 backbone are supported; support for other backbones
 (e.g. Gemma4) is planned.
@@ -152,6 +155,26 @@ convert the same way.
 See:
 
 - #25173
+
+### LiliCorr (`draft-lilicorr`)
+
+[LiliCorr](https://arxiv.org/pdf/2608.20530) puts a _candidate scorer_ on the DFlash block: a small transformer over the top-k candidates
+of each block position, conditioned on the target's hidden state at the last position, scores the paths through the block like the DFlash2 selector.
+
+LiliCorr drafts (`LiLiCorrDraftModel`) convert with `--target-model-dir`:
+
+```bash
+python convert_hf_to_gguf.py <lilicorr-draft-dir> \
+    --target-model-dir <target-model-dir> --outtype bf16 --outfile LiliCorr.gguf
+
+llama-server -m target.gguf -md LiliCorr.gguf --spec-type draft-lilicorr -fa on --jinja
+```
+
+`--spec-draft-p-min P` truncates the draft at the first step whose scorer probability falls below `P`.
+
+See:
+
+- #30506
 
 ### n-gram Cache (`ngram-cache`)
 
@@ -227,7 +250,7 @@ llama-server ... --spec-type ngram-mod --spec-ngram-mod-n-match 24 --spec-ngram-
 
 Applications:
 
-- Iterating over a block of text/code (e.g. in llama.vim)
+- Iterating over a block of text/code (e.g. in [llama.vim](https://github.com/ggml-org/llama.vim))
 - Reasoning models (when they have to repeat their thinking in the final answer)
 - Summarization
 
@@ -251,10 +274,19 @@ Use `--backend-sampling` to run supported target-model samplers on the model bac
 
 Unsupported samplers and device layouts fall back to CPU sampling. Tensor split mode does not support backend sampling. A fixed seed produces repeatable random draws, but stochastic CPU and backend sampling can still select different tokens because floating-point operations can differ between implementations and devices. Use greedy sampling when exact output matching is required.
 
+### Synthetic Acceptance
+
+`llama-server` and `llama-cli` can replace normal speculative verification with synthetic decisions for benchmarking. The generated output is not valid model output because accepted draft tokens do not have to match the target model.
+
+Use exactly one of these options:
+
+- `--spec-synth-rates P0,P1,...` sets unconditional per-position acceptance probabilities. Entry `i` is the probability that the first `i+1` draft tokens are all accepted. The number of entries must match the effective maximum draft length. Values must be finite, within `[0, 1]`, and monotonically non-increasing.
+- `--spec-synth-len L` sets the target mean acceptance length, including the target token. For `K` maximum draft tokens, `L` must be within `[1, K+1]`. The server finds a constant conditional probability `p` such that `p + p^2 + ... + p^K = L - 1`, then uses unconditional rates `[p, p^2, ..., p^K]`.
+
 ### General Speculative Parameters
 
 ```
---spec-type [none|draft-simple|draft-eagle3|draft-dflash|draft-dspark|draft-mtp|ngram-cache|ngram-simple|ngram-map-k|ngram-map-k4v|ngram-mod]
+--spec-type [none|draft-simple|draft-eagle3|draft-dflash|draft-dflash2|draft-dspark|draft-lilicorr|draft-mtp|ngram-cache|ngram-simple|ngram-map-k|ngram-map-k4v|ngram-mod]
                                         comma-separated list of types of speculative decoding to use
                                         (default: none)
                                         (env: LLAMA_ARG_SPEC_TYPE)
@@ -277,6 +309,9 @@ Unsupported samplers and device layouts fall back to CPU sampling. Tensor split 
 --spec-draft-n-min                      N
                                         minimum number of draft tokens to use for speculative decoding (default: 0)
                                         (env: LLAMA_ARG_SPEC_DRAFT_N_MIN)
+--spec-draft-n-ubatch                   N
+                                        physical maximum batch size of the draft context, use a smaller value to spare VRAM (default: 0 - same as --n-ubatch)
+                                        (env: LLAMA_ARG_SPEC_DRAFT_N_UBATCH)
 --spec-draft-p-split, --draft-p-split   P
                                         speculative decoding split probability (default: 0.10)
                                         (env: LLAMA_ARG_SPEC_DRAFT_P_SPLIT)
@@ -394,8 +429,10 @@ Specifies a comma-separated list of speculative decoding types to use.
 | `none` | No speculative decoding (default) |
 | `draft-simple` | Use a simple draft model for speculation |
 | `draft-eagle3` | Use an EAGLE-3 draft model that reads the target's hidden states |
-| `draft-dflash` | Use a DFlash block-diffusion draft model that emits a block per step |
+| `draft-dflash` | Use a DFlash block-diffusion draft model that emits a block per step (also DFlash2, DSpark and LiliCorr drafts, resolved from the model) |
+| `draft-dflash2` | Use a DFlash2 draft model (DFlash + local convolution + candidate selector) |
 | `draft-dspark` | Use a DSpark draft model (DFlash backbone + semi-autoregressive Markov head) |
+| `draft-lilicorr` | Use a LiliCorr draft model (DFlash + candidate scorer conditioned on the target's hidden state) |
 | `draft-mtp` | Use Multi Token Prediction (MTP) heads from the main model |
 | `ngram-cache` | Use n-gram cache lookup |
 | `ngram-simple` | Use simple n-gram pattern matching |

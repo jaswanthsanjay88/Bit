@@ -33,8 +33,9 @@ import kotlinx.coroutines.runBlocking
 
 class LLMService : Service() {
 
-    companion object {
+        companion object {
         private const val TAG = "LLMService"
+        private const val FOREGROUND_NOTIFICATION_ID = 1
 
         /** Direct reference for same-process callers (avoids AIDL serialization). */
         @Volatile
@@ -43,13 +44,74 @@ class LLMService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeWorkCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val foregroundLock = Any()
     val ggufEngine = GGUFEngine()
     private val sdBridge = StableDiffusionBridge
+    private val jsonCodec = kotlinx.serialization.json.Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+    private val inferenceSupervisor: com.bit.local.engine.InferenceSupervisor by lazy {
+        val probe = com.bit.local.engine.AndroidHardwareProbeSource(applicationContext)
+        com.bit.local.engine.InferenceSupervisor(
+            providers = mapOf(
+                com.bit.local.engine.EngineKind.LLAMA_CPP to com.bit.local.engine.LlamaCppDriver(ggufEngine, probe),
+                com.bit.local.engine.EngineKind.EDGE0_MOE to com.bit.local.engine.Edge0Driver(probe),
+                com.bit.local.engine.EngineKind.LITERT_LM to com.bit.local.engine.LiteRtDriver(probe)
+            ),
+            probeSource = probe
+        )
+    }
+
+    private fun acquireForegroundNotification(statusText: String) {
+        val count = activeWorkCount.incrementAndGet()
+        if (count == 1) {
+            synchronized(foregroundLock) {
+                try {
+                    NotificationChannels.createAllChannels(this)
+                    val notification = createNotification(statusText)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ServiceCompat.startForeground(
+                            this, FOREGROUND_NOTIFICATION_ID, notification,
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+                                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                            else 0
+                        )
+                    } else {
+                        startForeground(FOREGROUND_NOTIFICATION_ID, notification)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to start foreground notification for LLMService: ${e.message}")
+                }
+            }
+        }
+    }
+
+    private fun releaseForegroundNotification() {
+        val remaining = activeWorkCount.updateAndGet { c -> (c - 1).coerceAtLeast(0) }
+        if (remaining == 0) {
+            clearForegroundNotification()
+        }
+    }
+
+    private fun clearForegroundNotification() {
+        synchronized(foregroundLock) {
+            try {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            } catch (_: Exception) {}
+            try {
+                val nm = getSystemService(android.app.NotificationManager::class.java)
+                nm?.cancel(FOREGROUND_NOTIFICATION_ID)
+            } catch (_: Exception) {}
+        }
+    }
 
     private fun collectGenerationFlow(
         flow: kotlinx.coroutines.flow.Flow<GenerationEvent>,
         callback: IGgufGenerationCallback
     ) {
+        acquireForegroundNotification("Generating response…")
         scope.launch(Dispatchers.IO) {
             try {
                 flow.collect { event ->
@@ -85,6 +147,8 @@ class LLMService : Service() {
                 try {
                     callback.onError(e.message ?: "Unknown error")
                 } catch (_: Exception) { }
+            } finally {
+                releaseForegroundNotification()
             }
         }
     }
@@ -201,6 +265,8 @@ class LLMService : Service() {
             scope.launch(Dispatchers.IO) {
                 ggufEngine.unload()
                 AppStateManager.setModelUnloaded()
+                activeWorkCount.set(0)
+                clearForegroundNotification()
             }
         }
 
@@ -518,7 +584,94 @@ class LLMService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    private val bitEngineBinder = object : IBitEngine.Stub() {
+        override fun probeHardware(): String = runBlocking(Dispatchers.IO) {
+            val res = inferenceSupervisor.probeHardware()
+            jsonCodec.encodeToString(com.bit.local.engine.HardwareProbeResult.serializer(), res)
+        }
+
+        override fun validateContract(manifestJson: String): String = runBlocking(Dispatchers.IO) {
+            val manifest = jsonCodec.decodeFromString(com.bit.local.engine.EngineModelManifest.serializer(), manifestJson)
+            val res = inferenceSupervisor.validateContract(manifest)
+            jsonCodec.encodeToString(com.bit.local.engine.ContractValidationResult.serializer(), res)
+        }
+
+        override fun loadModel(
+            modelId: String,
+            manifestJson: String,
+            memoryBudgetBytes: Long,
+            callback: IModelLoadCallback
+        ) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val manifest = jsonCodec.decodeFromString(
+                        com.bit.local.engine.EngineModelManifest.serializer(),
+                        manifestJson
+                    ).copy(modelId = modelId)
+                    val res = inferenceSupervisor.loadSlot(manifest, memoryBudgetBytes)
+                    if (res.isSuccess) {
+                        callback.onSuccess()
+                    } else {
+                        callback.onError(res.exceptionOrNull()?.message ?: "Failed to load $modelId")
+                    }
+                } catch (e: Exception) {
+                    runCatching { callback.onError(e.message ?: "Load failed") }
+                }
+            }
+        }
+
+        override fun streamChat(requestJson: String, callback: IStreamCallback) {
+            acquireForegroundNotification("Generating response…")
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val req = jsonCodec.decodeFromString(com.bit.local.engine.EngineChatRequest.serializer(), requestJson)
+                    inferenceSupervisor.streamChat(req) { ev ->
+                        when (ev) {
+                            is com.bit.local.engine.StreamChunkEvent.TextDelta -> {
+                                val chunk = org.json.JSONObject()
+                                    .put("delta", ev.delta)
+                                    .apply { if (ev.thinking != null) put("thinking", ev.thinking) }
+                                    .toString()
+                                callback.onDelta(chunk)
+                            }
+                            is com.bit.local.engine.StreamChunkEvent.ToolCallDelta -> {
+                                val tc = org.json.JSONObject()
+                                    .put("id", ev.id)
+                                    .put("name", ev.name)
+                                    .put("arguments", ev.argumentsJson)
+                                    .toString()
+                                callback.onToolCall(tc)
+                            }
+                            is com.bit.local.engine.StreamChunkEvent.Completed -> callback.onDone(ev.metricsJson)
+                            is com.bit.local.engine.StreamChunkEvent.Failed -> callback.onError(ev.message)
+                        }
+                    }
+                } catch (e: DeadObjectException) {
+                    runCatching { runBlocking { inferenceSupervisor.stopActiveStream() } }
+                } catch (e: Exception) {
+                    runCatching { callback.onError(e.message ?: "Stream error") }
+                } finally {
+                    releaseForegroundNotification()
+                }
+            }
+        }
+
+        override fun stopStream() {
+            scope.launch(Dispatchers.IO) { inferenceSupervisor.stopActiveStream() }
+        }
+
+        override fun evictActiveSlot() {
+            runBlocking(Dispatchers.IO) { inferenceSupervisor.evictActiveSlot() }
+        }
+
+        override fun getActiveSlotInfo(): String {
+            val slot = inferenceSupervisor.getActiveSlot() ?: return "{}"
+            return jsonCodec.encodeToString(com.bit.local.engine.ActiveSlotInfo.serializer(), slot)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder =
+        if (intent?.action == "com.bit.service.BIT_ENGINE") bitEngineBinder else binder
 
     override fun onCreate() {
         super.onCreate()
@@ -548,21 +701,15 @@ class LLMService : Service() {
             // Old AAR without initBackendDir — dladdr() fallback handles it
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
-                this, 1, createNotification(),
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                else 0
-            )
-        } else {
-            startForeground(1, createNotification())
-        }
+        // Do not post an idle foreground notification at bind time; only promote when local inference runs.
     }
 
     override fun onDestroy() {
         instance = null
+        activeWorkCount.set(0)
+        clearForegroundNotification()
         runBlocking(Dispatchers.IO) {
+            inferenceSupervisor.evictActiveSlot()
             ggufEngine.unload()
         }
         scope.cancel()
@@ -570,11 +717,11 @@ class LLMService : Service() {
         Log.i(TAG, "LLMService destroyed")
     }
 
-    private fun createNotification(): Notification {
+    private fun createNotification(statusText: String = "Running on-device model…"): Notification {
         return NotificationCompat.Builder(this, NotificationChannels.LLM_SERVICE)
-            .setContentTitle("AI Model Service")
-            .setContentText("Running...")
-            .setSmallIcon(R.drawable.user)
+            .setContentTitle("BIT AI")
+            .setContentText(statusText)
+            .setSmallIcon(R.drawable.ic_stat_bit)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setSilent(true)

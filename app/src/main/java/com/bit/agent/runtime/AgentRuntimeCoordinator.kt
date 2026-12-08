@@ -62,12 +62,14 @@ object AgentRuntimeCoordinator {
 
     /**
      * Suppresses OS notifications while the user is actively looking at that exact chat
-     * in the foreground. Any backgrounded app or non-visible chat alerts still notify.
+     * in the foreground. Alerts for backgrounded app or non-visible chats (including when
+     * user is on draft/home/settings with no visible chat) still notify.
      */
     fun shouldNotifyForChat(chatId: String?): Boolean {
+        if (chatId.isNullOrBlank()) return false
         if (!isAppForeground) return true
         val visible = visibleChatId
-        if (chatId.isNullOrBlank() || visible.isNullOrBlank()) return false
+        if (visible.isNullOrBlank()) return true
         return visible != chatId
     }
 

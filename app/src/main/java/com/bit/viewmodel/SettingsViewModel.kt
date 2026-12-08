@@ -1166,18 +1166,4 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun updateLiveModeSettings(transform: (com.bit.data.LiveModeSettings) -> com.bit.data.LiveModeSettings) {
         viewModelScope.launch { appSettingsDataStore.updateLiveModeSettings(transform) }
     }
-
-    val pixelBoardSettings: StateFlow<com.bit.data.PixelBoardSettings> = appSettingsDataStore.pixelBoardSettings
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.bit.data.PixelBoardSettings())
-
-    fun updatePixelBoardSettings(transform: (com.bit.data.PixelBoardSettings) -> com.bit.data.PixelBoardSettings) {
-        viewModelScope.launch { appSettingsDataStore.updatePixelBoardSettings(transform) }
-    }
-
-    val typeSettings: StateFlow<com.bit.data.TypeSettings> = appSettingsDataStore.typeSettings
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.bit.data.TypeSettings())
-
-    fun updateTypeSettings(transform: (com.bit.data.TypeSettings) -> com.bit.data.TypeSettings) {
-        viewModelScope.launch { appSettingsDataStore.updateTypeSettings(transform) }
-    }
 }

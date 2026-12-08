@@ -319,14 +319,17 @@ dependencies {
 }
 
 fun getProperty(value: String, defaultValue: String = "dev_alias"): String {
-    val raw = if (localPropertiesFile.exists()) {
+    val gradleProp = project.findProperty(value)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+    val localProp = if (localPropertiesFile.exists()) {
         val localProps = Properties().apply {
-            load(FileInputStream(localPropertiesFile))
+            FileInputStream(localPropertiesFile).use { load(it) }
         }
-        localProps.getProperty(value) ?: defaultValue
+        localProps.getProperty(value)?.trim()?.takeIf { it.isNotEmpty() }
     } else {
-        System.getenv(value) ?: defaultValue
+        null
     }
+    val envProp = System.getenv(value)?.trim()?.takeIf { it.isNotEmpty() }
+    val raw = gradleProp ?: localProp ?: envProp ?: defaultValue
     val clean = raw.trim().removeSurrounding("\"").removeSurrounding("'")
     return "\"$clean\""
 }

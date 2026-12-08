@@ -1,143 +1,165 @@
-# llama.cpp
+# Atomic Engine
 
-> [!IMPORTANT]
-> **This is the PrismML fork of llama.cpp**, the main line behind the [Bonsai](https://huggingface.co/collections/prism-ml/bonsai) models (branch `prism`, developed as `prism-v7`). It tracks current mainline llama.cpp and adds the fork's low-bit formats and runtime features on top.
->
-> **New here? Start with the [Bonsai-demo](https://github.com/PrismML-Eng/Bonsai-demo) repo.** It downloads the right models and the correct prebuilt binaries for your hardware/backend automatically.
->
-> **Which ternary model file to use:**
->
-> - `*-PQ2_0.gguf` (fork group-128, ggml id 142): preferred on Metal, CUDA, HIP and CPU. About 6% smaller than group-64.
-> - `*-Q2_0_g64.gguf` / 27B `*-Q2_g64.gguf` (official group-64, ggml id 42): runs on every backend here AND on mainline llama.cpp. If unsure, use this. Newer model releases name this file plain `*-Q2_0.gguf`.
-> - `*-Q2_0.gguf` on OLDER model repos is the **deprecated legacy format** (group 128 stored as id 42). It does not load on these builds; the error tells you which file to get instead. If you must run it, use the frozen [`prism-v5`](https://github.com/PrismML-Eng/llama.cpp/tree/prism-v5) line and its final release [`prism-b9601`](https://github.com/PrismML-Eng/llama.cpp/releases/tag/prism-b9601-68faa14).
->
-> **Speculative decoding (dspark)** is supported via mainline's draft-dspark plus fork patches. Drafters published for older model releases need a one-time conversion with `gguf-dspark-to-dflash` (see [SPECULATIVE.md](https://github.com/PrismML-Eng/Bonsai-demo/blob/main/SPECULATIVE.md) in Bonsai-demo); newer releases ship ready-to-use drafters.
->
-> Do NOT build from `prism-v6` (stale mid-migration snapshot) and do NOT mix this fork's `ggml-*` libraries with a stock llama.cpp build.
+**Developer Preview**
 
----
+Local AI should leave room for the rest of your work. Atomic Engine builds on
+llama.cpp to run a model within a memory budget you set. Model weights, session
+state, and compute buffers share that budget. The engine streams expert weights
+from the original GGUF as needed. On supported configurations, lowering the budget
+frees cached weights while keeping the session alive. On Apple Silicon, Inkling 2
+Mini runs through the same core layers several times, so Atomic Engine prioritizes
+keeping their expert weights in memory.
 
-![llama](https://raw.githubusercontent.com/ggml-org/llama.brand/refs/heads/master/cover/llama-cpp/cover-llama-cpp-dark.svg)
+## Run Inkling 2 Mini on Apple Silicon
 
-<div align="center">
+The memory-budgeted Metal example below uses the IQ2_M model and a small DSpark draft model. DSpark proposes
+tokens and Inkling checks them. With a 14 GiB budget plus 100 MiB for the
+attention cache, this pair generated **105.71 tokens/s** on a 48 GB M4 Max
+in the archive benchmark below. For a fully resident model, see [Run Inkling with DFlash2](#run-inkling-with-dflash2).
 
-<b>LLM inference in C/C++</b>
+### 1. Build Atomic Engine
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Release](https://img.shields.io/github/v/release/ggml-org/llama.cpp?filter=v*&color=brightgreen)](https://github.com/ggml-org/llama.cpp/releases?q=tag:v0)
-[![Nightly](https://img.shields.io/github/v/release/ggml-org/llama.cpp?label=nightly&filter=b*&color=orange)](https://github.com/ggml-org/llama.cpp/releases?q=b)
-[![Server](https://img.shields.io/github/actions/workflow/status/ggml-org/llama.cpp/server.yml?label=Server)](https://github.com/ggml-org/llama.cpp/actions/workflows/server.yml)
-[![Docker](https://img.shields.io/github/actions/workflow/status/ggml-org/llama.cpp/docker.yml?label=Docker)](https://github.com/ggml-org/llama.cpp/actions/workflows/docker.yml)
-[![Winget](https://img.shields.io/github/actions/workflow/status/ggml-org/llama.cpp/winget.yml?label=Winget)](https://github.com/ggml-org/llama.cpp/actions/workflows/winget.yml)
-
-[ggml](https://github.com/ggml-org/ggml) / [ops](https://github.com/ggml-org/llama.cpp/blob/master/docs/ops.md) / [maintainer PRs](https://github.com/ggml-org/llama.cpp/issues?q=is%3Apr%20is%3Aopen%20draft%3AFalse%20(author%3Argerganov%20OR%20author%3AKitaitiMakoto%20OR%20author%3Adanbev%20OR%20author%3Aaldehir%20OR%20author%3Amax-krasnyansky%20OR%20author%3ACISC%20OR%20author%3Aggerganov%20OR%20author%3Aam17an%20OR%20author%3Abartowski1182%20OR%20author%3Anikwen%20OR%20author%3Ahipudding%20OR%20author%3AServeurpersoCom%20OR%20author%3Apwilkin%20OR%20author%3Areeselevine%20OR%20author%3Angxson%20OR%20author%3Ajeffbolznv%20OR%20author%3Amarty1885%20OR%20author%3A0cc4m%20OR%20author%3ATitaniumtown%20OR%20author%3Aangt%20OR%20author%3AIMbackK%20OR%20author%3Aarthw%20OR%20author%3AJohannesGaessler%20OR%20author%3AORippler%20OR%20author%3Aruixiang63%20OR%20author%3Axctan%20OR%20author%3Aallozaur%20OR%20author%3Ayomaytk%20OR%20author%3Aaendk%20OR%20author%3Agaugarg-nv%20OR%20author%3Ataronaeo%20OR%20author%3Aforforever73%20OR%20author%3Alhez%20OR%20author%3Anetrunnereve%20OR%20author%3Afairydreaming)%20sort%3Aupdated-desc) / [dev stats](https://github.com/ggml-org/llama.cpp-dev) / [lib llama API](https://github.com/ggml-org/llama.cpp/issues/9289) / [llama-server REST API](https://github.com/ggml-org/llama.cpp/issues/9291)
-
-</div>
-
-## Quick start
-
-A few options to get `llama.cpp` installed on your machine:
-
-- Visit https://llama.app and follow the instructions
-- Run with Docker - see our [Docker documentation](docs/docker.md)
-- Download pre-built binaries from the [releases page](https://github.com/ggml-org/llama.cpp/releases)
-- Build from source by cloning this repository - check out [our build guide](docs/build.md)
-
-Once installed:
+You need the Xcode command line tools, CMake and the Hugging Face CLI (`hf`).
+From a fresh checkout (use branch `codex/inkling-rtx-spark` for the [PR #105](https://github.com/AtomicBot-ai/atomic-llama-cpp-turboquant/pull/105) preview):
 
 ```sh
-# Download and run a model directly from Hugging Face
-llama cli -hf ggml-org/Qwen3.5-0.8B-GGUF
-
-# Launch OpenAI-compatible API server
-llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
+git clone --branch engine-development https://github.com/AtomicBot-ai/atomic-llama-cpp-turboquant.git
+cd atomic-engine
+cmake -S . -B build-metal \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=ON \
+  -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_APP=OFF \
+  -DLLAMA_BUILD_UI=OFF -DLLAMA_OPENSSL=OFF \
+  -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_BLAS=OFF -DGGML_CCACHE=OFF
+cmake --build build-metal --target llama-server -j 6
 ```
 
-<table align="center">
-    <tr>
-        <td align="center" width=50%>
-            <img width="1310" height="888" alt="VLM session with `llama cli`" src="https://github.com/user-attachments/assets/88726b48-1713-48aa-a525-95a02e78afc4" />
-            <i>VLM session with <b>llama cli</b></i>
-        </td>
-        <td align="center">
-            <img width="1392" height="958" alt="Built-in web UI against `llama serve` running Qwen 3.6" src="https://github.com/user-attachments/assets/b402f972-2e32-4def-8771-8d849f08cf2e" />
-            <i>Built-in web UI against <b>llama serve</b></i>
-        </td>
-    </tr>
-<table>
+### 2. Download the Inkling weights
 
-## Description
+Run both commands from the repository root. The IQ2_M model is 8.67 GB and
+the Q8_0 draft is 504 MB. Both files come from the same
+[AtomicChat model revision](https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF/tree/309509848b3151419aa26d069eb03db57fd29a00).
 
-The main goal of `llama.cpp` is to enable LLM (and VLM) inference with minimal setup and state-of-the-art performance on
-a wide range of hardware - locally and in the cloud.
+```sh
+hf download AtomicChat/Inkling-2-Mini-GGUF Inkling-2-Mini-AD-IQ2_M.gguf \
+  --revision 309509848b3151419aa26d069eb03db57fd29a00 --local-dir .work/models
+hf download AtomicChat/Inkling-2-Mini-GGUF dspark-Inkling-2-Mini-Q8_0.gguf \
+  --revision 309509848b3151419aa26d069eb03db57fd29a00 --local-dir .work/models/atomicchat-dspark-3095098
+```
 
-- Plain C/C++ implementation without any dependencies
-- Apple silicon is a first-class citizen - optimized via ARM NEON, Accelerate and Metal frameworks
-- AVX, AVX2, AVX512 and AMX support for x86 architectures
-- RVV, ZVFH, ZFH, ZICBOP and ZIHINTPAUSE support for RISC-V architectures
-- 1.5-bit, 2-bit, 3-bit, 4-bit, 5-bit, 6-bit, and 8-bit integer quantization for faster inference and reduced memory use
-- Custom CUDA kernels for running LLMs on NVIDIA GPUs (support for AMD GPUs via HIP and Moore Threads GPUs via MUSA)
-- Vulkan and SYCL backend support
-- CPU+GPU hybrid inference to partially accelerate models larger than the total VRAM capacity
+### 3. Start the server
 
-The `llama.cpp` project is build on top of the [ggml](https://github.com/ggml-org/ggml) library.
+```sh
+./build-metal/bin/llama-server \
+  -m .work/models/Inkling-2-Mini-AD-IQ2_M.gguf \
+  -md .work/models/atomicchat-dspark-3095098/dspark-Inkling-2-Mini-Q8_0.gguf \
+  --spec-type draft-dspark --engine-budget-mib 14436 \
+  -fit off -c 4096 -b 1024 -ub 1024 -np 1 \
+  -fa on -ctk q4_0 -ctv q4_0 -ctkd q4_0 -ctvd q4_0 -ngl all -ngld 99 -t 8 -tb 8 \
+  --temp 0 --cache-ram 0 --ctx-checkpoints 0 --no-warmup --metrics \
+  --alias inkling-2-mini --host 127.0.0.1 --port 8080
+```
 
-## Supported backends
+### 4. Send a message
 
-| Backend | Target devices |
-| --- | --- |
-| [BLAS](docs/build.md#blas-build) | All |
-| [BLIS](docs/backend/BLIS.md) | All |
-| [CANN](docs/build.md#cann) | Ascend NPU |
-| [CUDA](docs/build.md#cuda) | Nvidia GPU |
-| [HIP](docs/build.md#hip) | AMD GPU |
-| [Hexagon [In Progress]](docs/backend/snapdragon/README.md) | Snapdragon |
-| [IBM zDNN](docs/backend/zDNN.md) | IBM Z & LinuxONE |
-| [MUSA](docs/build.md#musa) | Moore Threads GPU |
-| [Metal](docs/build.md#metal-build) | Apple Silicon |
-| [OpenCL](docs/backend/OPENCL.md) | Adreno GPU |
-| [OpenVINO [In Progress]](docs/backend/OPENVINO.md) | Intel CPUs, GPUs, and NPUs |
-| [RPC](https://github.com/ggml-org/llama.cpp/tree/master/tools/rpc) | All |
-| [SYCL](docs/backend/SYCL.md) | Intel GPU |
-| [VirtGPU](docs/backend/VirtGPU.md) | VirtGPU APIR |
-| [Vulkan](docs/build.md#vulkan) | GPU |
-| [WebGPU](docs/build.md#webgpu) | All |
-| [ZenDNN](docs/build.md#zendnn) | AMD CPU |
+In a second terminal:
 
-## Documentation
+```sh
+curl -sS http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"inkling-2-mini","messages":[{"role":"user","content":"Why does ice float?"}]}'
+```
 
-#### Tools
+<details>
+<summary>Run Inkling with a 4 GiB engine budget</summary>
 
-- [cli](tools/cli/README.md)
-- [completion](tools/completion/README.md)
-- [server](tools/server/README.md)
-- [GBNF grammars](grammars/README.md)
+Download just the IQ2_M file in step 2 and use this command in step 3.
+The engine reads expert weights from SSD as the model selects them. On
+an M4 Max, a 912-token prompt took 3.60 s to first token and the reply
+streamed at 18.26 tokens/s. Allow additional memory for macOS and the
+host process.
 
-#### Development
+```sh
+./build-metal/bin/llama-server \
+  -m .work/models/Inkling-2-Mini-AD-IQ2_M.gguf \
+  --engine-budget-mib 4096 -fit off -c 1024 -b 1024 -ub 256 -np 1 \
+  -fa on -ctk q4_0 -ctv q4_0 -ngl all -t 8 -tb 8 \
+  --cache-ram 0 --ctx-checkpoints 0 --no-warmup --metrics \
+  --alias inkling-2-mini --host 127.0.0.1 --port 8080
+```
 
-- [How to build](docs/build.md)
-- [Running on Docker](docs/docker.md)
-- [Build on Android](docs/android.md)
-- [Multi-GPU usage](docs/multi-gpu.md)
-- [Performance troubleshooting](docs/development/token_generation_performance_tips.md)
-- [GGML tips & tricks](https://github.com/ggml-org/llama.cpp/wiki/GGML-Tips-&-Tricks)
-- [XCFramework](docs/xcframework.md)
-- [Completions](docs/completions.md)
-- [Models](docs/models.md)
-- [Release process](docs/release.md)
+</details>
 
-## Contributing
+## Run Inkling with DFlash2
 
-- Contributors can open PRs
-- Collaborators will be invited based on contributions
-- Maintainers can push to branches in the `llama.cpp` repo and merge PRs into the `master` branch
-- Any help with managing issues, PRs and projects is very appreciated!
-- Read the [CONTRIBUTING.md](CONTRIBUTING.md) for more information
+On Apple Silicon, pass the Inkling target and DFlash2 draft GGUFs to the Metal server. The
+example uses the fully resident AD-Q4_K target and a BF16 draft. To prepare those files from
+the repository root, install the converter's Python dependencies in your virtual environment:
 
-## Acknowledgements
+```sh
+python -m pip install -r requirements/requirements-convert_hf_to_gguf.txt
+hf download AtomicChat/Inkling-2-Mini-GGUF Inkling-2-Mini-AD-Q4_K.gguf --local-dir .work/models
+hf download incoai/Inkling-2-Mini-DFlash2 config.json model.safetensors \
+  --revision 4f9088ea --local-dir .work/dflash2-source
+hf download thinkingmachines/Inkling-2-Mini config.json tokenizer.json tokenizer_config.json \
+  --local-dir .work/inkling-tokenizer
+python convert_hf_to_gguf.py .work/dflash2-source --target-model-dir .work/inkling-tokenizer \
+  --outtype bf16 --outfile .work/models/inkling-dflash2-bf16.gguf
+```
 
-- [yhirose/cpp-httplib](https://github.com/yhirose/cpp-httplib) - Single-header HTTP server, used by `llama-server` - MIT license
-- [nothings/stb](https://github.com/nothings/stb) - Single-header image format decoder, used by multimodal subsystem - Public domain
-- [nlohmann/json](https://github.com/nlohmann/json) - Single-header JSON library, used by various tools/examples - MIT License
-- [mackron/miniaudio](https://github.com/mackron/miniaudio) - Single-header audio format decoder, used by multimodal subsystem - Public domain
-- [sheredom/subprocess.h](https://github.com/sheredom/subprocess.h) - Single-header process launching solution for C and C++ - Public domain
+```sh
+./build-metal/bin/llama-server -c 4096 \
+  -m .work/models/Inkling-2-Mini-AD-Q4_K.gguf \
+  -md .work/models/inkling-dflash2-bf16.gguf
+```
+
+The server detects the DFlash2 selector from its GGUF. With automatic parallelism it selects
+one slot for this pair. At positive temperature the draft samples from its full eight-position
+block and the target verifies up to **four proposals** by rejection sampling. Look for
+`Metal DFlash2 uses eight draft positions for four proposals` in the startup log.
+
+An explicit proposal count, greedy draft sampling or a multi-slot configuration takes precedence.
+For the previous Metal defaults, set `LLAMA_EXPERIMENTAL_METAL_DFLASH2_NATIVE_BLOCK=0`.
+The budgeted DSpark example above uses its own draft and settings.
+
+On a 48 GB M4 Max, the automatic profile generated **50.82 tokens/s on Lunch and
+59.09 on Sky**, or **54.94 tokens/s** pooled. The previous explicit fast profile
+measured 54.41 tokens/s pooled in the same run. Both produced identical chat
+responses and proposal counts for each prompt at seeds 42 and 43. These 4K-context
+figures use a 192-token output limit and exclude the warm-up.
+
+### CUDA profiles
+
+The qualified Windows ARM64 RTX Spark profile uses the same four-proposal DFlash2 policy under
+its shared memory budget. The Linux Ada profile supports single-slot Inkling DFlash2 with
+`--spec-type draft-dflash2 -np 1`. On a GeForce RTX 4070 Laptop with 8 GiB, the measured setup
+kept MoE experts on the CPU with `--cpu-moe --no-op-offload` and offloaded the draft to CUDA.
+Across Lunch and Sky the change from seven proposals to the combined defaults raised Spark
+decode throughput from 55.07 to 58.40 tokens/s and the laptop from 13.00 to 15.54. Upstream
+target-only decoding on that laptop reached 19.34 tokens/s with the same CPU expert placement.
+[Measurements and hardware configurations](docs/atomic-engine-inkling-dflash2-defaults.json)
+
+## Inkling 2 Mini benchmarks
+
+**Apple M4 Max, 48 GB unified memory.** Each run used the same 4,000-token
+archive excerpt and generated 64 tokens with the model already loaded.
+The figure shows time to first token and generation speed at each memory
+budget. Strata used its own SQ-10 weights and FP16 attention cache.
+
+![Inkling IQ2_M, IQ3_S and Q4_K with the Q8_0 DSpark draft, compared with stock inference and Strata](docs/atomic-engine-inkling-m4-max-comparison.png)
+
+**IQ2_M with fused attention on and off**
+
+![Inkling 2 Mini on Apple M4 Max, TTFT and decode at 8 to 20 GiB plus KV](docs/atomic-engine-inkling-low-bit-metal.png)
+
+[Timings and output token IDs](docs/atomic-engine-inkling-low-bit-metal.json) · [Benchmark script](tools/expert-source/bench-inkling-metal.py)
+
+## Credits
+
+Atomic Engine builds on llama.cpp and ggml. Thank you to their maintainers
+and contributors for the GGUF tooling, inference runtime and hardware backends
+this project uses. [llama.cpp](https://github.com/ggml-org/llama.cpp) · [ggml](https://github.com/ggml-org/ggml)
+
+Thank you to Tom (@TheTom) for the TurboQuant implementation, reference kernels
+and backend ports that Atomic Engine’s KV cache and weight compression build on.
+[Tom’s TurboQuant project](https://github.com/TheTom/llama-cpp-turboquant)

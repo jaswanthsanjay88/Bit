@@ -374,9 +374,9 @@ private fun ModelPickerContent(
     }
     
     val ramGuidance = when {
-        ramGb < 4.0 -> "Low memory detected (${String.format("%.1f", ramGb)}GB RAM). LFM2 350M (400 MB) recommended for fast, lag-free performance."
-        ramGb < 8.0 -> "Standard memory detected (${String.format("%.1f", ramGb)}GB RAM). Gemma 1B (750 MB) or LFM2 350M recommended."
-        else -> "High performance memory detected (${String.format("%.1f", ramGb)}GB RAM). Gemma 1B (750 MB) recommended for superior mobile intelligence."
+        ramGb < 4.0 -> "Low memory detected (${String.format("%.1f", ramGb)}GB RAM). Bonsai 1.7B (237 MB) recommended for fast, lag-free performance."
+        ramGb < 8.0 -> "Standard memory detected (${String.format("%.1f", ramGb)}GB RAM). Gemma 3 1B IT (750 MB) or Bonsai 1.7B recommended."
+        else -> "High performance memory detected (${String.format("%.1f", ramGb)}GB RAM). Gemma 3 1B IT (750 MB) recommended for superior mobile intelligence."
     }
 
     data class PickerItem(
@@ -391,17 +391,17 @@ private fun ModelPickerContent(
         val list = mutableListOf<PickerItem>()
         list.add(PickerItem(
             SetupOption.TEXT,
-            "LFM2 350M",
-            "400 MB",
-            badge = if (recommendedTextModel.id == "lfm2-350m-q8") "RECOMMENDED" else "ULTRA-FAST",
-            description = "Liquid AI's tiny model. Instant startup, lowest RAM & battery usage. Runs smoothly on any device."
+            "Bonsai 1.7B (1-bit)",
+            "237 MB",
+            badge = if (recommendedTextModel.id == "bonsai-1.7b-q1_0") "RECOMMENDED" else "ULTRA-FAST",
+            description = "Ultra-compact 1-bit quantized model. Instant startup, lowest RAM & battery usage. Runs smoothly on any device."
         ))
         
         list.add(PickerItem(
             SetupOption.TEXT_RECOMMENDED,
             "Gemma 3 1B IT",
             "750 MB",
-            badge = if (recommendedTextModel.id != "lfm2-350m-q8") "RECOMMENDED" else "BALANCED",
+            badge = if (recommendedTextModel.id != "bonsai-1.7b-q1_0") "RECOMMENDED" else "BALANCED",
             description = "Google's lightweight 1B model. Superior reasoning & precision with a minimal mobile footprint."
         ))
 

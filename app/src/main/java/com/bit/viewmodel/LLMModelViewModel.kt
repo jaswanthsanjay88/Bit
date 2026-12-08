@@ -298,6 +298,25 @@ class LLMModelViewModel @Inject constructor(
             return
         }
 
+        val kvQuant = runCatching { appSettings.localKvQuantMode.first() }
+            .getOrDefault(com.bit.local.KvCacheQuantMode.AUTO)
+        val effectiveConfig = if (kvQuant != com.bit.local.KvCacheQuantMode.AUTO) {
+            val schema = com.bit.models.engine_schema.GgufEngineSchema.fromJson(
+                config.modelLoadingParams,
+                config.modelInferenceParams
+            )
+            config.copy(
+                modelLoadingParams = schema.copy(
+                    loadingParams = schema.loadingParams.copy(
+                        cacheTypeK = kvQuant.ggmlTypeCode,
+                        cacheTypeV = kvQuant.ggmlTypeCode
+                    )
+                ).toLoadingJson()
+            )
+        } else {
+            config
+        }
+
         val success = if (model.pathType == PathType.CONTENT_URI) {
             // Use FD-based loading for content:// URIs (SAF)
             val uri = model.modelPath.toUri()
@@ -305,14 +324,40 @@ class LLMModelViewModel @Inject constructor(
                 context = getApplication(),
                 uri = uri,
                 modelName = model.modelName,
-                modelConfig = config
+                modelConfig = effectiveConfig
             )
         } else {
             // Use path-based loading for regular file paths
-            LlmModelWorker.loadGgufModel(model, config)
+            LlmModelWorker.loadGgufModel(model, effectiveConfig)
         }
 
         if (success) {
+            if (model.pathType != PathType.CONTENT_URI) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        val file = File(model.modelPath)
+                        val manifestFile = File(file.parentFile, "${file.nameWithoutExtension}.model.yml")
+                        if (file.isFile && !manifestFile.exists()) {
+                            val est = com.bit.engine.GgufPreflightValidator.inspectFile(file)
+                            if (est != null) {
+                                val manifest = com.bit.local.LocalModelManifest(
+                                    id = model.id,
+                                    name = model.modelName,
+                                    architecture = est.architecture,
+                                    kvQuant = kvQuant.name,
+                                    maxContext = est.maxContext,
+                                    kvBytesPerTokenF16 = est.kvBytesPerTokenF16,
+                                    bytes = file.length(),
+                                    isMoE = est.isMoE,
+                                    expertCount = est.expertCount,
+                                    activeExpertCount = est.activeExpertCount
+                                )
+                                manifestFile.writeText(manifest.toYaml())
+                            }
+                        }
+                    }
+                }
+            }
             LlmModelWorker.setCurrentGgufModelId(model.id)
             _currentModelID.value = model.id
             _currentModelType.value = ProviderType.GGUF

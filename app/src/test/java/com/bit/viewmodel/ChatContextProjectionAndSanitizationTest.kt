@@ -90,16 +90,21 @@ class ChatContextProjectionAndSanitizationTest {
     }
 
     @Test
-    fun sanitizeLoadedMessages_removesDuplicateConsecutiveUserMessages() {
+    fun sanitizeLoadedMessages_removesDuplicateMsgIdWhilePreservingDistinctRetries() {
+        val firstPrompt = createMessage(Role.User, "Same question")
+        val duplicateDbRow = firstPrompt.copy()
+        val intentionalRetry = createMessage(Role.User, "Same question")
         val messages = listOf(
-            createMessage(Role.User, "Same question"),
-            createMessage(Role.User, "Same question"),
+            firstPrompt,
+            duplicateDbRow,
+            intentionalRetry,
             createMessage(Role.Assistant, "Here is the answer")
         )
         val sanitized = ChatViewModel.sanitizeLoadedMessages(messages)
-        assertEquals(2, sanitized.size)
-        assertEquals("Same question", sanitized[0].content.content)
-        assertEquals("Here is the answer", sanitized[1].content.content)
+        assertEquals(3, sanitized.size)
+        assertEquals(firstPrompt.msgId, sanitized[0].msgId)
+        assertEquals(intentionalRetry.msgId, sanitized[1].msgId)
+        assertEquals("Here is the answer", sanitized[2].content.content)
     }
 
     @Test

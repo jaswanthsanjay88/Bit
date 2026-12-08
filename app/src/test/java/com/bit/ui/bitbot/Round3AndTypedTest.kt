@@ -1,8 +1,5 @@
 package com.bit.ui.bitbot
 
-import com.bit.data.TypeSettings
-import com.bit.data.TypeTone
-import com.bit.type.RamblerVoiceProcessor
 import com.bit.ui.run.ActionKind
 import com.bit.ui.run.ActionStatus
 import com.bit.ui.run.MappedRunStream
@@ -92,31 +89,5 @@ class Round3AndTypedTest {
         )
         assertEquals(AgentRunPhase.STALLED, streamStalled.phase)
         assertEquals(BitExpression.Stalled, streamStalled.expression)
-    }
-
-    @Test
-    fun `RamblerVoiceProcessor strips fillers stutters and self-corrections cleanly`() {
-        val cfg = TypeSettings(enabled = true, removeFillers = true, autoPunctuate = true)
-
-        val stutter = RamblerVoiceProcessor.cleanDictation(
-            "um I I think we should uh send it tomorrow",
-            cfg
-        )
-        assertEquals("I think we should send it tomorrow.", stutter)
-
-        val correction = RamblerVoiceProcessor.cleanDictation(
-            "Let's meet at 3 wait no 4 pm",
-            cfg
-        )
-        assertEquals("4 pm.", correction)
-
-        val question = RamblerVoiceProcessor.cleanDictation("what is the latest news", cfg)
-        assertEquals("What is the latest news?", question)
-
-        val concise = RamblerVoiceProcessor.deterministicToneFallback(
-            "Basically just send it.",
-            TypeTone.CONCISE
-        )
-        assertEquals("send it.", concise)
     }
 }

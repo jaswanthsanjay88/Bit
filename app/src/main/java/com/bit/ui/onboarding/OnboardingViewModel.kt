@@ -221,8 +221,8 @@ class OnboardingViewModel @Inject constructor(
         val ramGb = memInfo.totalMem / (1024f * 1024f * 1024f)
         val models = buildRecommendedModels()
         val ramMatchedId = when {
-            ramGb < 5.0f -> "liquid-lfm2-350m"
-            ramGb >= 9.0f -> "qwen2.5-1.5b-q4km"
+            ramGb < 5.0f -> "bonsai-1.7b-q1_0"
+            ramGb >= 9.0f -> "lfm3-1.7b-q4km"
             else -> "qwen3.5-0.8b-q4km"
         }
 
@@ -244,15 +244,15 @@ class OnboardingViewModel @Inject constructor(
             desc = "Fits your phone"
         ),
         RecommendedModelItem(
-            id = "liquid-lfm2-350m",
-            name = "Liquid LFM2 350M",
-            size = "280 MB",
+            id = "bonsai-1.7b-q1_0",
+            name = "Bonsai 1.7B (1-bit)",
+            size = "237 MB",
             desc = "Fits your phone"
         ),
         RecommendedModelItem(
-            id = "qwen2.5-1.5b-q4km",
-            name = "Qwen 2.5 1.5B",
-            size = "1.1 GB",
+            id = "lfm3-1.7b-q4km",
+            name = "LFM3 1.7B",
+            size = "1.0 GB",
             desc = "Fits your phone"
         )
     )
@@ -838,22 +838,22 @@ class OnboardingViewModel @Inject constructor(
         }
 
         when (modelId) {
-            "liquid-lfm2-350m" -> triggerDownload(
+            "bonsai-1.7b-q1_0" -> triggerDownload(
                 context = context,
-                id = "liquid-lfm2-350m",
-                name = "Liquid LFM2 350M",
-                fileUrl = "https://huggingface.co/LiquidCloud/LFM2-350M-GGUF/resolve/main/LFM2-350M-Q4_K_M.gguf",
+                id = "bonsai-1.7b-q1_0",
+                name = "Bonsai 1.7B (1-bit)",
+                fileUrl = "https://huggingface.co/prism-ml/Bonsai-1.7B-gguf/resolve/main/Bonsai-1.7B-Q1_0.gguf",
                 projectorUrl = null,
                 isZip = false,
                 modelType = ModelType.GGUF.name,
                 runOnCpu = false,
                 textEmbeddingSize = null
             )
-            "qwen2.5-1.5b-q4km" -> triggerDownload(
+            "lfm3-1.7b-q4km" -> triggerDownload(
                 context = context,
-                id = "qwen2.5-1.5b-q4km",
-                name = "Qwen 2.5 1.5B",
-                fileUrl = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                id = "lfm3-1.7b-q4km",
+                name = "LFM3 1.7B",
+                fileUrl = "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf",
                 projectorUrl = null,
                 isZip = false,
                 modelType = ModelType.GGUF.name,

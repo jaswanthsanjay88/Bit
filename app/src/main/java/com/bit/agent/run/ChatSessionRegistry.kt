@@ -56,6 +56,7 @@ class ChatSessionState(
     private val onSummaryChanged: () -> Unit = {}
 ) {
     private val rawAnswerLock = Any()
+    private val approvalLock = Any()
     private val rawAnswerBuffer = StringBuilder()
 
     val chatTitle = MutableStateFlow("")
@@ -97,19 +98,21 @@ class ChatSessionState(
         synchronized(rawAnswerLock) {
             rawAnswerBuffer.setLength(0)
         }
-        if (!title.isNullOrBlank()) {
-            chatTitle.value = title
+        synchronized(approvalLock) {
+            if (!title.isNullOrBlank()) {
+                chatTitle.value = title
+            }
+            activeRunId.value = runId
+            streamingTurnId.value = runId
+            runStatus.value = ChatRunStatus.RUNNING
+            isGenerating.value = true
+            streamingText.value = ""
+            thinkingText.value = ""
+            turnUi.value = null
+            cancelPendingInteractions(reason = "Replaced by new run $runId")
+            error.value = null
+            agentPhase.value = AgentPhase.Executing
         }
-        activeRunId.value = runId
-        streamingTurnId.value = runId
-        runStatus.value = ChatRunStatus.RUNNING
-        isGenerating.value = true
-        streamingText.value = ""
-        thinkingText.value = ""
-        turnUi.value = null
-        cancelPendingInteractions(reason = "Replaced by new run $runId")
-        error.value = null
-        agentPhase.value = AgentPhase.Executing
         onSummaryChanged()
     }
 
@@ -186,22 +189,43 @@ class ChatSessionState(
      * or superseded coroutine cannot hang indefinitely inside workspace locks.
      */
     fun cancelPendingInteractions(reason: String = "Session run interrupted") {
-        val approvalDef = pendingApprovalDeferred
-        pendingApprovalDeferred = null
-        pendingApproval.value = null
+        val approvalDef: CompletableDeferred<Boolean>?
+        val questionDef: CompletableDeferred<String>?
+        synchronized(approvalLock) {
+            approvalDef = pendingApprovalDeferred
+            pendingApprovalDeferred = null
+            pendingApproval.value = null
+            questionDef = pendingQuestionDeferred
+            pendingQuestionDeferred = null
+            activeQuestionBatch.value = null
+            pendingQuestionArgsJson.value = null
+            isQuestionPanelCollapsed.value = false
+            if (runStatus.value == ChatRunStatus.WAITING_APPROVAL) {
+                runStatus.value = if (isGenerating.value) ChatRunStatus.RUNNING else ChatRunStatus.IDLE
+            }
+        }
         if (approvalDef != null && !approvalDef.isCompleted) {
             approvalDef.complete(false)
         }
-        val questionDef = pendingQuestionDeferred
-        pendingQuestionDeferred = null
-        activeQuestionBatch.value = null
-        pendingQuestionArgsJson.value = null
-        isQuestionPanelCollapsed.value = false
         if (questionDef != null && !questionDef.isCompleted) {
             questionDef.cancel(CancellationException(reason))
         }
-        if (runStatus.value == ChatRunStatus.WAITING_APPROVAL) {
+    }
+
+    fun resolvePendingApproval(allow: Boolean): Boolean {
+        val deferred: CompletableDeferred<Boolean>?
+        synchronized(approvalLock) {
+            deferred = pendingApprovalDeferred
+            pendingApprovalDeferred = null
+            pendingApproval.value = null
             runStatus.value = if (isGenerating.value) ChatRunStatus.RUNNING else ChatRunStatus.IDLE
+        }
+        onSummaryChanged()
+        return if (deferred != null) {
+            deferred.complete(allow)
+            true
+        } else {
+            false
         }
     }
 
@@ -210,22 +234,25 @@ class ChatSessionState(
         approval: AgentHarnessState.AwaitingApproval?,
         deferred: CompletableDeferred<Boolean>? = null
     ): Boolean {
-        if (approval != null && activeRunId.value != null && !matchesRun(runId)) {
-            if (deferred != null && !deferred.isCompleted) {
-                deferred.complete(false)
+        val prevDeferred: CompletableDeferred<Boolean>?
+        synchronized(approvalLock) {
+            if (approval != null && activeRunId.value != null && !matchesRun(runId)) {
+                if (deferred != null && !deferred.isCompleted) {
+                    deferred.complete(false)
+                }
+                return false
             }
-            return false
+            prevDeferred = pendingApprovalDeferred
+            pendingApproval.value = approval
+            pendingApprovalDeferred = deferred
+            runStatus.value = when {
+                approval != null -> ChatRunStatus.WAITING_APPROVAL
+                isGenerating.value -> ChatRunStatus.RUNNING
+                else -> ChatRunStatus.IDLE
+            }
         }
-        val prevDeferred = pendingApprovalDeferred
         if (prevDeferred != null && prevDeferred !== deferred && !prevDeferred.isCompleted) {
             prevDeferred.complete(false)
-        }
-        pendingApproval.value = approval
-        pendingApprovalDeferred = deferred
-        runStatus.value = when {
-            approval != null -> ChatRunStatus.WAITING_APPROVAL
-            isGenerating.value -> ChatRunStatus.RUNNING
-            else -> ChatRunStatus.IDLE
         }
         onSummaryChanged()
         return true
@@ -238,25 +265,28 @@ class ChatSessionState(
         deferred: CompletableDeferred<String>? = null,
         rawArgsJson: String? = null
     ): Boolean {
-        if (batch != null && activeRunId.value != null && !matchesRun(runId)) {
-            if (deferred != null && !deferred.isCompleted) {
-                deferred.cancel(CancellationException("Question request rejected for stale runId=$runId"))
+        val prevQuestionDeferred: CompletableDeferred<String>?
+        synchronized(approvalLock) {
+            if (batch != null && activeRunId.value != null && !matchesRun(runId)) {
+                if (deferred != null && !deferred.isCompleted) {
+                    deferred.cancel(CancellationException("Question request rejected for stale runId=$runId"))
+                }
+                return false
             }
-            return false
+            prevQuestionDeferred = pendingQuestionDeferred
+            pendingApproval.value = approval
+            activeQuestionBatch.value = batch
+            pendingQuestionArgsJson.value = rawArgsJson
+            isQuestionPanelCollapsed.value = false
+            pendingQuestionDeferred = deferred
+            runStatus.value = when {
+                batch != null || approval != null -> ChatRunStatus.WAITING_APPROVAL
+                isGenerating.value -> ChatRunStatus.RUNNING
+                else -> ChatRunStatus.IDLE
+            }
         }
-        val prevQuestionDeferred = pendingQuestionDeferred
         if (prevQuestionDeferred != null && prevQuestionDeferred !== deferred && !prevQuestionDeferred.isCompleted) {
             prevQuestionDeferred.cancel(CancellationException("Question request replaced"))
-        }
-        pendingApproval.value = approval
-        activeQuestionBatch.value = batch
-        pendingQuestionArgsJson.value = rawArgsJson
-        isQuestionPanelCollapsed.value = false
-        pendingQuestionDeferred = deferred
-        runStatus.value = when {
-            batch != null || approval != null -> ChatRunStatus.WAITING_APPROVAL
-            isGenerating.value -> ChatRunStatus.RUNNING
-            else -> ChatRunStatus.IDLE
         }
         onSummaryChanged()
         return true
@@ -410,6 +440,12 @@ object ChatSessionRegistry {
         _activeSummaries.value = sessions.values
             .filter { it.chatId != DRAFT_CHAT_ID }
             .mapNotNull { it.toSummaryOrNull() }
+    }
+
+    fun firstWaitingApprovalSessionOrNull(): ChatSessionState? {
+        return sessions.values.firstOrNull {
+            it.pendingApproval.value != null || it.pendingApprovalDeferred != null
+        }
     }
 
     internal fun clearForTests() {

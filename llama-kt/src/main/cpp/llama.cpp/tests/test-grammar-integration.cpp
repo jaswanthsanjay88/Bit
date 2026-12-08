@@ -193,6 +193,19 @@ static void test_schema(const std::string & test_desc, const std::string & schem
 }
 
 static void test_simple_grammar() {
+    test_grammar(
+        "left factor leading empty suffix",
+        "root ::= \"ab\" | \"abc\" | \"abd\" | \"abe\"",
+        {"ab", "abc", "abd", "abe"}, {"", "a", "abb", "abcc"});
+    test_grammar(
+        "left factor middle empty suffix",
+        "root ::= \"abc\" | \"ab\" | \"abd\" | \"abe\"",
+        {"ab", "abc", "abd", "abe"}, {"", "a", "abb", "abcc"});
+    test_grammar(
+        "left factor recursive references",
+        "root ::= \"ok\" | choice\nchoice ::= a | b | c | d\na ::= \"x\" a\nb ::= \"x\" b\nc ::= \"x\" c\nd ::= \"x\" d",
+        {"ok"}, {"", "x", "xx", "okx"});
+
     test_schema(
         "min 0",
         R"""({
@@ -623,6 +636,19 @@ static void test_special_chars() {
             "🔵🟠abc🟠🔵"
         }
     );
+
+    test_grammar(
+        "skip left factoring inside character classes",
+        "root ::= [ab] \"x\" | [ac] \"x\" | [ad] \"x\" | [ae] \"x\"",
+        {"ax", "bx", "cx", "dx", "ex"}, {"", "a", "fx", "axx"});
+    test_grammar(
+        "skip left factoring inside character ranges",
+        "root ::= [a-b] \"x\" | [a-c] \"x\" | [a-d] \"x\" | [a-e] \"x\"",
+        {"ax", "bx", "cx", "dx", "ex"}, {"", "a", "fx", "axx"});
+    test_grammar(
+        "left factor referenced character alternatives",
+        "root ::= a | b | c | d\na ::= \"p\" [a] \"x\"\nb ::= \"p\" [ab] \"x\"\nc ::= \"p\" [ac] \"x\"\nd ::= \"p\" [ad] \"x\"",
+        {"pax", "pbx", "pcx", "pdx"}, {"", "px", "pex", "paxx"});
 }
 
 static void test_quantifiers() {
@@ -879,6 +905,18 @@ static void test_failure_left_recursion() {
         empty ::= "blah" | )""";
     assert(test_build_grammar_fails(hardest_str));
 
+    const auto chain = [](int n) {
+        std::string s = "root ::= r0\n";
+        for (int i = 0; i < n; i++) {
+            s += "r" + std::to_string(i) + " ::= r" + std::to_string(i + 1) + "\n";
+        }
+        return s + "r" + std::to_string(n) + " ::= \"a\"\n";
+    };
+    llama_grammar * grammar = build_grammar(chain(100));
+    assert(grammar != nullptr);
+    llama_grammar_free_impl(grammar);
+    assert(test_build_grammar_fails(chain(1000)));
+
     fprintf(stderr, "  ✅︎ Passed\n");
 }
 
@@ -918,7 +956,7 @@ static void test_json_schema() {
     // Otherwise, this test structure is the same.
 
     test_schema(
-        "empty schema (object)",
+        "empty schema (any value)",
         // Schema
         R"""(
             {}
@@ -927,14 +965,16 @@ static void test_json_schema() {
         {
             R"""({})""",
             R"""({"foo": "bar"})""",
-        },
-        // Failing strings
-        {
-            "",
             "[]",
             "null",
             R"""("")""",
             "true",
+        },
+        // Failing strings
+        {
+            "",
+            R"""({"foo"})""",
+            "foo",
         }
     );
 
@@ -1402,118 +1442,6 @@ static void test_json_schema() {
         }
     );
 
-    test_schema(
-        "optional props declared before a required one: declared order and required-first both accepted",
-        // Schema
-        R"""({
-            "properties": {
-                "name": {"type": "string"},
-                "nickname": {"type": "string"},
-                "age": {"type": "integer"},
-                "city": {"type": "string"}
-            },
-            "required": ["name", "city"],
-            "additionalProperties": false
-        })""",
-        // Passing strings
-        {
-            // both optional fields skipped
-            R"""({"name": "Ana", "city": "Lima"})""",
-            // only the first optional field
-            R"""({"name": "Ana", "nickname": "An", "city": "Lima"})""",
-            // only the second optional field
-            R"""({"name": "Ana", "age": 30, "city": "Lima"})""",
-            // both optional fields
-            R"""({"name": "Ana", "nickname": "An", "age": 30, "city": "Lima"})""",
-            // required-first order (what stock llama.cpp produced) is still accepted
-            R"""({"name": "Ana", "city": "Lima", "nickname": "An"})""",
-            R"""({"name": "Ana", "city": "Lima", "nickname": "An", "age": 30})""",
-            R"""({"name": "Ana", "city": "Lima", "age": 30})""",
-        },
-        // Failing strings
-        {
-            // the same optional field twice
-            R"""({"name": "Ana", "nickname": "An", "city": "Lima", "nickname": "An"})""",
-            // optional fields out of order
-            R"""({"name": "Ana", "age": 30, "nickname": "An", "city": "Lima"})""",
-            // missing a required field
-            R"""({"name": "Ana", "nickname": "An"})""",
-            // first required field not first
-            R"""({"nickname": "An", "name": "Ana", "city": "Lima"})""",
-        }
-    );
-
-    test_schema(
-        "optional props before a required one, additionalProperties not set",
-        // Schema
-        R"""({
-            "properties": {
-                "name": {"type": "string"},
-                "nickname": {"type": "string"},
-                "city": {"type": "string"}
-            },
-            "required": ["name", "city"]
-        })""",
-        // Passing strings
-        {
-            R"""({"name": "Ana", "city": "Lima"})""",
-            R"""({"name": "Ana", "nickname": "An", "city": "Lima"})""",
-            R"""({"name": "Ana", "city": "Lima", "nickname": "An"})""",
-        },
-        // Failing strings
-        {
-            R"""({"name": "Ana", "nickname": "An", "city": "Lima", "nickname": "An"})""",
-            R"""({"name": "Ana", "nickname": "An"})""",
-        }
-    );
-
-    test_schema(
-        "optional first property keeps required-first order (unchanged)",
-        // Schema
-        R"""({
-            "properties": {
-                "nickname": {"type": "string"},
-                "name": {"type": "string"},
-                "city": {"type": "string"}
-            },
-            "required": ["name", "city"],
-            "additionalProperties": false
-        })""",
-        // Passing strings
-        {
-            R"""({"name": "Ana", "city": "Lima"})""",
-            R"""({"name": "Ana", "city": "Lima", "nickname": "An"})""",
-        },
-        // Failing strings
-        {
-            R"""({"nickname": "An", "name": "Ana", "city": "Lima"})""",
-        }
-    );
-
-    test_schema(
-        "optional before required with additional properties keeps required-first order (unchanged)",
-        // Schema
-        R"""({
-            "properties": {
-                "name": {"type": "string"},
-                "nickname": {"type": "string"},
-                "city": {"type": "string"}
-            },
-            "required": ["name", "city"],
-            "additionalProperties": true
-        })""",
-        // Passing strings
-        {
-            R"""({"name": "Ana", "city": "Lima"})""",
-            R"""({"name": "Ana", "city": "Lima", "nickname": "An"})""",
-            R"""({"name": "Ana", "city": "Lima", "extra": 1})""",
-        },
-        // Failing strings
-        {
-            R"""({"name": "Ana", "nickname": "An", "city": "Lima"})""",
-        }
-    );
-
     // NOTE: Example from https://json-schema.org/learn/getting-started-step-by-step#define-required-properties
     test_schema(
         "required props",
@@ -1584,6 +1512,25 @@ static void test_json_schema() {
             R"""({"productId": 1, "productName": "A green door", "price": 12.50, "dimensions": {"length": 785, "width": 250.5, "height": -0.359}, "tags": ["home", "green"]})""", // Tags and dimensions are out of order
             // TODO: The following line should fail, but currently it passes. `uniqueItems` is not supported, as it would likely be too difficult to implement.
             // R"""({"productId": 1, "productName": "A green door", "price": 12.50, "tags": ["home", "green", "home"]})""",
+        }
+    );
+
+    // the deepest schema of json_schema_to_grammar must give a valid grammar
+    std::string deep_schema;
+    for (int i = 0; i < 127; i++) {
+        deep_schema += R"({"type": "array", "items": )";
+    }
+    deep_schema += R"({"type": "string"})" + std::string(127, '}');
+    test_schema(
+        "127 nested arrays",
+        deep_schema,
+        // Passing strings
+        {
+            std::string(127, '[') + R"("a")" + std::string(127, ']'),
+        },
+        // Failing strings
+        {
+            std::string(126, '[') + R"("a")" + std::string(126, ']'),
         }
     );
 }

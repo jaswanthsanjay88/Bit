@@ -152,8 +152,8 @@ class AppSettingsDataStore(private val context: Context) {
         private val RUMBLE_CUES = stringPreferencesKey("rumble_cues")
         private val RUMBLE_COMBO = androidx.datastore.preferences.core.intPreferencesKey("rumble_combo")
         private val LIVE_MODE_JSON = stringPreferencesKey("live_mode_settings")
-        private val PIXEL_BOARD_JSON = stringPreferencesKey("pixel_board_settings")
-        private val TYPE_SETTINGS_JSON = stringPreferencesKey("type_settings")
+        private val LOCAL_MODEL_AGENT_CONTEXT = booleanPreferencesKey("local_model_agent_context")
+        private val LOCAL_KV_QUANT_MODE = stringPreferencesKey("local_kv_quant_mode")
     }
 
     val donationNoticeDismissed: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
@@ -1172,44 +1172,20 @@ class AppSettingsDataStore(private val context: Context) {
         }
     }
 
-    val typeSettings: Flow<TypeSettings> = context.appSettingsDataStore.data.map { prefs ->
-        val raw = prefs[TYPE_SETTINGS_JSON]
-        if (raw.isNullOrBlank()) {
-            TypeSettings()
-        } else {
-            runCatching { liveModeJsonCodec.decodeFromString<TypeSettings>(raw) }
-                .getOrDefault(TypeSettings())
-        }
+    val localModelAgentContext: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[LOCAL_MODEL_AGENT_CONTEXT] ?: false
     }
 
-    suspend fun updateTypeSettings(transform: (TypeSettings) -> TypeSettings) {
-        context.appSettingsDataStore.edit { prefs ->
-            val current = prefs[TYPE_SETTINGS_JSON]?.takeIf { it.isNotBlank() }?.let { raw ->
-                runCatching { liveModeJsonCodec.decodeFromString<TypeSettings>(raw) }.getOrNull()
-            } ?: TypeSettings()
-            val updated = transform(current)
-            prefs[TYPE_SETTINGS_JSON] = liveModeJsonCodec.encodeToString(TypeSettings.serializer(), updated)
-        }
+    suspend fun setLocalModelAgentContext(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[LOCAL_MODEL_AGENT_CONTEXT] = enabled }
     }
 
-    val pixelBoardSettings: Flow<PixelBoardSettings> = context.appSettingsDataStore.data.map { prefs ->
-        val raw = prefs[PIXEL_BOARD_JSON]
-        if (raw.isNullOrBlank()) {
-            PixelBoardSettings()
-        } else {
-            runCatching { liveModeJsonCodec.decodeFromString<PixelBoardSettings>(raw) }
-                .getOrDefault(PixelBoardSettings())
-        }
+    val localKvQuantMode: Flow<com.bit.local.KvCacheQuantMode> = context.appSettingsDataStore.data.map { prefs ->
+        com.bit.local.KvCacheQuantMode.fromString(prefs[LOCAL_KV_QUANT_MODE])
     }
 
-    suspend fun updatePixelBoardSettings(transform: (PixelBoardSettings) -> PixelBoardSettings) {
-        context.appSettingsDataStore.edit { prefs ->
-            val current = prefs[PIXEL_BOARD_JSON]?.takeIf { it.isNotBlank() }?.let { raw ->
-                runCatching { liveModeJsonCodec.decodeFromString<PixelBoardSettings>(raw) }.getOrNull()
-            } ?: PixelBoardSettings()
-            val updated = transform(current)
-            prefs[PIXEL_BOARD_JSON] = liveModeJsonCodec.encodeToString(PixelBoardSettings.serializer(), updated)
-        }
+    suspend fun setLocalKvQuantMode(mode: com.bit.local.KvCacheQuantMode) {
+        context.appSettingsDataStore.edit { it[LOCAL_KV_QUANT_MODE] = mode.name }
     }
 
     suspend fun clear() {

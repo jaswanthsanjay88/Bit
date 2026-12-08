@@ -51,17 +51,24 @@ class BitAgentService : Service() {
         acquireWakeLock()
 
         val initialNotif = buildOngoingNotification(AgentRuntimeCoordinator.activeStatusText.value)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
-                this,
-                FOREGROUND_NOTIFICATION_ID,
-                initialNotif,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                else 0
-            )
-        } else {
-            startForeground(FOREGROUND_NOTIFICATION_ID, initialNotif)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    FOREGROUND_NOTIFICATION_ID,
+                    initialNotif,
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    else 0
+                )
+            } else {
+                startForeground(FOREGROUND_NOTIFICATION_ID, initialNotif)
+            }
+        } catch (e: Exception) {
+            Log.w("BitAgentService", "Unable to promote foreground service: ${e.message}")
+            releaseWakeLock()
+            stopSelf()
+            return
         }
 
         // Observe notification preferences so Live Updates toggle/permission takes effect immediately
@@ -102,12 +109,23 @@ class BitAgentService : Service() {
                 if (isRunning) {
                     updateOngoingNotification(AgentRuntimeCoordinator.activeStatusText.value, forceImmediate = true)
                 } else {
-                    releaseWakeLock()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    clearServiceNotificationsAndStop()
                 }
             }
         }
+    }
+
+    private fun clearServiceNotificationsAndStop() {
+        releaseWakeLock()
+        try {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {}
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(FOREGROUND_NOTIFICATION_ID)
+            nm?.cancel(ALERT_NOTIFICATION_ID)
+        } catch (_: Exception) {}
+        stopSelf()
     }
 
     private var currentChatTitle: String = "Active Chat"
@@ -123,22 +141,29 @@ class BitAgentService : Service() {
         }
         when (intent?.action) {
             ACTION_STOP_SERVICE -> {
-                releaseWakeLock()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                clearServiceNotificationsAndStop()
                 return START_NOT_STICKY
             }
             ACTION_START_SERVICE -> {
+                if (!AgentRuntimeCoordinator.isAgentRunning.value) {
+                    clearServiceNotificationsAndStop()
+                    return START_NOT_STICKY
+                }
                 acquireWakeLock()
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         releaseWakeLock()
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(FOREGROUND_NOTIFICATION_ID)
+            nm?.cancel(ALERT_NOTIFICATION_ID)
+        } catch (_: Exception) {}
         scope.cancel()
         super.onDestroy()
     }
@@ -176,9 +201,10 @@ class BitAgentService : Service() {
                 putExtra(AgentNotificationActionReceiver.EXTRA_SESSION_ID, activeSessionId)
             }
         }
+        val openReqCode = ("open:${activeSessionId.orEmpty()}").hashCode()
         val contentPendingIntent = PendingIntent.getActivity(
             this,
-            100,
+            openReqCode,
             openAppIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -191,7 +217,7 @@ class BitAgentService : Service() {
         }
         val stopPendingIntent = PendingIntent.getBroadcast(
             this,
-            101,
+            ("stop:${activeSessionId.orEmpty()}").hashCode(),
             stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -205,7 +231,7 @@ class BitAgentService : Service() {
                         actionBroadcastPendingIntent(
                             action = AgentNotificationActionReceiver.ACTION_APPROVE,
                             sessionId = pendingAlert.sessionId,
-                            requestCode = 102
+                            requestCode = ("approve:${pendingAlert.sessionId}").hashCode()
                         )
                     ).build()
                 )
@@ -216,7 +242,7 @@ class BitAgentService : Service() {
                         actionBroadcastPendingIntent(
                             action = AgentNotificationActionReceiver.ACTION_DENY,
                             sessionId = pendingAlert.sessionId,
-                            requestCode = 103
+                            requestCode = ("deny:${pendingAlert.sessionId}").hashCode()
                         )
                     ).build()
                 )
@@ -340,6 +366,9 @@ class BitAgentService : Service() {
         const val ACTION_STOP_SERVICE = "com.bit.service.STOP_AGENT"
 
         fun start(context: Context) {
+            if (!AgentRuntimeCoordinator.isAgentRunning.value) {
+                return
+            }
             try {
                 val intent = Intent(context, BitAgentService::class.java).apply {
                     action = ACTION_START_SERVICE

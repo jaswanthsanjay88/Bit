@@ -119,6 +119,8 @@ jobs:
           if-no-files-found: ignore
 
       - name: Assemble Production Release APKs
+        env:
+          GITHUB_CLIENT_ID: ${{ secrets.GITHUB_CLIENT_ID || vars.GITHUB_CLIENT_ID }}
         run: |
           ./gradlew assembleRelease \
             -Dorg.gradle.parallel=true \

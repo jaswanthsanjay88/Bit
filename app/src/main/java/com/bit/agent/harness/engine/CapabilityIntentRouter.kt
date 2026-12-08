@@ -582,4 +582,19 @@ object CapabilityIntentRouter {
             )
         }
     }
+
+    private val NETWORK_DEPENDENT_TOOLS = setOf(
+        "search_web", "web_search", "fetch_page", "web_fetch", "scrape_web",
+        "http_request", "browser_open_external",
+        "github_api", "github_search", "github_file", "github_create_pull_request",
+        "git_push", "git_pull", "git_fetch", "git_clone"
+    )
+
+    fun isNetworkDependentTool(toolName: String): Boolean {
+        val clean = toolName.trim().lowercase()
+        return clean in NETWORK_DEPENDENT_TOOLS ||
+            clean.startsWith("mcp_") ||
+            clean.startsWith("browser_") ||
+            clean.startsWith("github_")
+    }
 }

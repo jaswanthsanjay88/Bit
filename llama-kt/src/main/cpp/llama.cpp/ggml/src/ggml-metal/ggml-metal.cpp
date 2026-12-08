@@ -1,13 +1,19 @@
+#include "ggml-metal-expert.h"
+#include "ggml-metal-route-publication.h"
 #include "ggml-metal.h"
 
 #include "ggml-impl.h"
 #include "ggml-backend-impl.h"
 
 #include "ggml-metal-device.h"
+#include "ggml-metal-expert-buffer.h"
+#include "ggml-metal-fusion.h"
 #include "ggml-metal-context.h"
 #include "ggml-metal-ops.h"
 #include "ggml-metal-tuning.h"
 
+#include <cmath>
+#include <cstring>
 #include <mutex>
 #include <string>
 
@@ -20,6 +26,7 @@ static int g_devices = 1;
 
 // forward declaration
 static bool ggml_backend_buffer_is_metal(ggml_backend_buffer_t buffer);
+static void ggml_backend_metal_expert_free_buffer(ggml_backend_buffer_t buffer);
 
 ////////////////////////////////////////////////////////////////////////////////
 // backend interface
@@ -67,6 +74,22 @@ static void ggml_backend_metal_buffer_shared_get_tensor(ggml_backend_buffer_t bu
     ggml_metal_buffer_get_tensor(ctx, tensor, data, offset, size);
 }
 
+static void ggml_backend_metal_buffer_shared_set_tensor_n(ggml_backend_buffer_t buffer, struct ggml_tensor * const * tensors, const void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors) {
+    ggml_metal_buffer_t ctx = (ggml_metal_buffer_t)buffer->context;
+
+    GGML_ASSERT(ggml_metal_buffer_is_shared(ctx));
+
+    ggml_metal_buffer_set_tensor_n(ctx, tensors, data, offsets, sizes, n_tensors);
+}
+
+static void ggml_backend_metal_buffer_shared_get_tensor_n(ggml_backend_buffer_t buffer, const struct ggml_tensor * const * tensors, void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors) {
+    ggml_metal_buffer_t ctx = (ggml_metal_buffer_t)buffer->context;
+
+    GGML_ASSERT(ggml_metal_buffer_is_shared(ctx));
+
+    ggml_metal_buffer_get_tensor_n(ctx, tensors, data, offsets, sizes, n_tensors);
+}
+
 static bool ggml_backend_metal_buffer_shared_cpy_tensor(ggml_backend_buffer_t buffer, const ggml_tensor * src, ggml_tensor * dst) {
     ggml_metal_buffer_t ctx = (ggml_metal_buffer_t)buffer->context;
 
@@ -77,6 +100,20 @@ static bool ggml_backend_metal_buffer_shared_cpy_tensor(ggml_backend_buffer_t bu
     }
 
     return ggml_metal_buffer_cpy_tensor(ctx, src, dst);
+}
+
+static bool ggml_backend_metal_buffer_shared_cpy_tensor_n(ggml_backend_buffer_t buffer, const struct ggml_tensor * const * srcs, struct ggml_tensor * const * dsts, size_t n_tensors) {
+    ggml_metal_buffer_t ctx = (ggml_metal_buffer_t)buffer->context;
+
+    GGML_ASSERT(ggml_metal_buffer_is_shared(ctx));
+
+    for (size_t i = 0; i < n_tensors; ++i) {
+        if (!ggml_backend_buffer_is_metal(srcs[i]->buffer)) {
+            return false;
+        }
+    }
+
+    return ggml_metal_buffer_cpy_tensor_n(ctx, srcs, dsts, n_tensors);
 }
 
 static void ggml_backend_metal_buffer_shared_clear(ggml_backend_buffer_t buffer, uint8_t value) {
@@ -99,6 +136,9 @@ static ggml_backend_buffer_i ggml_backend_metal_buffer_shared_i = {
     /* .cpy_tensor    = */ ggml_backend_metal_buffer_shared_cpy_tensor,
     /* .clear         = */ ggml_backend_metal_buffer_shared_clear,
     /* .reset         = */ NULL,
+    /* .set_tensor_n  = */ ggml_backend_metal_buffer_shared_set_tensor_n,
+    /* .get_tensor_n  = */ ggml_backend_metal_buffer_shared_get_tensor_n,
+    /* .cpy_tensor_n  = */ ggml_backend_metal_buffer_shared_cpy_tensor_n,
 };
 
 // private buffer
@@ -143,6 +183,22 @@ static void ggml_backend_metal_buffer_private_get_tensor(ggml_backend_buffer_t b
     ggml_metal_buffer_get_tensor(ctx, tensor, data, offset, size);
 }
 
+static void ggml_backend_metal_buffer_private_set_tensor_n(ggml_backend_buffer_t buffer, struct ggml_tensor * const * tensors, const void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors) {
+    ggml_metal_buffer_t ctx = (ggml_metal_buffer_t)buffer->context;
+
+    GGML_ASSERT(!ggml_metal_buffer_is_shared(ctx));
+
+    ggml_metal_buffer_set_tensor_n(ctx, tensors, data, offsets, sizes, n_tensors);
+}
+
+static void ggml_backend_metal_buffer_private_get_tensor_n(ggml_backend_buffer_t buffer, const struct ggml_tensor * const * tensors, void * const * data, const size_t * offsets, const size_t * sizes, size_t n_tensors) {
+    ggml_metal_buffer_t ctx = (ggml_metal_buffer_t)buffer->context;
+
+    GGML_ASSERT(!ggml_metal_buffer_is_shared(ctx));
+
+    ggml_metal_buffer_get_tensor_n(ctx, tensors, data, offsets, sizes, n_tensors);
+}
+
 static bool ggml_backend_metal_buffer_private_cpy_tensor(ggml_backend_buffer_t buffer, const ggml_tensor * src, ggml_tensor * dst) {
     ggml_metal_buffer_t ctx = (ggml_metal_buffer_t)buffer->context;
 
@@ -153,6 +209,20 @@ static bool ggml_backend_metal_buffer_private_cpy_tensor(ggml_backend_buffer_t b
     }
 
     return ggml_metal_buffer_cpy_tensor(ctx, src, dst);
+}
+
+static bool ggml_backend_metal_buffer_private_cpy_tensor_n(ggml_backend_buffer_t buffer, const struct ggml_tensor * const * srcs, struct ggml_tensor * const * dsts, size_t n_tensors) {
+    ggml_metal_buffer_t ctx = (ggml_metal_buffer_t)buffer->context;
+
+    GGML_ASSERT(!ggml_metal_buffer_is_shared(ctx));
+
+    for (size_t i = 0; i < n_tensors; ++i) {
+        if (!ggml_backend_buffer_is_metal(srcs[i]->buffer)) {
+            return false;
+        }
+    }
+
+    return ggml_metal_buffer_cpy_tensor_n(ctx, srcs, dsts, n_tensors);
 }
 
 static void ggml_backend_metal_buffer_private_clear(ggml_backend_buffer_t buffer, uint8_t value) {
@@ -175,11 +245,25 @@ static ggml_backend_buffer_i ggml_backend_metal_buffer_private_i = {
     /* .cpy_tensor    = */ ggml_backend_metal_buffer_private_cpy_tensor,
     /* .clear         = */ ggml_backend_metal_buffer_private_clear,
     /* .reset         = */ NULL,
+    /* .set_tensor_n  = */ ggml_backend_metal_buffer_private_set_tensor_n,
+    /* .get_tensor_n  = */ ggml_backend_metal_buffer_private_get_tensor_n,
+    /* .cpy_tensor_n  = */ ggml_backend_metal_buffer_private_cpy_tensor_n,
 };
 
 static bool ggml_backend_buffer_is_metal(ggml_backend_buffer_t buffer) {
     return buffer->iface.free_buffer == ggml_backend_metal_buffer_shared_free_buffer ||
-           buffer->iface.free_buffer == ggml_backend_metal_buffer_private_free_buffer;
+           buffer->iface.free_buffer == ggml_backend_metal_buffer_private_free_buffer ||
+           buffer->iface.free_buffer == ggml_backend_metal_expert_free_buffer;
+}
+
+// Synchronous writes are permitted only while the caller exclusively owns the
+// buffer and no GPU work references it. Private storage never exposes a pointer.
+void * ggml_backend_metal_buffer_get_host_base(ggml_backend_buffer_t buffer) {
+    if (!buffer || !ggml_backend_buffer_is_metal(buffer)) {
+        return nullptr;
+    }
+    auto ctx = (ggml_metal_buffer_t) buffer->context;
+    return ggml_metal_buffer_is_shared(ctx) ? ggml_metal_buffer_get_base(ctx) : nullptr;
 }
 
 //
@@ -204,6 +288,11 @@ static ggml_backend_buffer_t ggml_backend_metal_buffer_type_alloc_buffer(ggml_ba
     ggml_metal_device_t ctx_dev = (ggml_metal_device_t)buft->device->context;
     ggml_metal_buffer_t res = ggml_metal_buffer_init(ctx_dev, size, shared);
 
+    if (res == NULL) {
+        GGML_LOG_ERROR("%s: failed to allocate Metal buffer of %zu bytes (out of memory)\n", __func__, size);
+        return NULL;
+    }
+
     ggml_backend_buffer_i buf_i = ggml_metal_buffer_is_shared(res)
         ? ggml_backend_metal_buffer_shared_i
         : ggml_backend_metal_buffer_private_i;
@@ -216,10 +305,6 @@ static size_t ggml_backend_metal_buffer_type_get_alloc_size(ggml_backend_buffer_
 
     // some operations require additional memory for fleeting data:
     switch (tensor->op) {
-        case GGML_OP_MUL_MAT:
-            {
-                res += ggml_metal_op_mul_mat_extra_q1_0_planes(tensor);
-            } break;
         case GGML_OP_MUL_MAT_ID:
             {
                 res += ggml_metal_op_mul_mat_id_extra_tpe(tensor);
@@ -231,6 +316,8 @@ static size_t ggml_backend_metal_buffer_type_get_alloc_size(ggml_backend_buffer_
                 res += ggml_metal_op_flash_attn_ext_extra_blk(tensor);
                 res += ggml_metal_op_flash_attn_ext_extra_tmp(tensor);
                 res += ggml_metal_op_flash_attn_ext_extra_kv_f16(tensor);
+                res += ggml_metal_op_flash_attn_ext_extra_idx(tensor);
+                res += ggml_metal_op_flash_attn_ext_extra_rows(tensor);
             } break;
         case GGML_OP_CUMSUM:
         case GGML_OP_ARGSORT:
@@ -240,6 +327,14 @@ static size_t ggml_backend_metal_buffer_type_get_alloc_size(ggml_backend_buffer_
         case GGML_OP_TOP_K:
             {
                 res = 2*sizeof(int32_t)*ggml_nelements(tensor->src[0]);
+            } break;
+        case GGML_OP_CONV_2D:
+            {
+                res += ggml_metal_op_conv_2d_extra_tmp(tensor);
+            } break;
+        case GGML_OP_ARGMAX:
+            {
+                res += ggml_metal_op_argmax_extra(tensor);
             } break;
         default:
             break;
@@ -306,12 +401,14 @@ static ggml_backend_buffer_type_t ggml_backend_metal_buffer_type_shared(int devi
 
             ggml_backend_buffer_type buft = {
                 /* .iface = */ {
-                    /* .get_name         = */ ggml_backend_metal_buffer_type_shared_get_name,
-                    /* .alloc_buffer     = */ ggml_backend_metal_buffer_type_shared_alloc_buffer,
-                    /* .get_alignment    = */ ggml_backend_metal_buffer_type_shared_get_alignment,
-                    /* .get_max_size     = */ ggml_backend_metal_buffer_type_shared_get_max_size,
-                    /* .get_alloc_size   = */ ggml_backend_metal_buffer_type_shared_get_alloc_size,
-                    /* .is_host          = */ ggml_backend_metal_buffer_type_shared_is_host,
+                    /* .get_name            = */ ggml_backend_metal_buffer_type_shared_get_name,
+                    /* .alloc_buffer        = */ ggml_backend_metal_buffer_type_shared_alloc_buffer,
+                    /* .alloc_buffer_n      = */ NULL,
+                    /* .get_alignment       = */ ggml_backend_metal_buffer_type_shared_get_alignment,
+                    /* .get_max_size        = */ ggml_backend_metal_buffer_type_shared_get_max_size,
+                    /* .get_alloc_size      = */ ggml_backend_metal_buffer_type_shared_get_alloc_size,
+                    /* .get_alloc_size_n    = */ NULL,
+                    /* .is_host             = */ ggml_backend_metal_buffer_type_shared_is_host,
                 },
                 /* .device  = */ ggml_backend_reg_dev_get(ggml_backend_metal_reg(), i),
                 /* .context = */ raw_ctx,
@@ -381,12 +478,14 @@ static ggml_backend_buffer_type_t ggml_backend_metal_buffer_type_private(int dev
 
             ggml_backend_buffer_type buft = {
                 /* .iface = */ {
-                    /* .get_name         = */ ggml_backend_metal_buffer_type_private_get_name,
-                    /* .alloc_buffer     = */ ggml_backend_metal_buffer_type_private_alloc_buffer,
-                    /* .get_alignment    = */ ggml_backend_metal_buffer_type_private_get_alignment,
-                    /* .get_max_size     = */ ggml_backend_metal_buffer_type_private_get_max_size,
-                    /* .get_alloc_size   = */ ggml_backend_metal_buffer_type_private_get_alloc_size,
-                    /* .is_host          = */ ggml_backend_metal_buffer_type_private_is_host,
+                    /* .get_name            = */ ggml_backend_metal_buffer_type_private_get_name,
+                    /* .alloc_buffer        = */ ggml_backend_metal_buffer_type_private_alloc_buffer,
+                    /* .alloc_buffer_n      = */ NULL,
+                    /* .get_alignment       = */ ggml_backend_metal_buffer_type_private_get_alignment,
+                    /* .get_max_size        = */ ggml_backend_metal_buffer_type_private_get_max_size,
+                    /* .get_alloc_size      = */ ggml_backend_metal_buffer_type_private_get_alloc_size,
+                    /* .get_alloc_size_n    = */ NULL,
+                    /* .is_host             = */ ggml_backend_metal_buffer_type_private_is_host,
                 },
                 /* .device  = */ ggml_backend_reg_dev_get(ggml_backend_metal_reg(), i),
                 /* .context = */ raw_ctx,
@@ -459,12 +558,14 @@ static ggml_backend_buffer_type_t ggml_backend_metal_buffer_type_mapped(int devi
             //       https://github.com/ggml-org/llama.cpp/pull/15832#discussion_r2333177099
             ggml_backend_buffer_type buft = {
                 /* .iface = */ {
-                    /* .get_name         = */ ggml_backend_metal_buffer_type_mapped_get_name,
-                    /* .alloc_buffer     = */ ggml_backend_metal_buffer_type_mapped_alloc_buffer,
-                    /* .get_alignment    = */ ggml_backend_metal_buffer_type_mapped_get_alignment,
-                    /* .get_max_size     = */ ggml_backend_metal_buffer_type_mapped_get_max_size,
-                    /* .get_alloc_size   = */ ggml_backend_metal_buffer_type_mapped_get_alloc_size,
-                    /* .is_host          = */ ggml_backend_metal_buffer_type_mapped_is_host,
+                    /* .get_name            = */ ggml_backend_metal_buffer_type_mapped_get_name,
+                    /* .alloc_buffer        = */ ggml_backend_metal_buffer_type_mapped_alloc_buffer,
+                    /* .alloc_buffer_n      = */ NULL,
+                    /* .get_alignment       = */ ggml_backend_metal_buffer_type_mapped_get_alignment,
+                    /* .get_max_size        = */ ggml_backend_metal_buffer_type_mapped_get_max_size,
+                    /* .get_alloc_size      = */ ggml_backend_metal_buffer_type_mapped_get_alloc_size,
+                    /* .get_alloc_size_n    = */ NULL,
+                    /* .is_host             = */ ggml_backend_metal_buffer_type_mapped_is_host,
                 },
                 /* .device  = */ ggml_backend_reg_dev_get(ggml_backend_metal_reg(), i),
                 /* .context = */ raw_ctx,
@@ -557,7 +658,13 @@ static void ggml_backend_metal_event_wait(ggml_backend_t backend, ggml_backend_e
     ggml_metal_event_wait(ctx, ev);
 }
 
-static void ggml_backend_metal_graph_optimize(ggml_backend_t backend, ggml_cgraph * cgraph) {
+static void ggml_backend_metal_graph_optimize(ggml_backend_t backend, ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
+    GGML_ASSERT(params && params->add_alloc_dep);
+
+    // keep the MoE weighted-reduction inputs alive until the fused output so the
+    // allocator cannot reuse them while the fused kernel is still reading them
+    ggml_metal_fusion_add_alloc_deps(params->user_data, params->add_alloc_dep, cgraph);
+
     ggml_metal_t ctx = (ggml_metal_t)backend->context;
 
     ggml_metal_graph_optimize(ctx, cgraph);
@@ -740,12 +847,15 @@ static bool ggml_backend_metal_device_supports_op(ggml_backend_dev_t dev, const 
     return ggml_metal_device_supports_op(ctx_dev, op);
 }
 
+#include "ggml-metal-expert-buffer.cpp.inc"
+
 static bool ggml_backend_metal_device_supports_buft(ggml_backend_dev_t dev, ggml_backend_buffer_type_t buft) {
     return
         buft->device == dev && (
         buft->iface.get_name == ggml_backend_metal_buffer_type_shared_get_name ||
         buft->iface.get_name == ggml_backend_metal_buffer_type_private_get_name ||
-        buft->iface.get_name == ggml_backend_metal_buffer_type_mapped_get_name);
+        buft->iface.get_name == ggml_backend_metal_buffer_type_mapped_get_name ||
+        buft->iface.get_name == ggml_backend_metal_expert_buffer_name);
 
     GGML_UNUSED(dev);
 }
@@ -902,7 +1012,305 @@ static const char * ggml_backend_metal_tuning_device_token(ggml_backend_dev_t de
     return ggml_metal_device_id_token(ggml_metal_device_get_props(ctx_dev)->device_id);
 }
 
+// generic fusion debugging API (ad-hoc proc-address mechanism): the test resolves the device
+// fusion context once and passes that opaque handle to the rest of the functions
+typedef void * ggml_backend_fusion_t;
+
+static ggml_backend_fusion_t ggml_backend_metal_fusion_get(ggml_backend_dev_t dev) {
+    return ggml_metal_device_get_fusion_info((ggml_metal_device_t)dev->context);
+}
+
+static void ggml_backend_metal_fusion_stats_init(ggml_backend_fusion_t finfo) {
+    ggml_metal_fusion_info_stats_init((struct ggml_metal_fusion_info *) finfo);
+}
+
+static void ggml_backend_metal_fusion_stats_reset(ggml_backend_fusion_t finfo) {
+    ggml_metal_fusion_info_stats_reset((struct ggml_metal_fusion_info *) finfo);
+}
+
+static int ggml_backend_metal_fusion_stats_get(ggml_backend_fusion_t finfo, const char ** labels, uint64_t * counts, int n) {
+    return ggml_metal_fusion_info_stats_get((struct ggml_metal_fusion_info *) finfo, labels, counts, n);
+}
+
+static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, bool enabled) {
+    ggml_metal_fusion_info_set_enabled((struct ggml_metal_fusion_info *) finfo, enabled);
+}
+
+static bool ggml_backend_metal_last_graph_timing(ggml_backend_t backend, uint64_t * gpu_ns, uint64_t * buffers) {
+    GGML_ASSERT(ggml_backend_is_metal(backend));
+    return ggml_metal_last_graph_timing((ggml_metal_t) backend->context, gpu_ns, buffers);
+}
+
+static enum ggml_status ggml_backend_metal_compute_graph_prefix(ggml_backend_t backend, ggml_cgraph * graph, int nodes) {
+    GGML_ASSERT(ggml_backend_is_metal(backend));
+    return ggml_metal_graph_compute_prefix((ggml_metal_t) backend->context, graph, nodes);
+}
+
+static bool ggml_backend_metal_wait_graph_prefix(ggml_backend_t backend) {
+    GGML_ASSERT(ggml_backend_is_metal(backend));
+    return ggml_metal_wait_graph_prefix((ggml_metal_t) backend->context);
+}
+
+static bool ggml_backend_metal_host_expert_call(ggml_tensor * op) {
+    const auto shared = [](const ggml_tensor * t) {
+        return t && t->data && ggml_backend_metal_buffer_get_host_base(t->buffer);
+    };
+    if (!shared(op) || !shared(op->src[0]) || !shared(op->src[1])) {
+        GGML_LOG_ERROR("%s: expected shared Metal expert tensors\n", __func__);
+        return false;
+    }
+    ggml_custom_op_params params;
+    std::memcpy(&params, op->op_params, sizeof(params));
+    params.fun(op, 0, 1, params.userdata);
+    return true;
+}
+
+static bool ggml_backend_metal_host_expert_bridge_v1(ggml_backend_t backend, ggml_tensor * op) {
+    if (!ggml_backend_is_metal(backend) || !op || op->op != GGML_OP_CUSTOM) { return false; }
+    const auto dev = (ggml_metal_device_t) ggml_backend_get_device(backend)->context;
+    if (!ggml_metal_device_get_props(dev)->use_shared_buffers) { return false; }
+    ggml_custom_op_params params;
+    std::memcpy(&params, op->op_params, sizeof(params));
+    if (params.n_tasks != 1 || !params.fun || !op->src[0] || !op->src[1] || op->src[2]) { return false; }
+    op->op_params[GGML_MAX_OP_PARAMS / sizeof(int32_t) - 1] = GGML_METAL_HOST_EXPERT_BRIDGE;
+    ggml_metal_set_host_expert_bridge((ggml_metal_t) backend->context, ggml_backend_metal_host_expert_call);
+    return true;
+}
+
+static void ggml_backend_metal_mark_inkling_group_bank(ggml_tensor * weight) {
+    if (weight->op == GGML_OP_NONE && weight->ne[2] == 128 && ggml_is_contiguous(weight)) {
+        weight->op_params[GGML_MAX_OP_PARAMS / sizeof(int32_t) - 1] = GGML_METAL_INKLING_GROUP_BANK;
+    }
+}
+
+static ggml_tensor * ggml_backend_metal_inkling_control_v1(ggml_context * ctx, ggml_tensor * cur,
+        ggml_tensor * message, ggml_tensor * gain, ggml_tensor * forget) {
+    ggml_tensor * args[] = {cur, message, gain, forget};
+    if (cur->ne[0] != 2304 || cur->ne[1] != 4 || !ggml_is_matrix(cur)) { return nullptr; }
+    for (auto * arg : args) {
+        if (arg->type != GGML_TYPE_F32 || !ggml_are_same_shape(arg, cur) || !ggml_is_contiguous(arg)) {
+            return nullptr;
+        }
+    }
+    auto * node = ggml_custom_4d(ctx, GGML_TYPE_F32, cur->ne[0], cur->ne[1], 1, 1, args, 4,
+            +[](ggml_tensor *, int, int, void *) { GGML_ABORT("Inkling controller requires Metal"); }, 1, nullptr);
+    node->op_params[GGML_MAX_OP_PARAMS / sizeof(int32_t) - 1] = GGML_METAL_INKLING_CONTROL;
+    return node;
+}
+
+static ggml_tensor * ggml_backend_metal_inkling_situ_v1(ggml_context * ctx, ggml_tensor * gate_up,
+        float beta, float linear_beta) {
+    if (gate_up->type != GGML_TYPE_F32 || !ggml_is_contiguous(gate_up) ||
+            gate_up->ne[0] <= 0 || gate_up->ne[0] > 16384 || gate_up->ne[0] % 8 != 0 ||
+            gate_up->ne[1] <= 0 || gate_up->ne[1] > 64 || ggml_nrows(gate_up) != gate_up->ne[1] ||
+            beta <= 0.0f || linear_beta < 0.0f || !std::isfinite(beta) || !std::isfinite(linear_beta)) {
+        return nullptr;
+    }
+    ggml_tensor * args[] = {gate_up};
+    auto * node = ggml_custom_4d(ctx, GGML_TYPE_F32, gate_up->ne[0] / 2, gate_up->ne[1], 1, 1,
+            args, 1, +[](ggml_tensor *, int, int, void *) { GGML_ABORT("Inkling SiTU requires Metal"); }, 1, nullptr);
+    ggml_set_op_params_f32(node, GGML_MAX_OP_PARAMS / sizeof(int32_t) - 3, beta);
+    ggml_set_op_params_f32(node, GGML_MAX_OP_PARAMS / sizeof(int32_t) - 2, linear_beta);
+    node->op_params[GGML_MAX_OP_PARAMS / sizeof(int32_t) - 1] = GGML_METAL_INKLING_SITU;
+    return node;
+}
+
+static void ggml_backend_metal_mark_inkling_vocab_add(ggml_tensor * node) {
+    if (node->op == GGML_OP_ADD && node->type == GGML_TYPE_F32 &&
+            ggml_is_vector(node) && ggml_are_same_shape(node->src[0], node->src[1])) {
+        node->op_params[GGML_MAX_OP_PARAMS / sizeof(int32_t) - 1] = GGML_METAL_INKLING_VOCAB_ADD;
+    }
+}
+
+static ggml_tensor * ggml_backend_metal_inkling_clip_v1(ggml_context * ctx, ggml_tensor * cur,
+        ggml_tensor * scale, float threshold) {
+    if (cur->type != GGML_TYPE_F32 || !ggml_is_contiguous(cur) ||
+            (cur->ne[0] != 16 && cur->ne[0] != 128) || cur->ne[3] != 1) {
+        return nullptr;
+    }
+    if (scale && (scale->type != GGML_TYPE_F32 ||
+            !ggml_is_contiguous(scale) || scale->ne[0] != cur->ne[0] || scale->ne[1] != cur->ne[1] ||
+            scale->ne[2] != 1 || scale->ne[3] != 1)) {
+        return nullptr;
+    }
+    ggml_tensor * args[] = {cur, scale};
+    auto * node = ggml_custom_4d(ctx, GGML_TYPE_F32, cur->ne[0], cur->ne[1], cur->ne[2], 1,
+            args, scale ? 2 : 1,
+            +[](ggml_tensor *, int, int, void *) { GGML_ABORT("Inkling attention clipping requires Metal"); }, 1, nullptr);
+    ggml_set_op_params_f32(node, GGML_MAX_OP_PARAMS / sizeof(int32_t) - 2, threshold);
+    node->op_params[GGML_MAX_OP_PARAMS / sizeof(int32_t) - 1] = GGML_METAL_INKLING_CLIP;
+    return node;
+}
+
+static ggml_tensor * ggml_backend_metal_inkling_rel_mask_v1(ggml_context * ctx, ggml_tensor * table,
+        ggml_tensor * sinks, ggml_tensor * distances, ggml_tensor * causal) {
+    if (table->type != GGML_TYPE_F32 || sinks->type != GGML_TYPE_F32 || distances->type != GGML_TYPE_I32 ||
+            causal->type != GGML_TYPE_F16 || !ggml_are_same_shape(distances, causal) ||
+            !ggml_is_contiguous(table) || !ggml_is_contiguous(sinks) ||
+            !ggml_is_contiguous(distances) || !ggml_is_contiguous(causal) ||
+            causal->ne[2] != 1 || causal->ne[3] != 1 || table->ne[3] != 1 ||
+            table->ne[2] != causal->ne[1] || sinks->ne[0] != table->ne[1] ||
+            sinks->ne[1] != table->ne[2] || ggml_nrows(sinks) != sinks->ne[1]) {
+        return nullptr;
+    }
+    ggml_tensor * args[] = {table, sinks, distances, causal};
+    auto * node = ggml_custom_4d(ctx, GGML_TYPE_F16, causal->ne[0], causal->ne[1], table->ne[1], 1,
+            args, 4, +[](ggml_tensor *, int, int, void *) { GGML_ABORT("Inkling relative mask requires Metal"); }, 1, nullptr);
+    node->op_params[GGML_MAX_OP_PARAMS / sizeof(int32_t) - 1] = GGML_METAL_INKLING_REL_MASK;
+    return node;
+}
+
+static ggml_tensor * ggml_backend_metal_inkling_prefill_attention_v1(ggml_context * ctx,
+        ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * mask, float scale) {
+    if (mask->op != GGML_OP_CUSTOM ||
+            mask->op_params[GGML_MAX_OP_PARAMS / sizeof(int32_t) - 1] != GGML_METAL_INKLING_REL_MASK ||
+            q->type != GGML_TYPE_F32 || k->type != GGML_TYPE_Q4_0 || v->type != k->type ||
+            q->ne[0] != 128 || q->ne[1] != 24 || q->ne[3] != 1 || !ggml_is_contiguous(q) ||
+            k->ne[0] != 128 || k->ne[1] != 8 || k->ne[3] != 1 || !ggml_are_same_shape(k, v) ||
+            !ggml_is_contiguous_1(k) || !ggml_is_contiguous_1(v) || k->nb[0] != ggml_type_size(GGML_TYPE_Q4_0) ||
+            v->nb[0] != ggml_type_size(GGML_TYPE_Q4_0) || k->nb[1] != 4*k->nb[0] || v->nb[1] != 4*v->nb[0] ||
+            k->ne[2] != mask->ne[0] || q->ne[2] != mask->ne[1] || mask->ne[2] != q->ne[1] ||
+            k->ne[2] > 4096 || q->ne[2] > 1024 || k->ne[2] % 64 || q->ne[2] % 16) {
+        return nullptr;
+    }
+    ggml_tensor * args[] = {q, k, v, mask->src[0], mask->src[1], mask->src[2], mask->src[3]};
+    auto * node = ggml_custom_4d(ctx, GGML_TYPE_F32, q->ne[0]*q->ne[1], q->ne[2], 1, 1, args, 7,
+            +[](ggml_tensor *, int, int, void *) { GGML_ABORT("Inkling prompt attention requires Metal"); }, 1, nullptr);
+    ggml_set_op_params_f32(node, GGML_MAX_OP_PARAMS / sizeof(int32_t) - 2, scale);
+    node->op_params[GGML_MAX_OP_PARAMS / sizeof(int32_t) - 1] = GGML_METAL_INKLING_PREFILL_ATTN;
+    ggml_set_name(node, "inkling_prefill_attention");
+    return node;
+}
+
+static ggml_tensor * ggml_backend_metal_inkling_conv_residual_v1(ggml_context * ctx, ggml_tensor * cur,
+        ggml_tensor * weights, ggml_tensor * window, ggml_tensor * dynamic, float scale) {
+    if (cur->type != GGML_TYPE_F32 || weights->type != GGML_TYPE_F32 || window->type != GGML_TYPE_F32 ||
+            !ggml_is_contiguous(cur) || !ggml_is_contiguous(weights) || !ggml_is_contiguous(window) ||
+            window->ne[2] != 1 || window->ne[3] != 1 || ggml_nrows(cur) != cur->ne[1] ||
+            weights->ne[0] != 4 || ggml_nrows(weights) != cur->ne[0] ||
+            window->ne[1] != cur->ne[0] || window->ne[0] != cur->ne[1] + 3) {
+        return nullptr;
+    }
+    if (dynamic && (dynamic->type != GGML_TYPE_F32 || !ggml_is_contiguous(dynamic) ||
+            ggml_nrows(dynamic) != dynamic->ne[1] || dynamic->ne[1] != cur->ne[1] ||
+            dynamic->ne[0] <= 0 || dynamic->ne[0] % 4 != 0 || cur->ne[0] % (dynamic->ne[0] / 4) != 0)) {
+        return nullptr;
+    }
+    ggml_tensor * args[] = {cur, weights, window, dynamic};
+    auto * node = ggml_custom_4d(ctx, GGML_TYPE_F32, cur->ne[0], cur->ne[1], 1, 1,
+            args, dynamic ? 4 : 3,
+            +[](ggml_tensor *, int, int, void *) { GGML_ABORT("Inkling convolution residual requires Metal"); }, 1, nullptr);
+    ggml_set_op_params_f32(node, GGML_MAX_OP_PARAMS / sizeof(int32_t) - 2, scale);
+    node->op_params[GGML_MAX_OP_PARAMS / sizeof(int32_t) - 1] = GGML_METAL_INKLING_CONV_RESIDUAL;
+    return node;
+}
+
+// Private v1 contract: a host-visible I64 table holds pointers to leased,
+// separately allocated expert tensors. The table and every lease must outlive
+// graph completion. Only the backend interprets the address-routing marker.
+static bool ggml_backend_metal_expert_addresses_v1(ggml_tensor * op, ggml_tensor * table) {
+    if (!op || op->op != GGML_OP_MUL_MAT_ID || !table || table->type != GGML_TYPE_I64 ||
+        table->ne[0] < 1 || table->ne[0] > GGML_METAL_EXPERT_ADDRESS_LIMIT || table->ne[1] != 1 || table->ne[2] != 1 ||
+        !table->data || !ggml_backend_metal_buffer_get_host_base(table->buffer) || op->src[1]->ne[2] != 1) { return false; }
+    const auto * refs = static_cast<const uint64_t *>(table->data);
+    for (int64_t i = 0; i < table->ne[0]; ++i) {
+        const auto * tensor = reinterpret_cast<const ggml_tensor *>(uintptr_t(refs[i]));
+        if (!tensor || !tensor->buffer || !ggml_backend_buffer_is_metal(tensor->buffer) || tensor->type != op->src[0]->type || tensor->ne[2] != 1 ||
+            tensor->ne[0] != op->src[0]->ne[0] || tensor->ne[1] != op->src[0]->ne[1]) { return false; }
+    }
+    op->src[3] = table;
+    op->op_params[0] = 0x41544144;
+    return true;
+}
+
+// Mark a dedicated contiguous route copy. Scheduler copies preserve op_params.
+static bool ggml_backend_metal_route_attach(ggml_tensor * node, void * channel,
+        void (*arm)(void *, uint64_t, uint64_t, size_t), void * user, uint64_t generation) {
+    if (!node || node->op != GGML_OP_CONT || node->type != GGML_TYPE_I32 || !ggml_is_contiguous(node) ||
+        ggml_nelements(node) < 1 || ggml_nelements(node) > GGML_METAL_ROUTE_MAX_IDS || !channel || !arm) return false;
+    struct params { int32_t marker, reserved; void * channel; decltype(arm) callback; void * user; uint64_t generation; };
+    static_assert(sizeof(params) <= GGML_MAX_OP_PARAMS, "route marker must fit op_params");
+    const params p{GGML_METAL_ROUTE_MARKER, 0, channel, arm, user, generation};
+    memcpy(node->op_params, &p, sizeof(p));
+    return true;
+}
+static void * ggml_backend_metal_route_create(ggml_backend_t backend) {
+    return ggml_backend_is_metal(backend) ? ggml_metal_route_create(ggml_backend_get_device(backend)->context) : nullptr;
+}
+static const ggml_metal_route_api route_api = {
+    65536, ggml_backend_metal_route_create, ggml_metal_route_destroy,
+    ggml_backend_metal_route_attach, ggml_metal_route_read,
+};
+
 static void * ggml_backend_metal_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+    if (strcmp(name, "ggml_backend_metal_window_append") == 0) {
+        return (void *) +[](ggml_backend_t backend, ggml_cgraph * graph) {
+            return ggml_metal_window_append((ggml_metal_t) backend->context, graph);
+        };
+    }
+    if (strcmp(name, "ggml_backend_metal_window_flush") == 0) {
+        return (void *) +[](ggml_backend_t backend, uint64_t * submissions) {
+            return ggml_metal_window_flush((ggml_metal_t) backend->context, submissions);
+        };
+    }
+    if (strcmp(name, "ggml_backend_metal_route_publication_v1") == 0) {
+        return (void *) &route_api;
+    }
+    if (strcmp(name, "ggml_backend_metal_expert_addresses_v1") == 0) {
+        return (void *) ggml_backend_metal_expert_addresses_v1;
+    }
+    if (strcmp(name, "ggml_backend_metal_host_expert_bridge_v1") == 0) {
+        return (void *) ggml_backend_metal_host_expert_bridge_v1;
+    }
+    if (strcmp(name, "ggml_backend_metal_inkling_prefill_attention_v1") == 0) {
+        return (void *) ggml_backend_metal_inkling_prefill_attention_v1;
+    }
+    if (strcmp(name, "ggml_backend_metal_inkling_rel_mask_v1") == 0) {
+        return (void *) ggml_backend_metal_inkling_rel_mask_v1;
+    }
+    if (strcmp(name, "ggml_backend_metal_mark_inkling_vocab_add") == 0) {
+        return (void *) ggml_backend_metal_mark_inkling_vocab_add;
+    }
+    if (strcmp(name, "ggml_backend_metal_inkling_clip_v1") == 0) {
+        return (void *) ggml_backend_metal_inkling_clip_v1;
+    }
+    if (strcmp(name, "ggml_backend_metal_mark_inkling_group_bank") == 0) {
+        return (void *) ggml_backend_metal_mark_inkling_group_bank;
+    }
+    if (strcmp(name, "ggml_backend_metal_inkling_control_v1") == 0) {
+        return (void *) ggml_backend_metal_inkling_control_v1;
+    }
+    if (strcmp(name, "ggml_backend_metal_inkling_situ_v1") == 0) {
+        return (void *) ggml_backend_metal_inkling_situ_v1;
+    }
+    if (strcmp(name, "ggml_backend_metal_inkling_conv_residual_v1") == 0) {
+        return (void *) ggml_backend_metal_inkling_conv_residual_v1;
+    }
+    if (strcmp(name, "ggml_backend_metal_host_expert_window_active_v1") == 0) {
+        return (void *) +[](ggml_backend_t backend) {
+            return ggml_metal_host_expert_window_active((ggml_metal_t) backend->context);
+        };
+    }
+    if (strcmp(name, "ggml_backend_metal_host_expert_window_append_v1") == 0) {
+        return (void *) +[](ggml_backend_t backend, ggml_cgraph * graph, void (*release)(void *), void * user) {
+            return ggml_metal_host_expert_window_append((ggml_metal_t) backend->context, graph, release, user);
+        };
+    }
+    if (strcmp(name, "ggml_backend_metal_compute_graph_prefix") == 0) {
+        return (void *) ggml_backend_metal_compute_graph_prefix;
+    }
+    if (strcmp(name, "ggml_backend_metal_wait_graph_prefix") == 0) {
+        return (void *) ggml_backend_metal_wait_graph_prefix;
+    }
+    if (strcmp(name, "ggml_backend_metal_prepare_single_expert") == 0) {
+        return (void *) ggml_backend_metal_prepare_single_expert;
+    }
+    if (strcmp(name, "ggml_backend_metal_buffer_get_host_base") == 0) {
+        return (void *) ggml_backend_metal_buffer_get_host_base;
+    }
+    if (strcmp(name, "ggml_backend_metal_last_graph_timing") == 0) {
+        return (void *) ggml_backend_metal_last_graph_timing;
+    }
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_metal_get_features;
     }
@@ -923,6 +1331,29 @@ static void * ggml_backend_metal_get_proc_address(ggml_backend_reg_t reg, const 
     }
     if (strcmp(name, "ggml_backend_metal_tuning_device_token") == 0) {
         return (void *)ggml_backend_metal_tuning_device_token;
+    }
+    // generic fusion debugging API (ad-hoc proc-address mechanism, not part of the official
+    // ggml backend interface yet; a backend that adopts it exports these exact names)
+    if (strcmp(name, "ggml_backend_fusion_get") == 0) {
+        return (void *)ggml_backend_metal_fusion_get;
+    }
+    if (strcmp(name, "ggml_backend_fusion_stats_init") == 0) {
+        return (void *)ggml_backend_metal_fusion_stats_init;
+    }
+    if (strcmp(name, "ggml_backend_fusion_stats_reset") == 0) {
+        return (void *)ggml_backend_metal_fusion_stats_reset;
+    }
+    if (strcmp(name, "ggml_backend_fusion_stats_get") == 0) {
+        return (void *)ggml_backend_metal_fusion_stats_get;
+    }
+    if (strcmp(name, "ggml_backend_fusion_set_enabled") == 0) {
+        return (void *)ggml_backend_metal_fusion_set_enabled;
+    }
+    if (strcmp(name, "ggml_backend_metal_create_expert_buffer_type") == 0) {
+        return (void *) ggml_backend_metal_create_expert_buffer_type;
+    }
+    if (strcmp(name, "ggml_backend_metal_free_expert_buffer_type") == 0) {
+        return (void *) ggml_backend_metal_free_expert_buffer_type;
     }
 
     return NULL;

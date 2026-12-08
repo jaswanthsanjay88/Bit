@@ -36,7 +36,7 @@ export const DeviceRequirements: React.FC = () => {
 
               <div className="space-y-3 mb-8">
                 <span className="text-xs text-zinc-500 uppercase tracking-wider block font-medium">Recommended Models</span>
-                {['Qwen 3.5 0.8B (Q4_K_M)', 'LFM2 350M (Ultra Fast)', 'Sherpa-ONNX Whisper Tiny'].map((m, i) => (
+                {['Qwen 3.5 0.8B (Q4_K_M)', 'Bonsai 1.7B (1-bit Q1_0)', 'LFM3 1.7B · Sherpa-ONNX'].map((m, i) => (
                   <div key={i} className="flex items-center gap-2 text-sm text-zinc-300">
                     <Check className="w-4 h-4 text-zinc-500 shrink-0" />
                     <span>{m}</span>

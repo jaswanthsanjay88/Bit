@@ -104,6 +104,11 @@
 -keep @androidx.compose.runtime.Immutable class * { *; }
 
 # -- Hilt/Dagger --
+-keep @dagger.hilt.android.HiltAndroidApp class * { *; }
+-keep class com.bit.Hilt_* { *; }
+-keep class com.bit.NVApplication { *; }
+-keep class com.bit.NVApplication_HiltComponents** { *; }
+-keep class com.bit.DaggerNVApplication_HiltComponents** { *; }
 -keep class dagger.** { *; }
 -keep class javax.inject.** { *; }
 -keep class * extends dagger.hilt.internal.GeneratedComponent { *; }
@@ -355,6 +360,7 @@
 }
 
 # -- General Android --
+-keep public class * extends android.app.Application { *; }
 -keep public class * extends android.app.Activity
 -keep public class * extends android.app.Service
 -keep public class * extends android.content.BroadcastReceiver

@@ -37,7 +37,7 @@ class OnboardingEssentialsGatingTest {
     @Test
     fun recommendedOfflineModel_matchesDeviceRamAndDisplaysFitsYourPhone() {
         val compact = OnboardingUiState(totalRamGb = 4.0f).recommendedOfflineModel
-        assertEquals("liquid-lfm2-350m", compact.id)
+        assertEquals("bonsai-1.7b-q1_0", compact.id)
         assertEquals("Fits your phone", compact.desc)
 
         val mid = OnboardingUiState(totalRamGb = 8.0f).recommendedOfflineModel
@@ -45,7 +45,7 @@ class OnboardingEssentialsGatingTest {
         assertEquals("Fits your phone", mid.desc)
 
         val high = OnboardingUiState(totalRamGb = 12.0f).recommendedOfflineModel
-        assertEquals("qwen2.5-1.5b-q4km", high.id)
+        assertEquals("lfm3-1.7b-q4km", high.id)
         assertEquals("Fits your phone", high.desc)
     }
 

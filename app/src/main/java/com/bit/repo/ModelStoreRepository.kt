@@ -28,8 +28,8 @@ data class ModelStoreCache(
     val cacheVersion: Int = 0
 ) {
     companion object {
-        // Bump this when filtering logic changes to auto-invalidate stale caches
-        const val CURRENT_VERSION = 8
+        // Bump this when filtering or curated catalog changes to auto-invalidate stale caches
+        const val CURRENT_VERSION = 10
     }
 }
 
@@ -142,6 +142,24 @@ class ModelStoreRepository(private val context: Context) {
         private const val CURATED_API_URL = "https://bit.jaswanthsanjay.me/api/models.json"
         private const val CURATED_API_RAW_URL = "https://raw.githubusercontent.com/jaswanthsanjay88/Bit_Android/master/site/api/models.json"
         private const val CURATED_API_ALT_URL = "https://bit.jaswanthsanjay.me/api/models"
+
+        internal val LEGACY_CURATED_IDS = setOf(
+            "lfm2-350m-q8",
+            "lfm2-vl-450m-q8",
+            "gemma-2-2b-it-q4km",
+            "qwen2.5-0.5b-q4km"
+        )
+
+        fun mergeCuratedCatalog(
+            builtIn: List<HuggingFaceModel>,
+            remote: List<HuggingFaceModel>?
+        ): List<HuggingFaceModel> {
+            val builtInIds = builtIn.map { it.id }.toSet()
+            val remoteExtras = remote.orEmpty().filter { m ->
+                m.id !in LEGACY_CURATED_IDS && m.id !in builtInIds
+            }
+            return (builtIn + remoteExtras).distinctBy { it.id }
+        }
     }
 
     suspend fun fetchCuratedModels(forceRefresh: Boolean = false): Result<List<HuggingFaceModel>> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -150,7 +168,11 @@ class ModelStoreRepository(private val context: Context) {
         }
 
         val networkModels = fetchCuratedModelsFromNetwork()
-        val models = networkModels ?: loadCuratedDiskCache() ?: getBuiltInCuratedModels()
+        val cachedFallback = loadCuratedDiskCache()
+        val models = mergeCuratedCatalog(
+            builtIn = getBuiltInCuratedModels(),
+            remote = networkModels ?: cachedFallback
+        )
 
         if (models.isNotEmpty()) {
             try { 
@@ -269,41 +291,100 @@ class ModelStoreRepository(private val context: Context) {
                 tags = listOf("Chat", "Tool Calling", "Tested")
             ),
             HuggingFaceModel(
-                id = "lfm2-350m-q8",
-                name = "LFM2 350M",
-                description = "Ultra-fast tiny model from Liquid AI. Instant responses, runs on any device.",
-                fileUri = "https://huggingface.co/LiquidAI/LFM2-350M-GGUF/resolve/main/LFM2-350M-Q8_0.gguf",
-                approximateSize = "400 MB",
+                id = "lfm3-1.7b-q4km",
+                name = "LFM3 1.7B",
+                description = "Next-gen Liquid AI Foundation Model 3 (1.7B). High-speed on-device reasoning and low latency.",
+                fileUri = "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf",
+                approximateSize = "1.0 GB",
+                modelType = ModelType.GGUF,
+                isZip = false,
+                runOnCpu = false,
+                minRamGb = 4,
+                sizeBytes = 1099627808L,
+                icon = "liquid",
+                iconUrl = "https://unpkg.com/@lobehub/icons-static-png@1.95.0/dark/liquid.png",
+                tags = listOf("Chat", "LFM3", "Ultra Fast", "Latest")
+            ),
+            HuggingFaceModel(
+                id = "lfm3-vl-2b-q4km",
+                name = "LFM3-VL 2B",
+                description = "Liquid AI LFM3 Vision-Language model with mmproj vision encoder for fast multimodal mobile chat.",
+                fileUri = "https://huggingface.co/LiquidAI/LFM3-VL-2B-GGUF/resolve/main/LFM3-VL-2B-Q4_K_M.gguf",
+                projectorUrl = "https://huggingface.co/LiquidAI/LFM3-VL-2B-GGUF/resolve/main/mmproj-LFM3-VL-2B-Q8_0.gguf",
+                approximateSize = "1.2 GB",
+                modelType = ModelType.VLM,
+                isZip = false,
+                runOnCpu = false,
+                minRamGb = 4,
+                sizeBytes = 1302659680L,
+                icon = "liquid",
+                iconUrl = "https://unpkg.com/@lobehub/icons-static-png@1.95.0/dark/liquid.png",
+                tags = listOf("Vision", "Multimodal", "LFM3", "Latest")
+            ),
+            HuggingFaceModel(
+                id = "lfm2.5-1.2b-instruct-q4km",
+                name = "LFM2.5 1.2B Instruct",
+                description = "Compact Liquid AI 2.5 Instruct model (730 MB). Blazing fast token generation on mid/low-RAM phones.",
+                fileUri = "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+                approximateSize = "700 MB",
                 modelType = ModelType.GGUF,
                 isZip = false,
                 runOnCpu = false,
                 minRamGb = 3,
-                sizeBytes = 419430400L,
+                sizeBytes = 730895168L,
                 icon = "liquid",
                 iconUrl = "https://unpkg.com/@lobehub/icons-static-png@1.95.0/dark/liquid.png",
-                tags = listOf("Chat", "Tested", "Ultra Fast")
+                tags = listOf("Chat", "LFM2.5", "Ultra Fast", "Latest")
             ),
             HuggingFaceModel(
-                id = "lfm2-vl-450m-q8",
-                name = "LFM2-VL 450M",
-                description = "Ultra-fast Vision-Language Model from Liquid AI. Multimodal image + text chat for mobile.",
-                fileUri = "https://huggingface.co/LiquidAI/LFM2-VL-450M-GGUF/resolve/main/LFM2-VL-450M-Q8_0.gguf",
-                projectorUrl = "https://huggingface.co/LiquidAI/LFM2-VL-450M-GGUF/resolve/main/mmproj-LFM2-VL-450M-Q8_0.gguf",
-                approximateSize = "520 MB",
-                modelType = ModelType.VLM,
+                id = "lfm2.5-1.2b-thinking-q4km",
+                name = "LFM2.5 1.2B Thinking",
+                description = "Reasoning-tuned Liquid AI 2.5 Thinking model for step-by-step problem solving on-device.",
+                fileUri = "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Thinking-GGUF/resolve/main/LFM2.5-1.2B-Thinking-Q4_K_M.gguf",
+                approximateSize = "700 MB",
+                modelType = ModelType.GGUF,
                 isZip = false,
                 runOnCpu = false,
                 minRamGb = 3,
-                sizeBytes = 545259520L,
+                sizeBytes = 730899072L,
                 icon = "liquid",
                 iconUrl = "https://unpkg.com/@lobehub/icons-static-png@1.95.0/dark/liquid.png",
-                tags = listOf("Vision", "Multimodal", "Ultra Fast", "Tested")
+                tags = listOf("Reasoning", "LFM2.5", "Ultra Fast", "Latest")
             ),
-
+            HuggingFaceModel(
+                id = "bonsai-1.7b-q1_0",
+                name = "Bonsai 1.7B (1-bit)",
+                description = "PrismML ultra-compact 1-bit quantized Q1_0 model (237 MB). Extreme efficiency on low-RAM phones.",
+                fileUri = "https://huggingface.co/prism-ml/Bonsai-1.7B-gguf/resolve/main/Bonsai-1.7B-Q1_0.gguf",
+                approximateSize = "237 MB",
+                modelType = ModelType.GGUF,
+                isZip = false,
+                runOnCpu = false,
+                minRamGb = 2,
+                sizeBytes = 248302272L,
+                icon = "qwen",
+                iconUrl = "https://unpkg.com/@lobehub/icons-static-png@1.95.0/dark/qwen.png",
+                tags = listOf("1-Bit", "Ultra Compact", "Ultra Fast")
+            ),
+            HuggingFaceModel(
+                id = "bonsai-8b-q1_0",
+                name = "Bonsai 8B (1-bit)",
+                description = "8B intelligence in ~1.1 GB using PrismML Q1_0 1-bit quantization powered by TurboQuant engine.",
+                fileUri = "https://huggingface.co/prism-ml/Bonsai-8B-gguf/resolve/main/Bonsai-8B-Q1_0.gguf",
+                approximateSize = "1.1 GB",
+                modelType = ModelType.GGUF,
+                isZip = false,
+                runOnCpu = false,
+                minRamGb = 4,
+                sizeBytes = 1158654496L,
+                icon = "qwen",
+                iconUrl = "https://unpkg.com/@lobehub/icons-static-png@1.95.0/dark/qwen.png",
+                tags = listOf("1-Bit", "8B-Class", "High Quality")
+            ),
             HuggingFaceModel(
                 id = "smolvlm-256m-q8",
                 name = "SmolVLM 256M (Q8_0 Vision)",
-                description = "Higher precision Q8_0 Vision-Language Model from HuggingFace. Higher accuracy multimodal chat.",
+                description = "Tiny Vision-Language Model from HuggingFace for ultra-low RAM multimodal chat.",
                 fileUri = "https://huggingface.co/ggml-org/SmolVLM-256M-Instruct-GGUF/resolve/main/SmolVLM-256M-Instruct-Q8_0.gguf",
                 projectorUrl = "https://huggingface.co/ggml-org/SmolVLM-256M-Instruct-GGUF/resolve/main/mmproj-SmolVLM-256M-Instruct-Q8_0.gguf",
                 approximateSize = "270 MB",
@@ -314,27 +395,12 @@ class ModelStoreRepository(private val context: Context) {
                 sizeBytes = 283115520L,
                 icon = "huggingface",
                 iconUrl = "https://unpkg.com/@lobehub/icons-static-png@1.95.0/dark/huggingface.png",
-                tags = listOf("Vision", "Multimodal", "High Quality", "Tested")
-            ),
-            HuggingFaceModel(
-                id = "qwen2.5-0.5b-q4km",
-                name = "Qwen 3 0.6B",
-                description = "Ultra-lightweight fast Qwen model. High token output speed on any Android device.",
-                fileUri = "https://huggingface.co/unsloth/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf",
-                approximateSize = "380 MB",
-                modelType = ModelType.GGUF,
-                isZip = false,
-                runOnCpu = false,
-                minRamGb = 2,
-                sizeBytes = 398458880L,
-                icon = "qwen",
-                iconUrl = "https://unpkg.com/@lobehub/icons-static-png@1.95.0/dark/qwen.png",
-                tags = listOf("Chat", "Tool Calling", "Ultra Fast", "Tested")
+                tags = listOf("Vision", "Multimodal", "Compact")
             ),
             HuggingFaceModel(
                 id = "gemma-3-1b-it-q4km",
                 name = "Gemma 3 1B IT",
-                description = "Google's lightweight Gemma 3 1B Instruct model. Exceptional quality for mobile tasks.",
+                description = "Google's lightweight Gemma 3 1B Instruct model. Crisp speed and quality on 4GB+ devices.",
                 fileUri = "https://huggingface.co/unsloth/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf",
                 approximateSize = "800 MB",
                 modelType = ModelType.GGUF,
@@ -344,22 +410,37 @@ class ModelStoreRepository(private val context: Context) {
                 sizeBytes = 838860800L,
                 icon = "gemma",
                 iconUrl = "https://unpkg.com/@lobehub/icons-static-png@1.95.0/dark/gemma.png",
-                tags = listOf("Chat", "Google", "Tested")
+                tags = listOf("Chat", "Google", "Compact")
             ),
             HuggingFaceModel(
-                id = "gemma-2-2b-it-q4km",
-                name = "Gemma 2 2B IT",
-                description = "Google's Gemma 2 2B Instruct model. Excellent reasoning and task completion on Android.",
-                fileUri = "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf",
-                approximateSize = "1.6 GB",
+                id = "gemma-4-e2b-it-q4km",
+                name = "Gemma 4 E2B IT",
+                description = "Google Gemma 4 Edge 2B Instruct model with TurboQuant KV cache support for modern Android flagships.",
+                fileUri = "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf",
+                approximateSize = "2.9 GB",
                 modelType = ModelType.GGUF,
                 isZip = false,
                 runOnCpu = false,
-                minRamGb = 4,
-                sizeBytes = 1717986918L,
+                minRamGb = 6,
+                sizeBytes = 3106738272L,
                 icon = "gemma",
                 iconUrl = "https://unpkg.com/@lobehub/icons-static-png@1.95.0/dark/gemma.png",
-                tags = listOf("Chat", "Google", "Tested")
+                tags = listOf("Chat", "Google", "Gemma 4", "Latest")
+            ),
+            HuggingFaceModel(
+                id = "gemma-4-e4b-it-q4km",
+                name = "Gemma 4 E4B IT",
+                description = "Google Gemma 4 Edge 4B Instruct model. High-accuracy mobile reasoning on 8GB+ RAM phones.",
+                fileUri = "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf",
+                approximateSize = "4.6 GB",
+                modelType = ModelType.GGUF,
+                isZip = false,
+                runOnCpu = false,
+                minRamGb = 8,
+                sizeBytes = 4977171584L,
+                icon = "gemma",
+                iconUrl = "https://unpkg.com/@lobehub/icons-static-png@1.95.0/dark/gemma.png",
+                tags = listOf("Chat", "Google", "Gemma 4", "High Quality")
             ),
             HuggingFaceModel(
                 id = "sd-cpu-sd15",
@@ -600,8 +681,13 @@ class ModelStoreRepository(private val context: Context) {
         return try {
             if (!curatedCacheFile.exists()) return null
             val body = curatedCacheFile.readText()
-            val models = parseCuratedJson(body)
-            models.ifEmpty { null }
+            val cache = runCatching { json.decodeFromString<ModelStoreCache>(body) }.getOrNull()
+            if (cache == null || cache.cacheVersion < ModelStoreCache.CURRENT_VERSION) {
+                // Invalidate legacy pre-v10 or unversioned raw curated cache immediately
+                curatedCacheFile.delete()
+                return null
+            }
+            cache.models.filter { it.id !in LEGACY_CURATED_IDS }.ifEmpty { null }
         } catch (e: Exception) {
             Log.e("ModelStoreRepository", "Failed to load curated cache", e)
             null

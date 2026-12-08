@@ -882,58 +882,6 @@ internal fun BottomBar(
         visualTransformation = slashVisualTransformation,
         topBanners = {
             val reduceMotionBanners = com.bit.ui.motion.LocalBitMotionPolicy.current.reduceMotion
-            val pixelBoardConfig by chatViewModel.pixelBoardSettings.collectAsStateWithLifecycle()
-            val isRamblerPolishing by chatViewModel.isRamblerPolishing.collectAsStateWithLifecycle()
-
-            AnimatedVisibility(
-                visible = pixelBoardConfig.ramblerEnabled &&
-                    pixelBoardConfig.showTypedPolishButton &&
-                    value.trim().length >= 8 &&
-                    !isRunActive,
-                enter = if (reduceMotionBanners) EnterTransition.None else fadeIn(tween(150)) + expandVertically(),
-                exit = if (reduceMotionBanners) ExitTransition.None else fadeOut(tween(120)) + shrinkVertically()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    Surface(
-                        onClick = {
-                            if (!isRamblerPolishing) {
-                                chatViewModel.polishTypedDraftWithRambler()
-                            }
-                        },
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (isRamblerPolishing) {
-                                androidx.compose.material3.CircularProgressIndicator(
-                                    modifier = Modifier.size(12.dp),
-                                    strokeWidth = 1.6.dp
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = TnIcons.Sparkles,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                            Text(
-                                text = if (isRamblerPolishing) "Polishing…" else "Rambler · ${pixelBoardConfig.writingTone.label}",
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                    }
-                }
-            }
 
             AnimatedVisibility(
                 visible = showOfflineNoticeBanner && isOfflineOnly,

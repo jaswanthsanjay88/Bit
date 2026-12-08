@@ -7,6 +7,43 @@ import java.io.File
  */
 object ShellSafetyPolicy {
 
+    const val FILE_WRITE_GROUP_GRANT_KEY = "tool:file_write"
+
+    private val FILE_WRITE_EDIT_TOOLS = setOf(
+        "write_file", "workspace_write_file", "create_file",
+        "edit_file", "workspace_edit_file", "str_replace_editor",
+        "multi_edit", "edit_file_slice", "batch_edit",
+        "apply_patch", "patch", "create_dir", "create_folder",
+        "move_file", "rename_file"
+    )
+
+    fun canonicalToolName(toolName: String): String = when (toolName.lowercase().trim()) {
+        "workspace_shell", "shell", "bash", "proot_exec", "terminal_exec", "run_command" -> "shell"
+        "workspace_write_file", "create_file", "write_file" -> "write_file"
+        "workspace_edit_file", "str_replace_editor", "edit_file" -> "edit_file"
+        "edit_file_slice", "batch_edit", "multi_edit" -> "multi_edit"
+        "patch", "apply_patch" -> "apply_patch"
+        "create_folder", "create_dir" -> "create_dir"
+        "rename_file", "move_file" -> "move_file"
+        "workspace_read_file", "read_slice", "read_file" -> "read_file"
+        else -> toolName.lowercase().trim()
+    }
+
+    fun isFileWriteOrEditTool(toolName: String): Boolean =
+        toolName.lowercase().trim() in FILE_WRITE_EDIT_TOOLS
+
+    /**
+     * Checks if a command string starts with an approved command prefix on a word boundary.
+     */
+    fun matchesAllowedPrefix(command: String, prefix: String): Boolean {
+        val trimmedCmd = command.trim()
+        val trimmedPrefix = prefix.trim()
+        if (trimmedCmd.isEmpty() || trimmedPrefix.isEmpty()) return false
+        return trimmedCmd == trimmedPrefix ||
+            trimmedCmd.startsWith("$trimmedPrefix ") ||
+            trimmedCmd.startsWith("$trimmedPrefix\t")
+    }
+
     private val BANNED_ALWAYS_TOKENS = setOf(
         "rm", "rmdir", "chmod", "chown", "sudo", "dd", "mkfs"
     )
