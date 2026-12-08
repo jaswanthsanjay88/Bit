@@ -79,4 +79,8 @@
 -keep interface com.dark.gguf_lib.BitNetHardwareProbe { *; }
 -keep class com.dark.gguf_lib.DefaultBitNetHardwareProbe { *; }
 -keep enum com.dark.gguf_lib.GgmlQuantType { *; }
+-keep class com.dark.gguf_lib.Edge0Bridge {
+    native <methods>;
+    public <methods>;
+}
 
