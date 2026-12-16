@@ -164,6 +164,18 @@ class AppSettingsDataStore(private val context: Context) {
         private val ALLOW_SCREENSHOTS = booleanPreferencesKey("privacy_allow_screenshots")
         private val APP_LOCK_ENABLED = booleanPreferencesKey("privacy_app_lock_enabled")
         private val APP_LOCK_TIMEOUT_MINUTES = androidx.datastore.preferences.core.intPreferencesKey("privacy_app_lock_timeout_min")
+        private val STT_ENGINE_MODE = stringPreferencesKey("stt_engine_mode")
+        private val STT_KEYWORDS = stringPreferencesKey("stt_keywords")
+    }
+
+    enum class SttEngineMode(val title: String, val subtitle: String) {
+        CACTUS_WHISTLE("Cactus Whistle", "On-device 16.9 MB multilingual model"),
+        SYSTEM_DEFAULT("System default", "Device built-in speech recognizer");
+
+        companion object {
+            fun fromString(raw: String?): SttEngineMode =
+                entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: CACTUS_WHISTLE
+        }
     }
 
     data class NetworkProxySettings(
@@ -315,11 +327,29 @@ class AppSettingsDataStore(private val context: Context) {
     }
 
     val sttLanguage: Flow<String> = context.appSettingsDataStore.data.map { prefs ->
-        prefs[STT_LANGUAGE] ?: "en"
+        com.bit.stt.CactusSttEngine.normalizeLanguage(prefs[STT_LANGUAGE] ?: "auto")
     }
 
     suspend fun updateSttLanguage(language: String) {
-        context.appSettingsDataStore.edit { it[STT_LANGUAGE] = language }
+        context.appSettingsDataStore.edit {
+            it[STT_LANGUAGE] = com.bit.stt.CactusSttEngine.normalizeLanguage(language)
+        }
+    }
+
+    val sttEngineMode: Flow<SttEngineMode> = context.appSettingsDataStore.data.map { prefs ->
+        SttEngineMode.fromString(prefs[STT_ENGINE_MODE])
+    }
+
+    suspend fun updateSttEngineMode(mode: SttEngineMode) {
+        context.appSettingsDataStore.edit { it[STT_ENGINE_MODE] = mode.name }
+    }
+
+    val sttKeywords: Flow<String> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[STT_KEYWORDS] ?: ""
+    }
+
+    suspend fun updateSttKeywords(keywords: String) {
+        context.appSettingsDataStore.edit { it[STT_KEYWORDS] = keywords.trim().take(240) }
     }
 
     val speedModeEnabled: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
@@ -593,8 +623,8 @@ class AppSettingsDataStore(private val context: Context) {
     }
 
     val performanceMode: Flow<PerformanceMode> = context.appSettingsDataStore.data.map { prefs ->
-        val name = prefs[PERFORMANCE_MODE] ?: PerformanceMode.BALANCED.name
-        try { PerformanceMode.valueOf(name) } catch (_: Exception) { PerformanceMode.BALANCED }
+        val name = prefs[PERFORMANCE_MODE] ?: PerformanceMode.PERFORMANCE.name
+        try { PerformanceMode.valueOf(name) } catch (_: Exception) { PerformanceMode.PERFORMANCE }
     }
 
     suspend fun savePerformanceMode(mode: PerformanceMode) {
@@ -833,11 +863,29 @@ class AppSettingsDataStore(private val context: Context) {
     }
 
     suspend fun saveDesignStyle(style: com.bit.ui.theme.DesignStyle) {
-        context.appSettingsDataStore.edit { it[DESIGN_STYLE] = style.name }
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[DESIGN_STYLE] = style.name
+            val curMotion = com.bit.ui.theme.MotionLevel.fromString(prefs[MOTION_LEVEL])
+                ?: com.bit.ui.theme.MotionLevel.SYSTEM
+            prefs[GLASS_EFFECT_MODE] = when {
+                style == com.bit.ui.theme.DesignStyle.MATERIAL -> com.bit.ui.theme.GlassEffectMode.OFF.name
+                curMotion == com.bit.ui.theme.MotionLevel.REDUCED -> com.bit.ui.theme.GlassEffectMode.REDUCED.name
+                else -> com.bit.ui.theme.GlassEffectMode.ON.name
+            }
+        }
     }
 
     suspend fun saveMotionLevel(level: com.bit.ui.theme.MotionLevel) {
-        context.appSettingsDataStore.edit { it[MOTION_LEVEL] = level.name }
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[MOTION_LEVEL] = level.name
+            val curStyle = com.bit.ui.theme.DesignStyle.fromString(prefs[DESIGN_STYLE])
+                ?: com.bit.ui.theme.DesignStyle.LIQUID_GLASS
+            prefs[GLASS_EFFECT_MODE] = when {
+                curStyle == com.bit.ui.theme.DesignStyle.MATERIAL -> com.bit.ui.theme.GlassEffectMode.OFF.name
+                level == com.bit.ui.theme.MotionLevel.REDUCED -> com.bit.ui.theme.GlassEffectMode.REDUCED.name
+                else -> com.bit.ui.theme.GlassEffectMode.ON.name
+            }
+        }
     }
 
     suspend fun saveCustomPalettes(palettes: List<com.bit.ui.theme.CustomPalette>) {

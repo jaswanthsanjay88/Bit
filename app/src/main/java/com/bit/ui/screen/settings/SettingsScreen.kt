@@ -107,7 +107,7 @@ import com.bit.ui.motion.LocalBitMotionPolicy
 import com.bit.ui.theme.Glass
 import com.bit.ui.theme.GlassEffectMode
 import com.bit.viewmodel.SettingsViewModel
-import com.bit.stt.SherpaSTTEngine
+import com.bit.stt.CactusSttEngine
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -337,10 +337,14 @@ fun SettingsScreen(
         }
     }
 
-    val hasSttModel = remember(context) { SherpaSTTEngine.hasModelFiles(context) }
+    val sttFilesVersion by viewModel.sttFilesVersion.collectAsStateWithLifecycle()
+    val ttsDownloadStates by viewModel.ttsDownloadStates.collectAsStateWithLifecycle()
+    val installedModels by viewModel.installedModels.collectAsStateWithLifecycle(initialValue = emptyList())
+    val hasSttModel = remember(context, sttFilesVersion, ttsDownloadStates, installedModels) {
+        CactusSttEngine.hasModelFiles(context)
+    }
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
 
-    val installedModels by viewModel.installedModels.collectAsStateWithLifecycle(initialValue = emptyList())
     val hasOfflineModel = remember(installedModels) {
         installedModels.any {
             it.providerType == com.bit.models.enums.ProviderType.GGUF ||
@@ -395,13 +399,14 @@ fun SettingsScreen(
     val ttsSettings by viewModel.ttsSettings.collectAsStateWithLifecycle()
     val ttsModelLoaded by viewModel.ttsModelLoaded.collectAsStateWithLifecycle()
     val ttsVoices by viewModel.ttsAvailableVoices.collectAsStateWithLifecycle()
-    val ttsDownloadStates by viewModel.ttsDownloadStates.collectAsStateWithLifecycle()
     val installedTtsModelId by viewModel.installedTtsModelId.collectAsStateWithLifecycle(initialValue = null)
     val installedTtsModelIds by viewModel.installedTtsModelIds.collectAsStateWithLifecycle(initialValue = emptyList())
 
     // STT Settings State
     val sttThreads by viewModel.sttThreads.collectAsStateWithLifecycle()
     val sttLanguage by viewModel.sttLanguage.collectAsStateWithLifecycle()
+    val sttEngineMode by viewModel.sttEngineMode.collectAsStateWithLifecycle()
+    val sttKeywords by viewModel.sttKeywords.collectAsStateWithLifecycle()
 
     // Auto-load TTS after download succeeds
     LaunchedEffect(ttsDownloadStates) {
@@ -578,12 +583,15 @@ fun SettingsScreen(
         ) {
             var expandedTwoPane by remember { mutableStateOf(false) }
 
+            val useSettingsBackdrop = resolveEffectiveGlassMode() != GlassEffectMode.OFF &&
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+
             // Layer 1 (recorded into settingsBackdrop — contains NO GlassSurface sampling settingsBackdrop)
             androidx.compose.runtime.CompositionLocalProvider(com.bit.ui.components.LocalBackdrop provides null) {
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
-                        .layerBackdrop(settingsBackdrop)
+                        .then(if (useSettingsBackdrop) Modifier.layerBackdrop(settingsBackdrop) else Modifier)
                         .background(MaterialTheme.colorScheme.background)
                 ) {
                 val isExpandedTwoPane = maxWidth >= 840.dp && selectedCategory != "workspaces"
@@ -613,6 +621,7 @@ fun SettingsScreen(
                             mcpHasServers = mcpServers.isNotEmpty(),
                             isIgnoringBattery = isIgnoringBattery,
                             appearanceTrailing = appearanceTrailing,
+                            performanceMode = performanceMode,
                             appVersion = viewModel.appVersion,
                             highlightedSettingId = highlightedSettingId,
                             dashboardListState = dashboardListState,
@@ -693,6 +702,7 @@ fun SettingsScreen(
                                     onNavigateToModelStore = onNavigateToModelStore,
                                     onTriggerCredits = { showCredits = true },
                                     onReplayWelcome = onReplayWelcome,
+                                    onCheckForUpdates = onCheckForUpdates,
                                     installedModels = installedModels,
                                     hardwareTuningEnabled = hardwareTuningEnabled,
                                     hardwareProfile = hardwareProfile,
@@ -715,7 +725,9 @@ fun SettingsScreen(
                                     voices = voices,
                                     hasSttModel = hasSttModel,
                                     sttThreads = sttThreads,
-                                    sttLanguage = sttLanguage
+                                    sttLanguage = sttLanguage,
+                                    sttEngineMode = sttEngineMode,
+                                    sttKeywords = sttKeywords
                                 )
                             }
                         }
@@ -759,6 +771,7 @@ fun SettingsScreen(
                                 mcpHasServers = mcpServers.isNotEmpty(),
                                 isIgnoringBattery = isIgnoringBattery,
                                 appearanceTrailing = appearanceTrailing,
+                                performanceMode = performanceMode,
                                 appVersion = viewModel.appVersion,
                                 highlightedSettingId = highlightedSettingId,
                                 dashboardListState = dashboardListState,
@@ -822,6 +835,7 @@ fun SettingsScreen(
                                 onNavigateToModelStore = onNavigateToModelStore,
                                 onTriggerCredits = { showCredits = true },
                                 onReplayWelcome = onReplayWelcome,
+                                onCheckForUpdates = onCheckForUpdates,
                                 installedModels = installedModels,
                                 hardwareTuningEnabled = hardwareTuningEnabled,
                                 hardwareProfile = hardwareProfile,
@@ -844,7 +858,9 @@ fun SettingsScreen(
                                 voices = voices,
                                 hasSttModel = hasSttModel,
                                 sttThreads = sttThreads,
-                                sttLanguage = sttLanguage
+                                sttLanguage = sttLanguage,
+                                sttEngineMode = sttEngineMode,
+                                sttKeywords = sttKeywords
                             )
                         }
                     }

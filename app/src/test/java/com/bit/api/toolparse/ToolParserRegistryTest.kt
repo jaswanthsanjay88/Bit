@@ -98,4 +98,42 @@ class ToolParserRegistryTest {
             assertEquals("2-char split failed for ${p2.id}", rawText, concatenated2)
         }
     }
+
+    @Test
+    fun testUnclosedAngleBracketInPythonFormatSpecIsNotTruncated() {
+        val sample = """
+            ```python
+            def view_attendance(data):
+                print(f"{'Name':<20} {'Present':<10}")
+                for name, stats in data.items():
+                    present = stats["present"]
+                    print(f"{name:<20} {present:<10}")
+            ```
+            Done!
+        """.trimIndent()
+
+        val factories = listOf(
+            { DeepSeekDsmlParser() },
+            { HermesQwenParser() },
+            { DeepSeekV3Parser() },
+            { com.bit.api.toolparse.parsers.CompositeToolParser() }
+        )
+        for (factory in factories) {
+            val extracted = factory().extract(sample)
+            assertTrue("${factory().id} truncated format spec: ${extracted.text}", extracted.text.contains("print(f\"{name:<20}"))
+            assertTrue("${factory().id} dropped closing fence: ${extracted.text}", extracted.text.contains("Done!"))
+
+            val streamParser = factory()
+            val out = StringBuilder()
+            for (ch in sample) {
+                streamParser.feed(ch.toString()).forEach { e ->
+                    if (e is ParseEvent.TextDelta) out.append(e.text)
+                }
+            }
+            streamParser.finish().forEach { e ->
+                if (e is ParseEvent.TextDelta) out.append(e.text)
+            }
+            assertEquals("1-char stream truncated for ${streamParser.id}", sample, out.toString())
+        }
+    }
 }

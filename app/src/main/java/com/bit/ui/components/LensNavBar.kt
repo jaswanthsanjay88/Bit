@@ -595,13 +595,19 @@ private fun FallbackBottomTabsBar(
         }
     }
 
+    val isGlassDisabled = resolveEffectiveGlassMode() == GlassEffectMode.OFF
     val containerAlpha = when {
+        isGlassDisabled -> 1.0f
         isAmoled -> LiquidGlassTokens.FallbackAlphaAmoled
         isDark -> LiquidGlassTokens.FallbackAlphaDark
         else -> LiquidGlassTokens.FallbackAlphaLight
     }
     val containerColor = scheme.surfaceContainerHigh.copy(alpha = containerAlpha)
-    val hairlineBorder = scheme.onSurface.copy(alpha = if (isDark) 0.14f else 0.09f)
+    val hairlineBorder = if (isGlassDisabled) {
+        scheme.outlineVariant.copy(alpha = 0.45f)
+    } else {
+        scheme.onSurface.copy(alpha = if (isDark) 0.14f else 0.09f)
+    }
 
     Box(
         modifier = modifier

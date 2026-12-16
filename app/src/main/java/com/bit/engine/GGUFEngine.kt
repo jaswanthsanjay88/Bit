@@ -833,9 +833,7 @@ class GGUFEngine {
 
         fun getRecommendedParams(context: Context): GgufLoadingParams {
             val profile = HardwareScanner.scan(context)
-            // Default to BALANCED — callers with access to coroutine scope should
-            // read performanceMode from DataStore themselves
-            return DeviceTuner.tune(profile, modelSizeMB = 0, mode = com.bit.global.PerformanceMode.BALANCED)
+            return DeviceTuner.tune(profile, modelSizeMB = 0, mode = com.bit.global.PerformanceMode.PERFORMANCE)
         }
 
         fun getRecommendedContextSize(context: Context, modelSizeMB: Int, modelName: String = ""): Int {

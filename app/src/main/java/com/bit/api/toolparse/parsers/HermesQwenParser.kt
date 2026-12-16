@@ -38,7 +38,21 @@ class HermesQwenParser : ToolCallParser {
         private val OPEN_FUNCTION = Regex("""^<function(?:[\s=]+(?:name=["']([^"']+)["']|([a-zA-Z0-9_\-]+)))?[^>]*>""", RegexOption.IGNORE_CASE)
         private val CLOSE_FUNCTION = Regex("""</function>""", RegexOption.IGNORE_CASE)
 
-        private val PREFIX_CHECK = Regex("""</?[\s]*(?:t?o?o?l?_?c?a?l?l?|f?u?n?c?t?i?o?n?)[^>]*$""", RegexOption.IGNORE_CASE)
+        private fun isPotentialTagPrefix(raw: String): Boolean {
+            if (!raw.startsWith("<") || raw.contains('>') || raw.length > 80) return false
+            var idx = 1
+            if (idx < raw.length && raw[idx] == '/') idx++
+            while (idx < raw.length && raw[idx].isWhitespace()) idx++
+            if (idx >= raw.length) return true
+            val rest = raw.substring(idx).lowercase()
+            val token = rest.takeWhile { it.isLetterOrDigit() || it == '_' }
+            if (token.isEmpty()) return false
+            return if (token.length == rest.length) {
+                "tool_call".startsWith(token) || "function".startsWith(token)
+            } else {
+                token == "tool_call" || token == "function"
+            }
+        }
 
         fun parseJsonToolCall(raw: String): Pair<String, String>? {
             val trimmed = raw.trim()
@@ -146,18 +160,13 @@ class HermesQwenParser : ToolCallParser {
                 val closeIdx = buffer.indexOf('>')
                 if (closeIdx == -1) {
                     if (!isFinish) {
-                        if (PREFIX_CHECK.containsMatchIn(buffer.toString())) {
-                            if (buffer.length > 80) {
-                                val released = buffer.substring(0, 1)
-                                buffer.delete(0, 1)
-                                events.add(ParseEvent.TextDelta(released))
-                            } else {
-                                break
-                            }
+                        if (isPotentialTagPrefix(buffer.toString())) {
+                            break
                         } else {
                             val released = buffer.substring(0, 1)
                             buffer.delete(0, 1)
                             events.add(ParseEvent.TextDelta(released))
+                            continue
                         }
                     } else {
                         events.add(ParseEvent.TextDelta(buffer.toString()))

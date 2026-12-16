@@ -253,21 +253,52 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Non-blocking GitHub update check on every app start (only active on GitHub releases)
+                // Non-blocking foreground update check with backoff retries + cooldown
                 if (com.bit.update.UpdateChecker.isGitHubUpdateSupported(context)) {
                     val updateChecker = remember { com.bit.update.UpdateChecker(context) }
+                    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                    val updateScope = rememberCoroutineScope()
                     var pendingUpdate by remember { mutableStateOf<com.bit.update.UpdateInfo?>(null) }
+                    var lastSuccessCheckAtMs by remember { mutableStateOf(0L) }
+                    var foregroundCheckJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-                    LaunchedEffect(Unit) {
-                        withContext(Dispatchers.IO) {
-                            when (val result = updateChecker.checkForUpdate()) {
-                                is com.bit.update.UpdateCheckResult.UpdateAvailable -> {
-                                    withContext(Dispatchers.Main) {
-                                        pendingUpdate = result.info
+                    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+                        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                                if (com.bit.update.ForegroundUpdateChecks.shouldSkipCheck(
+                                        nowMs = android.os.SystemClock.elapsedRealtime(),
+                                        lastSuccessfulCheckAtMs = lastSuccessCheckAtMs
+                                    )
+                                ) {
+                                    return@LifecycleEventObserver
+                                }
+                                if (foregroundCheckJob?.isActive == true) return@LifecycleEventObserver
+                                foregroundCheckJob = updateScope.launch(Dispatchers.IO) {
+                                    for (delayMs in com.bit.update.ForegroundUpdateChecks.RETRY_DELAYS_MS) {
+                                        if (delayMs > 0L) kotlinx.coroutines.delay(delayMs)
+                                        when (val result = updateChecker.checkForUpdate()) {
+                                            is com.bit.update.UpdateCheckResult.UpdateAvailable -> {
+                                                lastSuccessCheckAtMs = android.os.SystemClock.elapsedRealtime()
+                                                withContext(Dispatchers.Main) {
+                                                    pendingUpdate = result.info
+                                                }
+                                                break
+                                            }
+                                            is com.bit.update.UpdateCheckResult.UpToDate,
+                                            is com.bit.update.UpdateCheckResult.DisabledForStoreInstall -> {
+                                                lastSuccessCheckAtMs = android.os.SystemClock.elapsedRealtime()
+                                                break
+                                            }
+                                            is com.bit.update.UpdateCheckResult.Error -> Unit
+                                        }
                                     }
                                 }
-                                else -> {}
                             }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose {
+                            lifecycleOwner.lifecycle.removeObserver(observer)
+                            foregroundCheckJob?.cancel()
                         }
                     }
 
@@ -520,9 +551,15 @@ fun AppNavigation(
             },
             com.bit.ui.theme.LocalOnboardingPayoffPending provides playOnboardingPayoff
         ) {
+        val useRootBackdrop = com.bit.ui.theme.LocalGlassEffectMode.current != com.bit.ui.theme.GlassEffectMode.OFF &&
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
         val rootToastBackdrop = rememberLayerBackdrop()
         Box(modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxSize().layerBackdrop(rootToastBackdrop)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (useRootBackdrop) Modifier.layerBackdrop(rootToastBackdrop) else Modifier)
+        ) {
         NavHost(
             navController = navController,
             startDestination = startDestination,

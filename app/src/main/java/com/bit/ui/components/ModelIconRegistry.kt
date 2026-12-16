@@ -115,8 +115,10 @@ enum class ModelFamily(val monogram: String, val displayLabel: String) {
     DEEPSEEK("D", "DeepSeek"),
     MISTRAL("M", "Mistral"),
     PHI("Φ", "Phi"),
+    SMOLVLM("SV", "SmolVLM"),
     SMOLLM("S", "SmolLM"),
     LIQUID("Lq", "Liquid"),
+    CACTUS("Cw", "Cactus"),
     WHISPER("W", "Whisper"),
     DIFFUSION("SD", "Diffusion"),
     EMBEDDING("E", "Embed"),
@@ -207,8 +209,10 @@ object ModelIconRegistry {
             "deepseek" in hay -> ModelFamily.DEEPSEEK
             "mistral" in hay || "mixtral" in hay || "ministral" in hay -> ModelFamily.MISTRAL
             "phi" in hay -> ModelFamily.PHI
+            "smolvlm" in hay -> ModelFamily.SMOLVLM
             "smol" in hay || "huggingface" in hay -> ModelFamily.SMOLLM
             "liquid" in hay || "lfm" in hay -> ModelFamily.LIQUID
+            "cactus" in hay || "whistle" in hay -> ModelFamily.CACTUS
             "whisper" in hay -> ModelFamily.WHISPER
             "diffusion" in hay || "stability" in hay || "sd-" in hay || "flux" in hay || "sdxl" in hay || "z-image" in hay -> ModelFamily.DIFFUSION
             "embed" in hay || "bge" in hay || "nomic" in hay || "minilm" in hay -> ModelFamily.EMBEDDING
@@ -236,7 +240,9 @@ object ModelIconRegistry {
         ModelFamily.CLAUDE -> R.drawable.provider_anthropic
         ModelFamily.OPENROUTER -> R.drawable.provider_openrouter
         ModelFamily.OLLAMA -> R.drawable.provider_ollama
+        ModelFamily.SMOLVLM -> R.drawable.model_smolvlm
         ModelFamily.SMOLLM -> R.drawable.provider_huggingface
+        ModelFamily.CACTUS -> R.drawable.model_cactus
         ModelFamily.NVIDIA -> R.drawable.provider_nvidia
         else -> 0
     }

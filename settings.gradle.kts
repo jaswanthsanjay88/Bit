@@ -32,5 +32,6 @@ include(":ums")
 include(":llama-kt")
 include(":workspace")
 include(":bitnet-kt")
+include(":cactus-whistle")
 
 

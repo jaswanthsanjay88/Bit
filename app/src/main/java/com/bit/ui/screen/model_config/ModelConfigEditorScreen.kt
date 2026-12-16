@@ -913,18 +913,20 @@ internal fun SttConfigEditor(model: Model) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val appSettings = remember { AppSettingsDataStore(context) }
-    
+
     val threads by appSettings.sttThreads.collectAsState(initial = 2)
-    val language by appSettings.sttLanguage.collectAsState(initial = "en")
+    val language by appSettings.sttLanguage.collectAsState(initial = "auto")
+    val keywords by appSettings.sttKeywords.collectAsState(initial = "")
+    var keywordsDraft by remember(keywords) { mutableStateOf(keywords) }
 
     Column(verticalArrangement = Arrangement.spacedBy(Standards.SpacingLg)) {
         ConfigSection("Speech-to-Text Model Details") {
             ReadOnlyField(label = "Model ID", value = model.id)
             ReadOnlyField(label = "Model Path", value = model.modelPath)
-            ReadOnlyField(label = "Format/Type", value = "Whisper ONNX")
+            ReadOnlyField(label = "Format/Type", value = "Cactus Whistle (.cact)")
         }
 
-        ConfigSection("STT Parameters") {
+        ConfigSection("Whistle Parameters") {
             IntField(
                 label = "Inference Threads",
                 value = threads,
@@ -934,45 +936,51 @@ internal fun SttConfigEditor(model: Model) {
                     }
                 },
                 range = 1..4,
-                description = "Number of CPU threads to use for Whisper transcription"
+                description = "Number of CPU threads for Cactus Whistle transcription"
             )
 
             Spacer(modifier = Modifier.height(Standards.SpacingXs))
 
-            // Simple language picker (English or Auto-detect)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Text(
+                text = "Recognition Language",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = "Whistle supports Auto-detect and 7 languages",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm),
+                verticalArrangement = Arrangement.spacedBy(Standards.SpacingXs)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Model Language",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
+                com.bit.stt.CactusSttEngine.SUPPORTED_LANGUAGES.forEach { opt ->
+                    FilterChip(
+                        selected = language == opt.first,
+                        onClick = {
+                            coroutineScope.launch {
+                                appSettings.updateSttLanguage(opt.first)
+                            }
+                        },
+                        label = { Text(opt.second) }
                     )
-                    Text(
-                        text = "Target language for transcription",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                val options = listOf("en" to "English Only", "auto" to "Auto-Detect")
-                Row(horizontalArrangement = Arrangement.spacedBy(Standards.SpacingSm)) {
-                    options.forEach { opt ->
-                        FilterChip(
-                            selected = language == opt.first,
-                            onClick = {
-                                coroutineScope.launch {
-                                    appSettings.updateSttLanguage(opt.first)
-                                }
-                            },
-                            label = { Text(opt.second) }
-                        )
-                    }
                 }
             }
+
+            Spacer(modifier = Modifier.height(Standards.SpacingXs))
+
+            OutlinedTextField(
+                value = keywordsDraft,
+                onValueChange = { next ->
+                    keywordsDraft = next.take(240)
+                    coroutineScope.launch { appSettings.updateSttKeywords(next) }
+                },
+                label = { Text("Keyword biasing (optional)") },
+                placeholder = { Text("Comma-separated names or terms") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

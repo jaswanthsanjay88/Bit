@@ -1,0 +1,2 @@
+-keep class com.bit.cactus.CactusWhistleNative { *; }
+-keep class com.bit.cactus.CactusWhistleResult { *; }

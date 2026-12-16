@@ -1,71 +1,63 @@
 package com.bit.service.server
 
-import com.dark.ai_sherpa.OfflineModelConfig
-import com.dark.ai_sherpa.OfflineRecognizer
-import com.dark.ai_sherpa.OfflineRecognizerConfig
-import com.dark.ai_sherpa.OfflineWhisperModelConfig
+import android.content.Context
+import com.bit.cactus.CactusWhistleNative
+import com.bit.stt.CactusSttEngine
+import dagger.hilt.android.qualifiers.ApplicationContext
 import org.json.JSONObject
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class LocalSttEngine @Inject constructor() {
-
+class LocalSttEngine @Inject constructor(
+    @param:ApplicationContext private val context: Context
+) {
     private val lock = Any()
-    private var stt: OfflineRecognizer? = null
     @Volatile private var loadedModelId: String = ""
+    @Volatile private var loaded: Boolean = false
+    @Volatile private var configuredLanguage: String = "auto"
+    @Volatile private var configuredKeywords: String = ""
 
-    val isLoaded: Boolean get() = synchronized(lock) { stt != null }
+    val isLoaded: Boolean get() = synchronized(lock) { loaded }
     fun loadedId(): String = loadedModelId
 
     fun ensureLoaded(modelId: String, configJson: String): Boolean = synchronized(lock) {
-        if (modelId == loadedModelId && stt != null) return@synchronized true
-        stt?.close()
-        stt = null
-        loadedModelId = ""
-        val cfg = try { JSONObject(configJson) } catch (_: Exception) { return@synchronized false }
-        val type = cfg.optString("type", "whisper")
-        return@synchronized try {
-            val recognizerConfig = when (type) {
-                "whisper" -> OfflineRecognizerConfig(
-                    modelConfig = OfflineModelConfig(
-                        whisper = OfflineWhisperModelConfig(
-                            encoder = cfg.getString("encoder"),
-                            decoder = cfg.getString("decoder"),
-                        ),
-                        tokens = cfg.getString("tokens"),
-                        numThreads = cfg.optInt("numThreads", 2),
-                    ),
-                )
-                else -> throw IllegalArgumentException("Unsupported STT type: $type")
-            }
-            stt = OfflineRecognizer.fromFile(recognizerConfig)
+        if (modelId == loadedModelId && loaded) return@synchronized true
+        val cfg = try { JSONObject(configJson) } catch (_: Exception) { JSONObject() }
+        val threads = cfg.optInt("numThreads", 2).coerceIn(1, 4)
+        val explicitPath = cfg.optString("weightsPath", "").takeIf { it.isNotBlank() }
+        val weightsFile = explicitPath?.let(::File) ?: CactusSttEngine.modelFile(context)
+        if (!weightsFile.exists()) return@synchronized false
+
+        val ok = CactusWhistleNative.loadModel(weightsFile.absolutePath, threads)
+        if (ok) {
+            configuredLanguage = CactusSttEngine.normalizeLanguage(cfg.optString("language", "auto"))
+            configuredKeywords = cfg.optString("keywords", "")
             loadedModelId = modelId
-            true
-        } catch (e: Exception) {
-            stt = null
+            loaded = true
+        } else {
             loadedModelId = ""
-            throw e
+            loaded = false
         }
+        ok
     }
 
     fun recognize(samples: FloatArray, sampleRate: Int): String? = synchronized(lock) {
-        val recognizer = stt ?: return@synchronized null
-        try {
-            val stream = recognizer.createStream()
-            stream.acceptWaveform(sampleRate = sampleRate, samples = samples)
-            recognizer.decode(stream)
-            val result = recognizer.getResult(stream).text
-            stream.close()
-            result
-        } catch (_: Exception) {
-            null
-        }
+        if (!loaded || sampleRate <= 0 || samples.isEmpty()) return@synchronized null
+        val res = CactusWhistleNative.transcribe(
+            pcm = samples,
+            language = configuredLanguage.takeUnless { it == "auto" },
+            keywords = configuredKeywords.ifBlank { null },
+            wordTimestamps = false
+        )
+        if (!res.isSuccess) return@synchronized null
+        CactusSttEngine.cleanTranscribedText(res.text)
     }
 
     fun unload() = synchronized(lock) {
-        stt?.close()
-        stt = null
+        CactusWhistleNative.clearCache()
+        loaded = false
         loadedModelId = ""
     }
 }

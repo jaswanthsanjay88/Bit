@@ -21,7 +21,7 @@ jobs:
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-      GITHUB_CLIENT_ID: ${{ secrets.GITHUB_CLIENT_ID || vars.GITHUB_CLIENT_ID }}
+      GITHUB_CLIENT_ID: ${{ secrets.BIT_GITHUB_CLIENT_ID || vars.BIT_GITHUB_CLIENT_ID }}
     steps:
       - name: Checkout exact tagged commit with submodules
         uses: actions/checkout@v4
@@ -45,6 +45,7 @@ jobs:
         with:
           path: |
             llama-kt/.cxx
+            cactus-whistle/.cxx
             app/.cxx
             file_ops/.cxx
           key: ${{ runner.os }}-ndk-cxx-${{ hashFiles('**/CMakeLists.txt', '**/build.gradle.kts') }}

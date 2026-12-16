@@ -22,16 +22,22 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.bit.data.AppSettingsDataStore
 import com.bit.service.ModelDownloadService
-import com.bit.stt.SherpaSTTEngine
+import com.bit.stt.CactusSttEngine
 import com.bit.tts.TTSSettings
 import com.bit.ui.components.AppleSegmentedPill
 import com.bit.ui.theme.LocalBitHaptics
@@ -307,38 +313,93 @@ private fun AppleVoicePill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 internal fun LazyListScope.sttSettingsSection(
     hasSttModel: Boolean,
     sttThreads: Int,
     sttLanguage: String,
+    sttEngineMode: AppSettingsDataStore.SttEngineMode,
+    sttKeywords: String,
     sttDownloadStates: Map<String, ModelDownloadService.DownloadState>,
     viewModel: SettingsViewModel
 ) {
     item(key = "voice_stt_section") {
         val scheme = MaterialTheme.colorScheme
-        val downloadState = sttDownloadStates[SherpaSTTEngine.MODEL_ID]
+        val haptics = LocalBitHaptics.current
+        val downloadState = sttDownloadStates[CactusSttEngine.MODEL_ID]
 
         SettingsSectionCard(
             header = "Speech-to-text",
-            footer = "Whisper runs locally on-device with acoustic echo cancellation when offline."
+            footer = "Choose between the downloaded Cactus Whistle on-device model (clear offline transcription) or your device's default speech service."
         ) {
-            AppleModelDownloadRow(
-                title = SherpaSTTEngine.MODEL_DISPLAY_NAME,
-                subtitle = "On-device English transcription · ~75 MB",
-                icon = Icons.Rounded.Mic,
-                downloadState = downloadState,
-                onDownload = { viewModel.downloadSttModel() },
-                statusLabel = "Ready",
-                isInstalled = hasSttModel,
-                showDivider = true
-            )
-
-            // Recognition language selector inside inset row
+            // 1. Speech input engine selector (Cactus Whistle vs System default)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    SettingsTile(
+                        icon = Icons.Rounded.Mic,
+                        tone = SettingsGroupTone.VOICE_CORAL
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Microphone engine",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = scheme.onSurface
+                        )
+                        Text(
+                            text = sttEngineMode.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant.copy(alpha = 0.78f)
+                        )
+                    }
+                }
+                AppleSegmentedPill(
+                    options = listOf(
+                        AppSettingsDataStore.SttEngineMode.CACTUS_WHISTLE to "Cactus Whistle",
+                        AppSettingsDataStore.SttEngineMode.SYSTEM_DEFAULT to "Default STT"
+                    ),
+                    selected = sttEngineMode,
+                    onSelect = { mode ->
+                        haptics.selection()
+                        viewModel.setSttEngineMode(mode)
+                    }
+                )
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 54.dp, end = 16.dp),
+                thickness = 0.5.dp,
+                color = scheme.outlineVariant.copy(alpha = 0.30f)
+            )
+
+            // 2. Cactus Whistle model download / ready / delete
+            AppleModelDownloadRow(
+                title = CactusSttEngine.MODEL_DISPLAY_NAME,
+                subtitle = "On-device multilingual speech model · ~16.9 MB · 7 languages",
+                icon = Icons.Rounded.Bolt,
+                downloadState = downloadState,
+                onDownload = { viewModel.downloadSttModel() },
+                statusLabel = "Ready",
+                isInstalled = hasSttModel,
+                onDelete = if (hasSttModel) {
+                    { viewModel.deleteSttModel() }
+                } else null,
+                showDivider = true
+            )
+
+            // 3. Whistle recognition language selector (Auto + 7 languages)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -348,17 +409,65 @@ internal fun LazyListScope.sttSettingsSection(
                         icon = Icons.Rounded.Translate,
                         tone = SettingsGroupTone.VOICE_CORAL
                     )
-                    Text(
-                        text = "Language",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = scheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    AppleSegmentedPill(
-                        options = listOf("en" to "English", "auto" to "Auto"),
-                        selected = sttLanguage,
-                        onSelect = { viewModel.setSttLanguage(it) }
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Whistle language",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = scheme.onSurface
+                        )
+                        Text(
+                            text = "Auto-detect or lock to one of Whistle's 7 languages",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant.copy(alpha = 0.78f)
+                        )
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val normalizedLang = CactusSttEngine.normalizeLanguage(sttLanguage)
+                    CactusSttEngine.SUPPORTED_LANGUAGES.forEach { (code, label) ->
+                        val selected = normalizedLang == code
+                        val pillShape = RoundedCornerShape(100)
+                        Surface(
+                            modifier = Modifier
+                                .clip(pillShape)
+                                .clickable {
+                                    haptics.selection()
+                                    viewModel.setSttLanguage(code)
+                                },
+                            shape = pillShape,
+                            color = if (selected) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                0.5.dp,
+                                if (selected) scheme.primary.copy(alpha = 0.45f)
+                                else scheme.outlineVariant.copy(alpha = 0.28f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = scheme.onPrimaryContainer,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) scheme.onPrimaryContainer else scheme.onSurface
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -368,7 +477,7 @@ internal fun LazyListScope.sttSettingsSection(
                 color = scheme.outlineVariant.copy(alpha = 0.30f)
             )
 
-            // CPU Threads selector (1..4) as clean segmented control
+            // 4. CPU Threads selector (1..4)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -396,6 +505,38 @@ internal fun LazyListScope.sttSettingsSection(
                     options = listOf(1 to "1", 2 to "2", 3 to "3", 4 to "4"),
                     selected = sttThreads.coerceIn(1, 4),
                     onSelect = { viewModel.setSttThreads(it) }
+                )
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 54.dp, end = 16.dp),
+                thickness = 0.5.dp,
+                color = scheme.outlineVariant.copy(alpha = 0.30f)
+            )
+
+            // 5. Keyword biasing for Whistle
+            var keywordsDraft by remember(sttKeywords) { mutableStateOf(sttKeywords) }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Keyword biasing",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = scheme.onSurface
+                )
+                OutlinedTextField(
+                    value = keywordsDraft,
+                    onValueChange = { next ->
+                        keywordsDraft = next.take(240)
+                        viewModel.setSttKeywords(next)
+                    },
+                    placeholder = { Text("Optional names or technical terms, comma-separated") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }

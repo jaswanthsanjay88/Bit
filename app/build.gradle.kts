@@ -39,8 +39,8 @@ android {
         applicationId = "com.bit.agent"
         minSdk = 29
         targetSdk = 36
-        versionCode = 97
-        versionName = "2.2.0"
+        versionCode = 98
+        versionName = "2.2.1"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
@@ -55,7 +55,11 @@ android {
         buildConfigField("int", "BETA_EXPIRY_DAYS", "0")
         buildConfigField("boolean", "ENABLE_GITHUB_UPDATES", (!isPlayStoreTarget).toString())
         buildConfigField("boolean", "FEATURE_BITNET_ENGINE", "true")
-        buildConfigField("String", "GITHUB_CLIENT_ID", getProperty("GITHUB_CLIENT_ID", ""))
+        buildConfigField(
+            "String",
+            "GITHUB_CLIENT_ID",
+            getProperty("GITHUB_CLIENT_ID", "").ifBlank { getProperty("BIT_GITHUB_CLIENT_ID", "") },
+        )
     }
     splits {
         abi {
@@ -316,6 +320,9 @@ dependencies {
 
     // BitNet isolated engine module
     implementation(project(":bitnet-kt"))
+
+    // Cactus Whistle on-device STT engine module
+    implementation(project(":cactus-whistle"))
 }
 
 fun getProperty(value: String, defaultValue: String = "dev_alias"): String {

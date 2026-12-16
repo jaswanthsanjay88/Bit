@@ -124,7 +124,7 @@ class OnboardingViewModel @Inject constructor(
     val navEffect: SharedFlow<OnboardingNavigationEffect> = _navEffect.asSharedFlow()
 
     private val targetModelId = "qwen3.5-0.8b-q4km"
-    private val sttModelId = "whisper-tiny-stt"
+    private val sttModelId = com.bit.stt.CactusSttEngine.MODEL_ID
     private val ttsModelId = "piper-amy-tts"
     private var registeredNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var essentialsCompletionNotified = false
@@ -713,8 +713,8 @@ class OnboardingViewModel @Inject constructor(
         triggerDownload(
             context = context,
             id = sttModelId,
-            name = "Sherpa Whisper Tiny (English STT)",
-            fileUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2",
+            name = com.bit.stt.CactusSttEngine.MODEL_DISPLAY_NAME,
+            fileUrl = com.bit.stt.CactusSttEngine.MODEL_DOWNLOAD_URL,
             projectorUrl = null,
             isZip = false,
             modelType = ModelType.STT.name,

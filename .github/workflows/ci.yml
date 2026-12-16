@@ -103,6 +103,7 @@ jobs:
         with:
           path: |
             llama-kt/.cxx
+            cactus-whistle/.cxx
             app/.cxx
             file_ops/.cxx
             workspace/.cxx
@@ -145,7 +146,7 @@ jobs:
 
       - name: Assemble Production Release APKs
         env:
-          GITHUB_CLIENT_ID: ${{ secrets.GITHUB_CLIENT_ID || vars.GITHUB_CLIENT_ID }}
+          GITHUB_CLIENT_ID: ${{ secrets.BIT_GITHUB_CLIENT_ID || vars.BIT_GITHUB_CLIENT_ID }}
         run: |
           ./gradlew assembleRelease \
             -Dorg.gradle.parallel=true \

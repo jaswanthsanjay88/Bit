@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.Tune
@@ -567,12 +568,12 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(
         id = "voice_stt",
         title = "Speech-to-Text (STT)",
-        description = "On-device voice transcription, Whisper/Sherpa models, and language",
+        description = "Cactus Whistle on-device voice transcription, default STT switch, and language",
         categoryId = "voice",
         categoryName = "Voice settings",
         groupName = "Models and chat",
         icon = Icons.Rounded.Mic,
-        keywords = listOf("stt", "whisper", "sherpa", "microphone", "transcribe", "voice input", "language")
+        keywords = listOf("stt", "cactus", "whistle", "microphone", "transcribe", "voice input", "language", "keywords")
     ),
 
     // ── Operating mode, Web sources & Haptics ──
@@ -695,6 +696,16 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         groupName = "System",
         icon = Icons.Rounded.Notifications,
         keywords = listOf("live updates", "live activities", "live alerts", "now bar", "dynamic island", "status bar", "promoted", "android 16")
+    ),
+    SettingsSearchEntry(
+        id = "about_software_update",
+        title = "Software Update",
+        description = "Check for updates via GitHub Releases or Google Play",
+        categoryId = "about",
+        categoryName = "About",
+        groupName = "About",
+        icon = Icons.Rounded.SystemUpdate,
+        keywords = listOf("update", "software update", "version", "play store", "github", "release")
     ),
     SettingsSearchEntry(
         id = "about_bit",

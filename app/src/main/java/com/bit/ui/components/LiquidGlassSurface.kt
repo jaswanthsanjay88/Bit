@@ -48,7 +48,9 @@ fun Modifier.bitLiquidGlass(
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
 
     if (effectiveOff) {
+        val isExplicitOff = effectiveMode == GlassEffectMode.OFF
         val fallbackAlpha = when {
+            isExplicitOff -> 1.0f
             isAmoled -> LiquidGlassTokens.FallbackAlphaAmoled
             isDark -> LiquidGlassTokens.FallbackAlphaDark
             else -> LiquidGlassTokens.FallbackAlphaLight
@@ -58,10 +60,15 @@ fun Modifier.bitLiquidGlass(
         } else {
             MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = fallbackAlpha)
         }
+        val borderColor = if (isExplicitOff) {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        } else {
+            outlineColor.copy(alpha = if (isDark) 0.14f else 0.09f)
+        }
         return this
             .clip(shape)
             .background(opaqueBg, shape)
-            .border(0.5.dp, outlineColor.copy(alpha = if (isDark) 0.14f else 0.09f), shape)
+            .border(0.5.dp, borderColor, shape)
     }
 
     val resolvedAlpha = surfaceAlpha ?: when {

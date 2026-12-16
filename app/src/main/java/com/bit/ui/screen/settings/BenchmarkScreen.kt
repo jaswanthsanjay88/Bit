@@ -135,7 +135,7 @@ fun BenchmarkScreen(
                     val appSettings = com.bit.data.AppSettingsDataStore(context)
                     val tuningEnabled = appSettings.hardwareTuningEnabled.firstOrNull() ?: true
                     val loadingParams = if (tuningEnabled) {
-                        val perfMode = appSettings.performanceMode.firstOrNull() ?: com.bit.global.PerformanceMode.BALANCED
+                        val perfMode = appSettings.performanceMode.firstOrNull() ?: com.bit.global.PerformanceMode.PERFORMANCE
                         val modelSizeMB = ((fileSize) / (1024 * 1024)).toInt()
                         val profile = HardwareScanner.scan(context)
                         DeviceTuner.tune(profile, modelSizeMB, fileName, perfMode)

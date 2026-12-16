@@ -292,6 +292,8 @@ fun AddToChatSheet(
     val primaryText = if (isDark) Color.White else Color.Black
     val sheetBg = if (isDark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
 
+    val useGlassSheet = resolveEffectiveGlassMode() != com.bit.ui.theme.GlassEffectMode.OFF &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     // Sheet-scoped Kyant0 backdrop for glass action tiles & LiquidToggle controls
     val sheetBackdrop = rememberLayerBackdrop {
         drawRect(sheetBg)
@@ -303,7 +305,7 @@ fun AddToChatSheet(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .layerBackdrop(sheetBackdrop)
+                .then(if (useGlassSheet) Modifier.layerBackdrop(sheetBackdrop) else Modifier)
                 .background(sheetBg)
         )
         Column(
@@ -433,13 +435,11 @@ fun AddToChatSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                LiquidToggle(
-                                    selected = { t.checked },
-                                    onSelect = { next ->
-                                        haptics.selection()
+                                BitSwitch(
+                                    checked = t.checked,
+                                    onCheckedChange = { next ->
                                         t.onChange(next)
-                                    },
-                                    backdrop = sheetBackdrop
+                                    }
                                 )
                             }
                         }

@@ -307,6 +307,9 @@ internal fun BottomBar(
     var showMicPermissionExplainer by remember { mutableStateOf(false) }
 
     var offlineFlagForMic by remember { mutableStateOf(false) }
+    val sttEngineMode by chatViewModel.appSettingsDataStore.sttEngineMode.collectAsStateWithLifecycle(
+        initialValue = com.bit.data.AppSettingsDataStore.SttEngineMode.CACTUS_WHISTLE
+    )
     var pendingLaunchLiveMode by remember { mutableStateOf(false) }
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -317,10 +320,18 @@ internal fun BottomBar(
             if (launchLive) {
                 onLiveVoiceClick()
             } else {
-                chatViewModel.startSttRecording(
-                    initialDraft = chatViewModel.composerDraft.value,
-                    offlineOnly = offlineFlagForMic
-                )
+                val requiresCactus = offlineFlagForMic ||
+                    sttEngineMode == com.bit.data.AppSettingsDataStore.SttEngineMode.CACTUS_WHISTLE
+                val hasCactus = com.bit.stt.CactusSttEngine.hasModelFiles(context)
+                val hasPlatform = !requiresCactus && android.speech.SpeechRecognizer.isRecognitionAvailable(context)
+                if ((requiresCactus && !hasCactus) || (!requiresCactus && !hasPlatform && !hasCactus)) {
+                    showSttDownloadDialog = true
+                } else {
+                    chatViewModel.startSttRecording(
+                        initialDraft = chatViewModel.composerDraft.value,
+                        offlineOnly = offlineFlagForMic
+                    )
+                }
             }
         }
     }
@@ -624,23 +635,36 @@ internal fun BottomBar(
     if (showSttDownloadDialog) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showSttDownloadDialog = false },
-            title = { Text("Speech Model Required") },
-            text = { Text("To use voice features, please download the speech model first. You can find it under Speech Settings.") },
+            title = { Text("Cactus Whistle STT Required") },
+            text = { Text("Download the 16.9 MB Cactus Whistle speech model for clear offline microphone transcription, or switch to Default STT in Voice settings.") },
             confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        showSttDownloadDialog = false
+                        val intent = android.content.Intent(context, com.bit.service.ModelDownloadService::class.java).apply {
+                            action = com.bit.service.ModelDownloadService.ACTION_START_DOWNLOAD
+                            putExtra(com.bit.service.ModelDownloadService.EXTRA_MODEL_ID, com.bit.stt.CactusSttEngine.MODEL_ID)
+                            putExtra(com.bit.service.ModelDownloadService.EXTRA_MODEL_NAME, com.bit.stt.CactusSttEngine.MODEL_DISPLAY_NAME)
+                            putExtra(com.bit.service.ModelDownloadService.EXTRA_FILE_URL, com.bit.stt.CactusSttEngine.MODEL_DOWNLOAD_URL)
+                            putExtra(com.bit.service.ModelDownloadService.EXTRA_IS_ZIP, false)
+                            putExtra(com.bit.service.ModelDownloadService.EXTRA_MODEL_TYPE, "STT")
+                            putExtra(com.bit.service.ModelDownloadService.EXTRA_RUN_ON_CPU, true)
+                            putExtra(com.bit.service.ModelDownloadService.EXTRA_TEXT_EMBEDDING_SIZE, 0)
+                        }
+                        androidx.core.content.ContextCompat.startForegroundService(context, intent)
+                    }
+                ) {
+                    Text("Download (16.9 MB)")
+                }
+            },
+            dismissButton = {
                 androidx.compose.material3.TextButton(
                     onClick = {
                         showSttDownloadDialog = false
                         onSettingsClick()
                     }
                 ) {
-                    Text("Go to Settings")
-                }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(
-                    onClick = { showSttDownloadDialog = false }
-                ) {
-                    Text("Cancel")
+                    Text("Voice Settings")
                 }
             }
         )
@@ -947,15 +971,6 @@ internal fun BottomBar(
         isOfflineOnly = isOfflineOnly,
         onToggleOperatingMode = null,
         onAttachClick = { showAttachmentSheet = true },
-        onSlashClick = {
-            suppressSlashAfterPaste = false
-            val needsSpace = value.isNotEmpty() && !value.last().isWhitespace()
-            val next = if (value.endsWith("/")) value else if (needsSpace) "$value /" else "$value/"
-            updateValue(next)
-            composerState = com.bit.ui.composer.ComposerState.Expanded
-            runCatching { composerFocusRequester.requestFocus() }
-            keyboardController?.show()
-        },
         onMicClick = {
             if (isSttRecording) {
                 chatViewModel.stopSttRecording { }
@@ -965,8 +980,11 @@ internal fun BottomBar(
                     Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
                 if (hasPermission) {
-                    val hasPlatform = !isOfflineOnly && android.speech.SpeechRecognizer.isRecognitionAvailable(context)
-                    if (!hasPlatform && !com.bit.stt.SherpaSTTEngine.hasModelFiles(context)) {
+                    val requiresCactus = isOfflineOnly ||
+                        sttEngineMode == com.bit.data.AppSettingsDataStore.SttEngineMode.CACTUS_WHISTLE
+                    val hasCactus = com.bit.stt.CactusSttEngine.hasModelFiles(context)
+                    val hasPlatform = !requiresCactus && android.speech.SpeechRecognizer.isRecognitionAvailable(context)
+                    if ((requiresCactus && !hasCactus) || (!requiresCactus && !hasPlatform && !hasCactus)) {
                         showSttDownloadDialog = true
                     } else {
                         chatViewModel.startSttRecording(initialDraft = value, offlineOnly = isOfflineOnly)

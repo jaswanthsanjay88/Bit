@@ -5,50 +5,75 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
+import java.security.MessageDigest
+import java.util.zip.ZipFile
 
-/**
- * Handles downloading the APK asset via the system DownloadManager (shows a
- * real notification with progress, survives app backgrounding) and launching
- * the install intent once the download completes.
- */
 class UpdateDownloader(private val context: Context) {
+
+    companion object {
+        private const val TAG = "UpdateDownloader"
+        private val TRUSTED_PREFIX = "https://github.com/${GithubApiFactory.OWNER}/${GithubApiFactory.REPO}/releases/download/"
+
+        internal fun isTrustedReleaseDownloadUrl(url: String): Boolean {
+            val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+            if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+            if (!parsed.host.equals("github.com", ignoreCase = true)) return false
+            return url.startsWith(TRUSTED_PREFIX)
+        }
+
+        fun openPlayStore(context: Context) {
+            val marketUri = Uri.parse("market://details?id=${context.packageName}")
+            val marketIntent = Intent(Intent.ACTION_VIEW, marketUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_HISTORY or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+            }
+            try {
+                context.startActivity(marketIntent)
+            } catch (_: Exception) {
+                val webUri = Uri.parse("https://play.google.com/store/apps/details?id=${context.packageName}")
+                context.startActivity(Intent(Intent.ACTION_VIEW, webUri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+            }
+        }
+    }
 
     private val downloadManager: DownloadManager
         get() = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
 
     private val apkFileName = "bit-update.apk"
+    private var expectedSha256: String? = null
 
-    /**
-     * Starts the download. Returns the DownloadManager request ID, which you
-     * can use to query progress via [getDownloadProgress] or just wait for
-     * the completion broadcast via [registerInstallOnComplete].
-     */
     fun startDownload(update: UpdateInfo): Long {
         if (!UpdateChecker.isGitHubUpdateSupported(context)) {
-            Log.w("UpdateDownloader", "Blocked download: GitHub updates are disabled on this installation.")
+            Log.w(TAG, "Blocked download: GitHub updates are disabled on this installation.")
+            return -1L
+        }
+        if (!isTrustedReleaseDownloadUrl(update.downloadUrl)) {
+            Log.e(TAG, "Blocked untrusted download URL: ${update.downloadUrl}")
             return -1L
         }
 
-        // Delete any existing update file to avoid partial/corrupt overwrite issues
+        expectedSha256 = update.apkSha256
+
         try {
-            val file = File(
-                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
-                apkFileName
-            )
+            val file = localUpdateFile()
             if (file.exists()) file.delete()
         } catch (e: Exception) {
-            Log.w("UpdateDownloader", "Failed to clean old update file: ${e.message}")
+            Log.w(TAG, "Failed to clean old update file: ${e.message}")
         }
 
         val request = DownloadManager.Request(Uri.parse(update.downloadUrl))
             .setTitle("BIT ${update.version}")
-            .setDescription("Downloading update…")
+            .setDescription("Downloading update")
             .setDestinationInExternalFilesDir(
                 context,
                 Environment.DIRECTORY_DOWNLOADS,
@@ -61,10 +86,6 @@ class UpdateDownloader(private val context: Context) {
         return downloadManager.enqueue(request)
     }
 
-    /**
-     * Returns progress as a 0f-1f fraction, or null if the download isn't
-     * found / hasn't started reporting sizes yet.
-     */
     fun getDownloadProgress(downloadId: Long): Float? {
         if (downloadId == -1L) return null
         val query = DownloadManager.Query().setFilterById(downloadId)
@@ -79,16 +100,16 @@ class UpdateDownloader(private val context: Context) {
                 if (total <= 0) return null
                 (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
         }
     }
 
-    /**
-     * Registers a receiver that automatically verifies STATUS_SUCCESSFUL and launches the install
-     * intent once DownloadManager confirms the download completed and flushed to disk.
-     */
-    fun registerInstallOnComplete(downloadId: Long, onComplete: () -> Unit = {}): BroadcastReceiver {
+    fun registerInstallOnComplete(
+        downloadId: Long,
+        onError: (String) -> Unit = {},
+        onComplete: () -> Unit = {}
+    ): BroadcastReceiver {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
                 val completedId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
@@ -102,18 +123,21 @@ class UpdateDownloader(private val context: Context) {
                             val status = if (statusIdx >= 0) cursor.getInt(statusIdx) else -1
 
                             if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                                Log.i("UpdateDownloader", "Download successful for ID $completedId, installing...")
-                                installDownloadedApk(completedId)
-                                onComplete()
+                                val error = installDownloadedApk(completedId)
+                                if (error == null) {
+                                    onComplete()
+                                } else {
+                                    onError(error)
+                                }
                             } else {
                                 val reasonIdx = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
                                 val reason = if (reasonIdx >= 0) cursor.getInt(reasonIdx) else -1
-                                Log.e("UpdateDownloader", "Download failed, status=$status, reason=$reason")
+                                onError("Download failed (code $reason)")
                             }
                         }
                     }
                 } catch (e: Exception) {
-                    Log.e("UpdateDownloader", "Error handling download completion: ${e.message}", e)
+                    onError(e.message ?: "Download error")
                 }
 
                 try {
@@ -130,17 +154,20 @@ class UpdateDownloader(private val context: Context) {
         return receiver
     }
 
-    /**
-     * Launches the system package installer for the downloaded APK using the verified content URI.
-     */
-    fun installDownloadedApk(downloadId: Long? = null) {
+    fun installDownloadedApk(downloadId: Long? = null): String? {
         if (!UpdateChecker.isGitHubUpdateSupported(context)) {
-            Log.w("UpdateDownloader", "Blocked installation: APK sideloading is disabled on this installation.")
-            return
+            return "In-app APK installation is disabled for store builds."
+        }
+
+        val apkFile = localUpdateFile()
+        if (apkFile.exists() && apkFile.length() > 0L) {
+            validateApk(apkFile, expectedSha256)?.let { reason ->
+                runCatching { apkFile.delete() }
+                return reason
+            }
         }
 
         var uri: Uri? = null
-
         if (downloadId != null && downloadId != -1L) {
             try {
                 val query = DownloadManager.Query().setFilterById(downloadId)
@@ -153,23 +180,18 @@ class UpdateDownloader(private val context: Context) {
                     }
                 }
             } catch (e: Exception) {
-                Log.w("UpdateDownloader", "getUriForDownloadedFile failed: ${e.message}")
+                Log.w(TAG, "getUriForDownloadedFile failed: ${e.message}")
             }
         }
 
         if (uri == null) {
-            val file = File(
-                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
-                apkFileName
-            )
-            if (!file.exists() || file.length() == 0L) {
-                Log.e("UpdateDownloader", "APK file does not exist or is empty")
-                return
+            if (!apkFile.exists() || apkFile.length() == 0L) {
+                return "Downloaded APK file is missing or empty."
             }
             uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
-                file
+                apkFile
             )
         }
 
@@ -177,25 +199,149 @@ class UpdateDownloader(private val context: Context) {
             setDataAndType(uri, "application/vnd.android.package-archive")
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
         }
-        try {
+        return try {
             context.startActivity(installIntent)
+            null
         } catch (e: Exception) {
-            Log.e("UpdateDownloader", "Failed to start package installer: ${e.message}", e)
+            Log.e(TAG, "Failed to start package installer: ${e.message}", e)
+            e.message ?: "Could not launch package installer."
         }
     }
 
-    /** Whether the app currently has permission to install unknown APKs. */
+    private fun validateApk(apkFile: File, sha256Expected: String?): String? {
+        if (!sha256Expected.isNullOrBlank()) {
+            val actual = sha256Of(apkFile)
+            if (!actual.equals(sha256Expected, ignoreCase = true)) {
+                return "Update checksum verification failed."
+            }
+        }
+
+        val pm = context.packageManager
+        val signingFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val archiveInfo: PackageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(
+                apkFile.absolutePath,
+                PackageManager.PackageInfoFlags.of(signingFlag.toLong())
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apkFile.absolutePath, signingFlag)
+        } ?: return "Downloaded file is not a valid Android package."
+
+        if (archiveInfo.packageName != context.packageName) {
+            return "Package ID mismatch (${archiveInfo.packageName})."
+        }
+
+        val currentInfo: PackageInfo? = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(signingFlag.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, signingFlag)
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+        if (currentInfo != null) {
+            val currentCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                currentInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                currentInfo.versionCode.toLong()
+            }
+            val nextCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archiveInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                archiveInfo.versionCode.toLong()
+            }
+            if (nextCode < currentCode) {
+                return "Downloaded APK version code ($nextCode) is older than installed ($currentCode)."
+            }
+
+            val currentSigs = signingCertDigests(currentInfo)
+            val archiveSigs = signingCertDigests(archiveInfo)
+            if (currentSigs.isNotEmpty() && archiveSigs.isNotEmpty() &&
+                currentSigs.intersect(archiveSigs).isEmpty()
+            ) {
+                return "Update signing certificate does not match the installed app."
+            }
+        }
+
+        val supportedAbis = Build.SUPPORTED_ABIS.toSet()
+        val nativeAbis = readNativeAbis(apkFile)
+        if (nativeAbis.isNotEmpty() && nativeAbis.intersect(supportedAbis).isEmpty()) {
+            return "APK architecture ($nativeAbis) is incompatible with this device."
+        }
+
+        return null
+    }
+
+    private fun readNativeAbis(apkFile: File): Set<String> = try {
+        ZipFile(apkFile).use { zip ->
+            zip.entries().asSequence()
+                .filter { !it.isDirectory && it.name.startsWith("lib/") && it.name.endsWith(".so") }
+                .mapNotNull { entry ->
+                    val parts = entry.name.split("/")
+                    parts.getOrNull(1)
+                }
+                .toSet()
+        }
+    } catch (_: Exception) {
+        emptySet()
+    }
+
+    private fun signingCertDigests(info: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.apkContentsSigners ?: emptyArray()
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures ?: emptyArray()
+        }
+        return signatures.map { sig ->
+            MessageDigest.getInstance("SHA-256")
+                .digest(sig.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
+    private fun sha256Of(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun localUpdateFile(): File = File(
+        context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+        apkFileName
+    )
+
     fun canInstallUnknownApps(): Boolean {
-        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             context.packageManager.canRequestPackageInstalls()
         } else {
-            true // pre-O this is a manifest permission, not a runtime one
+            true
         }
     }
 
-    /** Opens system settings so the user can grant the "install unknown apps" permission. */
     fun requestInstallPermission() {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val intent = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
                 data = Uri.parse("package:${context.packageName}")
             }

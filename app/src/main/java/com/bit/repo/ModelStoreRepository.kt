@@ -29,7 +29,7 @@ data class ModelStoreCache(
 ) {
     companion object {
         // Bump this when filtering or curated catalog changes to auto-invalidate stale caches
-        const val CURRENT_VERSION = 10
+        const val CURRENT_VERSION = 11
     }
 }
 
@@ -147,8 +147,22 @@ class ModelStoreRepository(private val context: Context) {
             "lfm2-350m-q8",
             "lfm2-vl-450m-q8",
             "gemma-2-2b-it-q4km",
-            "qwen2.5-0.5b-q4km"
+            "qwen2.5-0.5b-q4km",
+            "whisper-tiny-stt",
+            "sherpa-whisper-tiny",
+            "whisper-tiny"
         )
+
+        private fun isDeprecatedModel(model: HuggingFaceModel): Boolean {
+            if (model.id in LEGACY_CURATED_IDS) return true
+            if (model.modelType == ModelType.STT &&
+                model.id != com.bit.stt.CactusSttEngine.MODEL_ID &&
+                (model.id.contains("whisper", ignoreCase = true) || model.name.contains("whisper", ignoreCase = true))
+            ) {
+                return true
+            }
+            return false
+        }
 
         fun mergeCuratedCatalog(
             builtIn: List<HuggingFaceModel>,
@@ -156,7 +170,7 @@ class ModelStoreRepository(private val context: Context) {
         ): List<HuggingFaceModel> {
             val builtInIds = builtIn.map { it.id }.toSet()
             val remoteExtras = remote.orEmpty().filter { m ->
-                m.id !in LEGACY_CURATED_IDS && m.id !in builtInIds
+                !isDeprecatedModel(m) && m.id !in builtInIds
             }
             return (builtIn + remoteExtras).distinctBy { it.id }
         }
@@ -393,8 +407,8 @@ class ModelStoreRepository(private val context: Context) {
                 runOnCpu = false,
                 minRamGb = 2,
                 sizeBytes = 283115520L,
-                icon = "huggingface",
-                iconUrl = "https://unpkg.com/@lobehub/icons-static-png@1.95.0/dark/huggingface.png",
+                icon = "smolvlm",
+                iconUrl = "",
                 tags = listOf("Vision", "Multimodal", "Compact")
             ),
             HuggingFaceModel(
@@ -569,19 +583,19 @@ class ModelStoreRepository(private val context: Context) {
                 tags = listOf("TTS", "English", "VITS", "Tested")
             ),
             HuggingFaceModel(
-                id = "whisper-tiny-stt",
-                name = "Whisper Tiny (English STT)",
-                description = "On-device speech recognition using Whisper. Fast and accurate English transcription.",
-                fileUri = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny.en/resolve/main",
-                approximateSize = "75 MB",
+                id = com.bit.stt.CactusSttEngine.MODEL_ID,
+                name = com.bit.stt.CactusSttEngine.MODEL_DISPLAY_NAME,
+                description = com.bit.stt.CactusSttEngine.MODEL_SUBTITLE,
+                fileUri = com.bit.stt.CactusSttEngine.MODEL_DOWNLOAD_URL,
+                approximateSize = "16.9 MB",
                 modelType = ModelType.STT,
                 isZip = false,
                 runOnCpu = true,
-                minRamGb = 2,
-                sizeBytes = 78643200L,
-                icon = "openai",
-                iconUrl = "https://unpkg.com/@lobehub/icons-static-png@1.95.0/dark/openai.png",
-                tags = listOf("STT", "English", "Whisper", "Tested")
+                minRamGb = 1,
+                sizeBytes = com.bit.stt.CactusSttEngine.MODEL_SIZE_BYTES,
+                icon = "cactus",
+                repositoryUrl = com.bit.stt.CactusSttEngine.MODEL_REPO,
+                tags = listOf("STT", "Cactus", "Whistle", "Multilingual")
             ),
             HuggingFaceModel(
                 id = "nomic-embed-text-v1.5-q4_k_m",
@@ -687,7 +701,7 @@ class ModelStoreRepository(private val context: Context) {
                 curatedCacheFile.delete()
                 return null
             }
-            cache.models.filter { it.id !in LEGACY_CURATED_IDS }.ifEmpty { null }
+            cache.models.filterNot { isDeprecatedModel(it) }.ifEmpty { null }
         } catch (e: Exception) {
             Log.e("ModelStoreRepository", "Failed to load curated cache", e)
             null
@@ -740,7 +754,7 @@ class ModelStoreRepository(private val context: Context) {
                 cacheFile.delete()
                 return null
             }
-            cache.models.ifEmpty { null }
+            cache.models.filterNot { isDeprecatedModel(it) }.ifEmpty { null }
         } catch (e: Exception) {
             Log.e("ModelStoreRepository", "Failed to load disk cache", e)
             null
@@ -962,60 +976,62 @@ class ModelStoreRepository(private val context: Context) {
     private suspend fun getSTTModels(repositories: List<HFModelRepository>): List<HuggingFaceModel> {
         val models = mutableListOf<HuggingFaceModel>()
 
-        // 1. Add Default Presets (Whisper Tiny English)
+        // Curated Cactus Whistle STT model (16.9 MB, 7 languages, ultra-low latency)
         models.add(
             HuggingFaceModel(
-                id = "sherpa-whisper-tiny",
-                name = "Whisper Tiny (English)",
-                description = "On-device Whisper Speech-to-Text recognizer model using Sherpa ONNX · ~75 MB",
-                fileUri = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny.en/resolve/main",
-                approximateSize = "75 MB",
+                id = com.bit.stt.CactusSttEngine.MODEL_ID,
+                name = com.bit.stt.CactusSttEngine.MODEL_DISPLAY_NAME,
+                description = com.bit.stt.CactusSttEngine.MODEL_SUBTITLE,
+                fileUri = com.bit.stt.CactusSttEngine.MODEL_DOWNLOAD_URL,
+                approximateSize = "16.9 MB",
                 modelType = ModelType.STT,
                 isZip = false,
                 runOnCpu = true,
                 textEmbeddingSize = 0,
-                tags = listOf("STT", "English", "Whisper", "sherpa-onnx"),
+                sizeBytes = com.bit.stt.CactusSttEngine.MODEL_SIZE_BYTES,
+                tags = listOf("STT", "Cactus", "Whistle", "Multilingual"),
                 requiresNPU = false,
-                repositoryUrl = "csukuangfj/sherpa-onnx-whisper-tiny.en"
+                repositoryUrl = com.bit.stt.CactusSttEngine.MODEL_REPO
             )
         )
 
-        // 2. Scan enabled STT repositories
-        repositories.forEach { repo ->
-            try {
-                val response = HuggingFaceClient.api.getRepoFiles(repo.repoPath)
-                if (response.isSuccessful) {
-                    val files = response.body() ?: emptyList()
-                    val onnxFiles = files.filter { it.path.endsWith(".onnx", ignoreCase = true) }
+        // Scan any enabled custom Cactus Whistle repositories (ignore legacy Sherpa Whisper repos)
+        repositories
+            .filterNot { it.repoPath.contains("sherpa", ignoreCase = true) || it.id == "sherpa-whisper-tiny" }
+            .forEach { repo ->
+                try {
+                    val response = HuggingFaceClient.api.getRepoFiles(repo.repoPath)
+                    if (response.isSuccessful) {
+                        val files = response.body() ?: emptyList()
+                        val cactFiles = files.filter { it.path.endsWith(".cact", ignoreCase = true) }
 
-                    onnxFiles.forEach { file ->
-                        val fileName = file.path.substringAfterLast("/")
-                        val baseName = fileName.removeSuffix(".onnx").removeSuffix(".ONNX")
-                        val sizeStr = formatDecimalBytes(file.size ?: 0)
-
-                        val tags = mutableListOf("STT", repo.name, "sherpa-onnx")
-                        models.add(
-                            HuggingFaceModel(
-                                id = "${repo.id}-${baseName.lowercase()}",
-                                name = baseName.replace("-", " ").replace("_", " "),
-                                description = "${repo.name} STT model: $baseName.",
-                                fileUri = "${repo.repoPath}/resolve/main/${file.path}",
-                                approximateSize = sizeStr,
-                                modelType = ModelType.STT,
-                                isZip = false,
-                                runOnCpu = true,
-                                textEmbeddingSize = 0,
-                                tags = tags.distinct(),
-                                requiresNPU = false,
-                                repositoryUrl = repo.repoPath
+                        cactFiles.forEach { file ->
+                            val fileName = file.path.substringAfterLast("/")
+                            val baseName = fileName.removeSuffix(".cact").removeSuffix(".CACT")
+                            val sizeStr = formatDecimalBytes(file.size ?: 0)
+                            val tags = listOf("STT", "Cactus", repo.name).distinct()
+                            models.add(
+                                HuggingFaceModel(
+                                    id = "${repo.id}-${baseName.lowercase()}",
+                                    name = baseName.replace("-", " ").replace("_", " "),
+                                    description = "${repo.name} Cactus STT model: $baseName.",
+                                    fileUri = "https://huggingface.co/${repo.repoPath}/resolve/main/${file.path}",
+                                    approximateSize = sizeStr,
+                                    modelType = ModelType.STT,
+                                    isZip = false,
+                                    runOnCpu = true,
+                                    textEmbeddingSize = 0,
+                                    tags = tags,
+                                    requiresNPU = false,
+                                    repositoryUrl = repo.repoPath
+                                )
                             )
-                        )
+                        }
                     }
+                } catch (e: Exception) {
+                    Log.e("ModelStoreRepository", "Error fetching STT models from ${repo.repoPath}", e)
                 }
-            } catch (e: Exception) {
-                Log.e("ModelStoreRepository", "Error fetching STT models from ${repo.repoPath}", e)
             }
-        }
 
         return models
     }

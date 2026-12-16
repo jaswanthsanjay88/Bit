@@ -100,8 +100,9 @@ val LocalBackdrop = compositionLocalOf<Backdrop?> { null }
 val LocalGlassAutoDegraded = compositionLocalOf { false }
 
 /**
- * Monitors UI frame intervals when hardware glass is active. If frame time exceeds budget
- * continuously for 2 seconds, sets [LocalGlassAutoDegraded] so glass cleanly steps down.
+ * Monitors UI frame durations only when the window actually draws frames (via
+ * [android.view.Window.OnFrameMetricsAvailableListener]) so idle screens incur zero Choreographer wakeups.
+ * If drawn frame durations stay over budget continuously for 2 seconds, sets [LocalGlassAutoDegraded].
  */
 @Composable
 fun GlassPerformanceHost(
@@ -109,30 +110,40 @@ fun GlassPerformanceHost(
     content: @Composable () -> Unit
 ) {
     val glassMode = LocalGlassEffectMode.current
+    val view = androidx.compose.ui.platform.LocalView.current
     var autoDegraded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(enabled, glassMode) {
-        if (!enabled || glassMode == GlassEffectMode.OFF || autoDegraded) return@LaunchedEffect
-        var lastNs = 0L
-        var slowWindowStartNs = 0L
+    DisposableEffect(enabled, glassMode, autoDegraded, view) {
+        val activity = generateSequence(view.context) { ctx ->
+            (ctx as? android.content.ContextWrapper)?.baseContext
+        }.filterIsInstance<android.app.Activity>().firstOrNull()
+        val window = activity?.window
+        if (!enabled || glassMode == GlassEffectMode.OFF || autoDegraded || window == null) {
+            return@DisposableEffect onDispose {}
+        }
+        val handlerThread = android.os.HandlerThread("bit-glass-metrics").apply { start() }
+        val handler = android.os.Handler(handlerThread.looper)
         val budgetNs = LiquidGlassTokens.SlowFrameBudgetMs * 1_000_000L
         val windowNs = LiquidGlassTokens.AutoDegradeWindowMs * 1_000_000L
-        while (!autoDegraded) {
-            withFrameNanos { now ->
-                if (lastNs != 0L) {
-                    val delta = now - lastNs
-                    if (delta > budgetNs) {
-                        if (slowWindowStartNs == 0L) slowWindowStartNs = now
-                        else if (now - slowWindowStartNs >= windowNs) {
-                            Log.w("LiquidGlass", "Frame budget exceeded for >2s; stepping down glass mode.")
-                            autoDegraded = true
-                        }
-                    } else {
-                        slowWindowStartNs = 0L
-                    }
+        var slowWindowStartNs = 0L
+        val listener = android.view.Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
+            val totalNs = metrics.getMetric(android.view.FrameMetrics.TOTAL_DURATION)
+            val nowNs = System.nanoTime()
+            if (totalNs > budgetNs) {
+                if (slowWindowStartNs == 0L) {
+                    slowWindowStartNs = nowNs
+                } else if (nowNs - slowWindowStartNs >= windowNs) {
+                    Log.w("LiquidGlass", "Frame budget exceeded for >2s; stepping down glass mode.")
+                    view.post { autoDegraded = true }
                 }
-                lastNs = now
+            } else {
+                slowWindowStartNs = 0L
             }
+        }
+        window.addOnFrameMetricsAvailableListener(listener, handler)
+        onDispose {
+            runCatching { window.removeOnFrameMetricsAvailableListener(listener) }
+            handlerThread.quitSafely()
         }
     }
 
@@ -269,10 +280,15 @@ fun GlassSurface(
     }
 
     val onSurface = MaterialTheme.colorScheme.onSurface
-    val hasLiveBackdrop = effectiveMode != GlassEffectMode.OFF &&
+    val isGlassDisabled = effectiveMode == GlassEffectMode.OFF
+    val hasLiveBackdrop = !isGlassDisabled &&
         backdrop != null &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-    val fallbackHairline = rimStrokeColor ?: onSurface.copy(alpha = if (isDark) 0.14f else 0.09f)
+    val fallbackHairline = rimStrokeColor ?: if (isGlassDisabled) {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    } else {
+        onSurface.copy(alpha = if (isDark) 0.14f else 0.09f)
+    }
 
     val surfaceMod = if (hasLiveBackdrop) {
         val surfaceColor = glassBaseColor.copy(alpha = baseAlpha)
@@ -312,6 +328,7 @@ fun GlassSurface(
             .then(strokeMod)
     } else {
         val fallbackAlpha = when {
+            isGlassDisabled -> 1.0f
             isAmoled -> LiquidGlassTokens.FallbackAlphaAmoled
             isDark -> LiquidGlassTokens.FallbackAlphaDark
             else -> LiquidGlassTokens.FallbackAlphaLight
@@ -329,7 +346,7 @@ fun GlassSurface(
             .clip(shape)
             .background(opaqueSurface, shape)
             .then(
-                if (surfaceOverlay != null) Modifier.background(surfaceOverlay, shape)
+                if (surfaceOverlay != null && !isGlassDisabled) Modifier.background(surfaceOverlay, shape)
                 else Modifier
             )
             .border(rimStrokeWidth, fallbackHairline, shape)

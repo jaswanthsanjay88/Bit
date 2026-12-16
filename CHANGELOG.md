@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.2.1
+
+Changes since `v2.2.0`.
+
+### Speech & Voice (Cactus Whistle)
+- Integrated on-device Cactus Whistle STT (`16.9 MB`, 7 languages) via native JNI bindings for private, low-latency microphone dictation and Live Mode voice conversations.
+- Added a Speech Engine selector (`Cactus Whistle` vs `Default STT`), language chips, thread count slider, keyword biasing, and inline download/delete controls in Voice Settings.
+- Replaced legacy Whisper Tiny entries with Cactus Whistle across Model Store, downloads, onboarding, and setup flows.
+
+### Rendering, Composer & Performance
+- Replaced WebView KaTeX math rendering with a pure native Jetpack Compose math layout engine (`NativeMathRenderer`), eliminating scroll lag in long mathematical responses.
+- Improved streaming parser handling for partial tokens and short numeric tokens, and removed redundant slash triggers inside the expanded composer.
+- Updated SmolVLM and Cactus Whistle vector icons across Model Store and model pickers.
+
+### Liquid Glass & Release Build
+- Fixed `Liquid glass` disable/Material toggle behavior in Appearance Settings so glass effects and backdrop capture turn off cleanly across navigation chrome, composer pills, sheets, and toast banners.
+- Renamed GitHub OAuth configuration secret mapping (`BIT_GITHUB_CLIENT_ID`) to avoid reserved secret prefixes in CI workflows.
+
 ## 2.2.0
 
 Changes since `v2.2.0-beta.3`.

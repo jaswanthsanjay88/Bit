@@ -41,8 +41,12 @@ object AppPaths {
     fun ttsModel(context: Context): File =
         File(models(context), "supertonic-2")
 
-    /** STT model directory (Sherpa ONNX Whisper tiny) */
+    /** STT model directory (Cactus Whistle) */
     fun sttModel(context: Context): File =
+        File(models(context), "cactus-whistle")
+
+    /** Legacy Sherpa ONNX Whisper directory cleaned up when switching to Cactus Whistle */
+    fun legacySherpaSttModel(context: Context): File =
         File(models(context), "sherpa-whisper-tiny")
 
     /** Embedding model directory (package-scoped private dir managed by Android) */

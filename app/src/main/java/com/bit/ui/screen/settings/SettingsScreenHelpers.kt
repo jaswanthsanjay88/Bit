@@ -117,7 +117,7 @@ internal fun isCategoryVisibleInMode(
     } else if (hasOfflineModel) {
         true
     } else {
-        categoryId !in setOf("services", "voice", "hardware", "benchmark", "web_access")
+        categoryId !in setOf("services", "benchmark", "web_access")
     }
 }
 
@@ -143,6 +143,7 @@ internal fun SettingsDashboardPane(
     mcpHasServers: Boolean,
     isIgnoringBattery: Boolean,
     appearanceTrailing: String,
+    performanceMode: com.bit.global.PerformanceMode = com.bit.global.PerformanceMode.PERFORMANCE,
     appVersion: String,
     highlightedSettingId: String?,
     dashboardListState: LazyListState,
@@ -277,19 +278,17 @@ internal fun SettingsDashboardPane(
                         icon = Icons.Rounded.GraphicEq,
                         tone = SettingsGroupTone.VOICE_CORAL,
                         isActivePaneItem = activeKey == "live_mode",
-                        showDivider = showLocalModelSettings,
+                        showDivider = true,
                         onClick = { onSelectCategory("live_mode") }
                     )
-                    if (showLocalModelSettings) {
-                        NavRow(
-                            title = "Voice",
-                            icon = Icons.Rounded.GraphicEq,
-                            tone = SettingsGroupTone.MODELS_CHAT,
-                            isActivePaneItem = activeKey == "voice",
-                            showDivider = false,
-                            onClick = { onSelectCategory("voice") }
-                        )
-                    }
+                    NavRow(
+                        title = "Voice",
+                        icon = Icons.Rounded.GraphicEq,
+                        tone = SettingsGroupTone.MODELS_CHAT,
+                        isActivePaneItem = activeKey == "voice",
+                        showDivider = false,
+                        onClick = { onSelectCategory("voice") }
+                    )
                 }
             }
 
@@ -416,14 +415,19 @@ internal fun SettingsDashboardPane(
                         isActivePaneItem = activeKey == "proxy",
                         onClick = { onSelectCategory("proxy") }
                     )
+                    NavRow(
+                        title = "Hardware",
+                        icon = Icons.Rounded.Memory,
+                        tone = SettingsGroupTone.SYSTEM,
+                        trailingValue = when (performanceMode) {
+                            com.bit.global.PerformanceMode.PERFORMANCE -> "Performance"
+                            com.bit.global.PerformanceMode.BALANCED -> "Balanced"
+                            com.bit.global.PerformanceMode.POWER_SAVING -> "Power Saver"
+                        },
+                        isActivePaneItem = activeKey == "hardware",
+                        onClick = { onSelectCategory("hardware") }
+                    )
                     if (showLocalModelSettings) {
-                        NavRow(
-                            title = "Hardware",
-                            icon = Icons.Rounded.Memory,
-                            tone = SettingsGroupTone.SYSTEM,
-                            isActivePaneItem = activeKey == "hardware",
-                            onClick = { onSelectCategory("hardware") }
-                        )
                         NavRow(
                             title = "Benchmark",
                             icon = Icons.Rounded.Speed,
@@ -560,6 +564,7 @@ internal fun SettingsCategoryDetailContent(
     onNavigateToModelStore: () -> Unit,
     onTriggerCredits: () -> Unit,
     onReplayWelcome: () -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
     installedModels: List<Model>,
     hardwareTuningEnabled: Boolean,
     hardwareProfile: HardwareProfile?,
@@ -582,7 +587,9 @@ internal fun SettingsCategoryDetailContent(
     voices: List<String>,
     hasSttModel: Boolean,
     sttThreads: Int,
-    sttLanguage: String
+    sttLanguage: String,
+    sttEngineMode: com.bit.data.AppSettingsDataStore.SttEngineMode,
+    sttKeywords: String
 ) {
     when (categoryKey) {
         "theme" -> {
@@ -717,6 +724,8 @@ internal fun SettingsCategoryDetailContent(
                                 hasSttModel = hasSttModel,
                                 sttThreads = sttThreads,
                                 sttLanguage = sttLanguage,
+                                sttEngineMode = sttEngineMode,
+                                sttKeywords = sttKeywords,
                                 sttDownloadStates = ttsDownloadStates,
                                 viewModel = viewModel
                             )
@@ -746,7 +755,8 @@ internal fun SettingsCategoryDetailContent(
                         "about" -> aboutSection(
                             appVersion = viewModel.appVersion,
                             onTriggerCredits = onTriggerCredits,
-                            onReplayWelcome = onReplayWelcome
+                            onReplayWelcome = onReplayWelcome,
+                            onCheckForUpdates = onCheckForUpdates
                         )
                     }
                 }

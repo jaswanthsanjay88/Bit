@@ -86,8 +86,57 @@ class DeepSeekDsmlParser : ToolCallParser {
             RegexOption.IGNORE_CASE
         )
 
-        private val POTENTIAL_TAG_PREFIX_REGEX = Regex(
-            """</?[\s]*[|｜]?[\s]*(?:D?S?M?L?[\s]*[|｜]?[\s]*)?(?:(?:[a-zA-Z0-9_\-]+[:_](?:c?a?l?l?s?|t?o?o?l?_?c?a?l?l?s?|f?u?n?c?t?i?o?n?_?c?a?l?l?s?|t?o?o?l?_?c?a?l?l?|f?u?n?c?t?i?o?n?_?c?a?l?l?))|(?:c?a?l?l?s?|t?o?o?l?_?c?a?l?l?s?|f?u?n?c?t?i?o?n?_?c?a?l?l?s?)|i?n?v?o?k?e?|p?a?r?a?m?e?t?e?r?|p?a?r?a?m?|a?r?g?)[^>]*$""",
+        private val GENUINE_TAG_NAMES = listOf(
+            "dsml", "calls", "tool_calls", "function_calls",
+            "invoke", "parameter", "param", "arg", "tool_call", "function_call"
+        )
+
+        /**
+         * Returns true ONLY when an unclosed `<...` tail actually resembles the start
+         * of a DSML / XML tool tag — never for `<20`, `x < y`, `<T>`, etc.
+         */
+        internal fun isPotentialDsmlTagPrefix(rawTail: String): Boolean {
+            if (!rawTail.startsWith("<") || rawTail.contains('>')) return false
+            var idx = 1
+            if (idx < rawTail.length && rawTail[idx] == '/') idx++
+            while (idx < rawTail.length && rawTail[idx].isWhitespace()) idx++
+            val hasBar = idx < rawTail.length && (rawTail[idx] == '|' || rawTail[idx] == '｜')
+            if (hasBar) {
+                idx++
+                while (idx < rawTail.length && rawTail[idx].isWhitespace()) idx++
+            }
+            if (idx >= rawTail.length) return true
+            val rest = rawTail.substring(idx).lowercase()
+            if (hasBar && (rest.startsWith("dsml|") || rest.startsWith("dsml｜"))) return true
+            if (rest.startsWith("dsml|") || rest.startsWith("dsml｜")) return true
+            if ("dsml".startsWith(rest)) return true
+            val token = rest.takeWhile { it.isLetterOrDigit() || it == '_' || it == '-' || it == ':' }
+            if (token.isEmpty() || !token.first().isLetter()) return false
+
+            fun matchesTagOrNamespace(t: String): Boolean {
+                if (GENUINE_TAG_NAMES.any { it.startsWith(t) }) return true
+                if (t.contains(':')) {
+                    val afterColon = t.substringAfter(':')
+                    if (afterColon.isEmpty() || GENUINE_TAG_NAMES.any { it.startsWith(afterColon) }) return true
+                }
+                var sub = t
+                while (sub.contains('_')) {
+                    sub = sub.substringAfter('_')
+                    if (sub.isEmpty() || GENUINE_TAG_NAMES.any { it.startsWith(sub) }) return true
+                }
+                return false
+            }
+
+            if (token.length == rest.length) {
+                if (matchesTagOrNamespace(token)) return true
+                // Still typing namespace before ':' or '_' (e.g. "<ernie" or "<dots")
+                return token.length <= 16
+            }
+            return GENUINE_TAG_NAMES.any { token == it || token.endsWith(":$it") || token.endsWith("_$it") }
+        }
+
+        private val GENUINE_INCOMPLETE_DISCARD_REGEX = Regex(
+            """^</?[\s]*(?:[|｜][\s]*DSML[\s]*[|｜][\s]*(?:calls|invoke|parameter|param|arg)?|(?:DSML[\s]*[|｜][\s]*(?:calls|invoke|parameter|param|arg)?)|[a-zA-Z0-9_\-]+[:_](?:calls|tool_calls|function_calls|tool_call|function_call)\b|calls\b|tool_calls\b|function_calls\b|invoke\b|parameter\b)""",
             RegexOption.IGNORE_CASE
         )
 
@@ -179,11 +228,11 @@ class DeepSeekDsmlParser : ToolCallParser {
             inCallsBlock = false
         }
 
-        // Flush any remaining plain text (excluding unclosed/partial tool tags)
+        // Flush any remaining plain text (discard only genuine truncated tool markup)
         if (buffer.isNotEmpty()) {
             val text = buffer.toString()
             buffer.setLength(0)
-            if (text.isNotEmpty() && !POTENTIAL_TAG_PREFIX_REGEX.containsMatchIn(text) && !OPEN_WRAPPER_REGEX.containsMatchIn(text)) {
+            if (text.isNotEmpty() && !GENUINE_INCOMPLETE_DISCARD_REGEX.containsMatchIn(text) && !OPEN_WRAPPER_REGEX.containsMatchIn(text)) {
                 events.add(ParseEvent.TextDelta(text))
             }
         }
@@ -233,23 +282,21 @@ class DeepSeekDsmlParser : ToolCallParser {
                 if (closeBracketIdx == -1) {
                     // Tag is incomplete
                     if (!isFinish) {
-                        // Check if it could be a DSML/tool tag prefix
-                        if (POTENTIAL_TAG_PREFIX_REGEX.containsMatchIn(buffer.toString())) {
+                        if (buffer.length <= 96 && isPotentialDsmlTagPrefix(buffer.toString())) {
                             // Hold buffer for next chunk
                             break
-                        } else if (buffer.length > 80) {
-                            // Too long to be a tag prefix, release the '<' and continue
+                        } else {
+                            // Not a DSML/tool tag prefix (e.g. `<20`, `x < y`), release `<` immediately
                             val released = buffer.substring(0, 1)
                             buffer.delete(0, 1)
                             events.add(ParseEvent.TextDelta(released))
-                        } else {
-                            break
+                            continue
                         }
                     } else {
-                        // Finish: discard incomplete tool tag instead of polluting user text
+                        // Finish: discard only genuine incomplete tool tag; preserve plain text/code after `<`
                         val text = buffer.toString()
                         buffer.setLength(0)
-                        if (text.isNotEmpty() && !POTENTIAL_TAG_PREFIX_REGEX.containsMatchIn(text) && !OPEN_WRAPPER_REGEX.containsMatchIn(text)) {
+                        if (text.isNotEmpty() && !GENUINE_INCOMPLETE_DISCARD_REGEX.containsMatchIn(text) && !OPEN_WRAPPER_REGEX.containsMatchIn(text)) {
                             events.add(ParseEvent.TextDelta(text))
                         }
                         break

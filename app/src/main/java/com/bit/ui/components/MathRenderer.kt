@@ -254,7 +254,7 @@ private fun processSubscripts(input: String): String {
 }
 
 private fun processFractions(input: String): String =
-    Regex("""\\frac\{([^}]+)\}\{([^}]+)\}""").replace(input) {
+    Regex("""\\(?:frac|dfrac|tfrac|cfrac)\{([^}]+)\}\{([^}]+)\}""").replace(input) {
         val n = it.groupValues[1]; val d = it.groupValues[2]
         if (n.length == 1 && d.length == 1) "$n\u2044$d" else "($n)/($d)"
     }
@@ -337,6 +337,11 @@ private fun processLineBreaks(input: String): String {
 
 internal fun renderMathToUnicode(expression: String): String {
     var r = expression
+        .replace("\\displaystyle", "")
+        .replace("\\textstyle", "")
+        .replace("\\scriptstyle", "")
+        .replace("\\scriptscriptstyle", "")
+        .replace(Regex("""\\(?:Big|big)[lr]?"""), "")
     r = processTextCommands(r)
     r = processBlackboardBold(r)
     r = processCalligraphic(r)

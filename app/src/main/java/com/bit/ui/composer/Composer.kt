@@ -212,7 +212,6 @@ fun BitComposerOverlay(
     isOfflineOnly: Boolean = false,
     onToggleOperatingMode: (() -> Unit)? = null,
     onAttachClick: () -> Unit,
-    onSlashClick: (() -> Unit)? = null,
     onMicClick: () -> Unit,
     onLiveVoiceClick: () -> Unit,
     onSendClick: () -> Unit,
@@ -653,7 +652,9 @@ fun BitComposerOverlay(
             val inputScrollState = rememberScrollState()
 
                 val shape = RoundedCornerShape(cornerRadius)
-                val useLiquidGlassPill = !isExpanded && glassBackdrop != null
+                val useLiquidGlassPill = !isExpanded &&
+                    glassBackdrop != null &&
+                    effectiveGlassMode != com.bit.ui.theme.GlassEffectMode.OFF
                 val pillGlassModifier = if (useLiquidGlassPill) {
                     Modifier.bitLiquidGlass(
                         backdrop = glassBackdrop,
@@ -671,7 +672,7 @@ fun BitComposerOverlay(
 
                 Surface(
                     shape = shape,
-                    color = if (useLiquidGlassPill && canBlurGlass) Color.Transparent else if (useLiquidGlassPill) Color.Transparent else containerColor,
+                    color = if (useLiquidGlassPill) Color.Transparent else containerColor,
                     border = if (useLiquidGlassPill) null else borderStroke,
                     shadowElevation = if (useLiquidGlassPill) 0.dp else shadowElevation,
                     modifier = Modifier
@@ -739,19 +740,7 @@ fun BitComposerOverlay(
 
                                 micButton()
 
-                                AnimatedVisibility(
-                                    visible = showPrimaryActionButton(mode),
-                                    enter = if (reduceMotion) EnterTransition.None else (
-                                        scaleIn(initialScale = 0.8f, animationSpec = ComposerMotion.ButtonSwapSpring) +
-                                            fadeIn(tween(140))
-                                        ),
-                                    exit = if (reduceMotion) ExitTransition.None else (
-                                        scaleOut(targetScale = 0.8f, animationSpec = tween(120)) +
-                                            fadeOut(tween(100))
-                                        )
-                                ) {
-                                    primaryActionButton(primaryAction, isRunning)
-                                }
+                                primaryActionButton(primaryAction, isRunning)
                             }
                         } else {
                             // ── Expanded Card ───────────────────────────────────────────────
@@ -875,6 +864,15 @@ fun BitComposerOverlay(
                                         .padding(horizontal = 16.dp, vertical = 4.dp)
                                         .heightIn(min = 52.dp, max = expandedMaxInputHeight)
                                         .verticalScroll(inputScrollState)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
+                                            if (!isModelLoading) {
+                                                runCatching { focusRequester.requestFocus() }
+                                                keyboardController?.show()
+                                            }
+                                        }
                                 ) {
                                     sharedTextField()
                                 }
@@ -889,102 +887,80 @@ fun BitComposerOverlay(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    plusButton()
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        plusButton()
 
-                                    if (onSlashClick != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .clip(CircleShape)
-                                                .clickable {
-                                                    haptics.selection()
-                                                    onSlashClick()
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = "/",
-                                                style = MaterialTheme.typography.titleMedium.copy(
-                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-
-                                    ComposerInlineSelector(
-                                        label = modelLabel,
-                                        onClick = onModelClick,
-                                        maxTextWidth = 144.dp
-                                    )
-
-                                    if (!isOfflineOnly) {
-                                        val permIcon = when {
-                                            isTurboApproval -> TnIcons.ShieldExclamation
-                                            approvalModeLabel.equals("Review", ignoreCase = true) -> TnIcons.Lock
-                                            approvalModeLabel.equals("Balanced", ignoreCase = true) -> TnIcons.ShieldLock
-                                            else -> TnIcons.Shield
-                                        }
-                                        ComposerToolbarIconButton(
-                                            icon = permIcon,
-                                            contentDescription = "Permissions: $approvalModeLabel",
-                                            tint = if (isTurboApproval) {
-                                                MaterialTheme.colorScheme.error
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            onClick = onPermissionClick
-                                        )
-                                    }
-
-                                    if (onToggleOperatingMode != null) {
                                         ComposerInlineSelector(
-                                            label = if (isOfflineOnly) "Offline" else "Online",
-                                            onClick = onToggleOperatingMode,
-                                            maxTextWidth = 76.dp
+                                            label = modelLabel,
+                                            onClick = onModelClick,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                            maxTextWidth = 180.dp
                                         )
+
+                                        if (!isOfflineOnly) {
+                                            val permIcon = when {
+                                                isTurboApproval -> TnIcons.ShieldExclamation
+                                                approvalModeLabel.equals("Review", ignoreCase = true) -> TnIcons.Lock
+                                                approvalModeLabel.equals("Balanced", ignoreCase = true) -> TnIcons.ShieldLock
+                                                else -> TnIcons.Shield
+                                            }
+                                            ComposerToolbarIconButton(
+                                                icon = permIcon,
+                                                contentDescription = "Permissions: $approvalModeLabel",
+                                                tint = if (isTurboApproval) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                onClick = onPermissionClick
+                                            )
+                                        }
+
+                                        if (onToggleOperatingMode != null) {
+                                            ComposerInlineSelector(
+                                                label = if (isOfflineOnly) "Offline" else "Online",
+                                                onClick = onToggleOperatingMode,
+                                                maxTextWidth = 76.dp
+                                            )
+                                        }
                                     }
 
-                                    Spacer(modifier = Modifier.weight(1f))
-
-                                    AnimatedVisibility(
-                                        visible = mode == ComposerMode.RunningTyping,
-                                        enter = if (reduceMotion) EnterTransition.None else (
-                                            scaleIn(initialScale = 0.8f, animationSpec = ComposerMotion.ButtonSwapSpring) +
-                                                fadeIn(tween(140))
-                                            ),
-                                        exit = if (reduceMotion) ExitTransition.None else (
-                                            scaleOut(targetScale = 0.8f, animationSpec = tween(120)) +
-                                                fadeOut(tween(100))
-                                            )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        ComposerCircleIconButton(
-                                            icon = TnIcons.PlayerStop,
-                                            contentDescription = "Stop current run",
-                                            containerColor = if (isDark) {
-                                                MaterialTheme.colorScheme.surfaceContainerHighest
-                                            } else {
-                                                MaterialTheme.colorScheme.surfaceContainerHigh
-                                            },
-                                            iconTint = MaterialTheme.colorScheme.onSurface,
-                                            onClick = onStopClick
-                                        )
-                                    }
-
-                                    micButton()
-
-                                    AnimatedVisibility(
-                                        visible = showPrimaryActionButton(mode),
-                                        enter = if (reduceMotion) EnterTransition.None else (
-                                            scaleIn(initialScale = 0.8f, animationSpec = ComposerMotion.ButtonSwapSpring) +
-                                                fadeIn(tween(140))
-                                            ),
-                                        exit = if (reduceMotion) ExitTransition.None else (
-                                            scaleOut(targetScale = 0.8f, animationSpec = tween(120)) +
-                                                fadeOut(tween(100))
+                                        AnimatedVisibility(
+                                            visible = mode == ComposerMode.RunningTyping,
+                                            enter = if (reduceMotion) EnterTransition.None else (
+                                                scaleIn(initialScale = 0.8f, animationSpec = ComposerMotion.ButtonSwapSpring) +
+                                                    fadeIn(tween(140))
+                                                ),
+                                            exit = if (reduceMotion) ExitTransition.None else (
+                                                scaleOut(targetScale = 0.8f, animationSpec = tween(120)) +
+                                                    fadeOut(tween(100))
+                                                )
+                                        ) {
+                                            ComposerCircleIconButton(
+                                                icon = TnIcons.PlayerStop,
+                                                contentDescription = "Stop current run",
+                                                containerColor = if (isDark) {
+                                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                                },
+                                                iconTint = MaterialTheme.colorScheme.onSurface,
+                                                onClick = onStopClick
                                             )
-                                    ) {
+                                        }
+
+                                        micButton()
+
                                         primaryActionButton(primaryAction, isRunning)
                                     }
                                 }
@@ -1009,14 +985,14 @@ private fun ComposerCircleIconButton(
 ) {
     Box(
         modifier = modifier
-            .size(48.dp)
+            .size(width = 40.dp, height = 44.dp)
             .clip(CircleShape)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(34.dp)
                 .clip(CircleShape)
                 .background(containerColor),
             contentAlignment = Alignment.Center
@@ -1041,7 +1017,7 @@ private fun ComposerToolbarIconButton(
 ) {
     Box(
         modifier = modifier
-            .size(48.dp)
+            .size(width = 38.dp, height = 44.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -1091,7 +1067,7 @@ private fun ComposerPrimaryCircleButton(
 
     Box(
         modifier = Modifier
-            .size(48.dp)
+            .size(width = 40.dp, height = 44.dp)
             .then(scaleModifier)
             .clip(CircleShape)
             .clickable(enabled = !isModelLoading, onClick = onClickAction),
@@ -1099,7 +1075,7 @@ private fun ComposerPrimaryCircleButton(
     ) {
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(34.dp)
                 .clip(CircleShape)
                 .background(containerColor),
             contentAlignment = Alignment.Center
@@ -1208,14 +1184,14 @@ private fun ComposerPlanDismissChip(
 private fun ComposerInlineSelector(
     label: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     maxTextWidth: Dp = 180.dp,
     leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null
 ) {
     val isDark = LocalDarkMode.current
     val pillBg = if (isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.055f)
-    val rimColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.24f else 0.18f)
     Row(
-        modifier = Modifier
+        modifier = modifier
             .defaultMinSize(minHeight = 32.dp)
             .clip(CircleShape)
             .background(pillBg)
@@ -1238,7 +1214,9 @@ private fun ComposerInlineSelector(
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = maxTextWidth)
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .widthIn(max = maxTextWidth)
         )
         Icon(
             imageVector = TnIcons.ChevronDown,

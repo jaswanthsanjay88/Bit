@@ -50,7 +50,7 @@ object DeviceTuner {
         profile: HardwareProfile,
         modelSizeMB: Int,
         modelName: String = "",
-        mode: PerformanceMode = PerformanceMode.BALANCED
+        mode: PerformanceMode = PerformanceMode.PERFORMANCE
     ): GgufLoadingParams {
         val quant = QuantLevel.fromModelName(modelName)
         val topo = profile.cpuTopology

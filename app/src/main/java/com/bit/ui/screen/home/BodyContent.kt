@@ -1931,27 +1931,31 @@ private fun AssistantMessageRow(
 
     val hapticsAsst = com.bit.ui.theme.LocalBitHaptics.current
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (onLongClick != null) {
-                    Modifier.combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                        onLongClick = {
-                            hapticsAsst.buildup()
-                            onLongClick(msg)
-                        }
-                    )
-                } else Modifier
-            ),
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        com.bit.ui.screen.home.AssistantMessageHeader(
-            message = msg,
-            imageBlurEnabled = imageBlurEnabled
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (onLongClick != null) {
+                        Modifier.combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                            onLongClick = {
+                                hapticsAsst.buildup()
+                                onLongClick(msg)
+                            }
+                        )
+                    } else Modifier
+                )
+        ) {
+            com.bit.ui.screen.home.AssistantMessageHeader(
+                message = msg,
+                imageBlurEnabled = imageBlurEnabled
+            )
+        }
 
         if (!suppressLegacyRunBlocks) {
             val toolSteps = remember(msg.toolChainSteps) {

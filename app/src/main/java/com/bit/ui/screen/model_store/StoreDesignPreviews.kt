@@ -109,19 +109,19 @@ private fun PreviewShowcaseContent() {
                     showDivider = true
                 )
                 ListRow(
-                    title = "Whisper Tiny",
-                    subtitle = "Whisper · 78 MB",
+                    title = "Cactus Whistle",
+                    subtitle = "Cactus · 16.9 MB",
                     leading = {
                         ModelAvatarTile(
-                            name = "Whisper Tiny",
-                            id = "whisper-tiny",
+                            name = "Cactus Whistle",
+                            id = "cactus-whistle",
                             modelType = ModelType.STT
                         )
                     },
                     trailing = {
                         GetButton(
                             state = GetButtonState.Installed,
-                            modelName = "Whisper Tiny",
+                            modelName = "Cactus Whistle",
                             onGet = {},
                             onCancel = {}
                         )

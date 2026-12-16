@@ -48,11 +48,10 @@ class ModelRepositoryDataStore(private val context: Context) {
                 isEnabled = false,
                 category = ModelCategory.GENERAL
             ),
-
             HFModelRepository(
-                id = "sherpa-whisper-tiny",
-                name = "Whisper Tiny (STT)",
-                repoPath = "csukuangfj/sherpa-onnx-whisper-tiny.en",
+                id = "cactus-whistle",
+                name = "Cactus Whistle (STT)",
+                repoPath = "Cactus-Compute/whistle",
                 modelType = ModelType.STT,
                 isEnabled = false,
                 category = ModelCategory.GENERAL
@@ -71,6 +70,7 @@ class ModelRepositoryDataStore(private val context: Context) {
             if (json != null) {
                 try {
                     val saved = Json.decodeFromString<List<HFModelRepository>>(json)
+                        .filterNot { it.id == "sherpa-whisper-tiny" }
                     val savedIds = saved.map { it.id }.toSet()
                     val newDefaults = DEFAULT_REPOSITORIES.filter {
                         it.id !in savedIds && it.id !in deletedIds

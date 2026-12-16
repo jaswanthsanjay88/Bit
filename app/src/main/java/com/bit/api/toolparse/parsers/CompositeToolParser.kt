@@ -41,12 +41,6 @@ class CompositeToolParser(
 
     companion object {
         private const val TAG = "ToolParser"
-
-        // Generic stream leak guard: `<[/]?[ |｜]name[ |｜]...>` or `<...`
-        private val GENERIC_LEAK_GUARD_REGEX = Regex(
-            """</?[\s]*[|｜]?[\s]*[a-zA-Z0-9_\-]+[\s]*[|｜]?[\s]*.*$""",
-            RegexOption.IGNORE_CASE
-        )
     }
 
     fun setActive(parser: ToolCallParser) {
@@ -106,8 +100,8 @@ class CompositeToolParser(
                     events.add(ParseEvent.TextDelta(safePrefix))
                     holdBuffer.delete(0, markerIdx)
                 }
-            } else if (suffix.contains('>') || suffix.length > 100) {
-                // Suffix was completed (e.g. `<p>` or `<br>`) and not claimed by any tool parser
+            } else {
+                // Not a registered marker prefix (e.g. `<20`, `stats["present"]`), flush immediately
                 events.add(ParseEvent.TextDelta(str))
                 holdBuffer.setLength(0)
             }
@@ -117,11 +111,12 @@ class CompositeToolParser(
     }
 
     private fun isPotentialMarkerPrefix(suffix: String): Boolean {
-        if (suffix.startsWith("<") && (suffix.contains("|") || suffix.contains("｜") || suffix.length < 30)) {
+        if (suffix.length > 48) return false
+        if (suffix.startsWith("<") && DeepSeekDsmlParser.isPotentialDsmlTagPrefix(suffix)) {
             return true
         }
         val allMarkers = markers().openMarkers + markers().closeMarkers
-        return allMarkers.any { it.startsWith(suffix) } || GENERIC_LEAK_GUARD_REGEX.containsMatchIn(suffix)
+        return allMarkers.any { it.startsWith(suffix, ignoreCase = true) }
     }
 
     override fun finish(): List<ParseEvent> {
@@ -145,7 +140,8 @@ class CompositeToolParser(
     }
 
     override fun extract(full: String): ParseResult {
-        val matched = candidateParsers.firstOrNull { it.sniff(full) } ?: candidateParsers.first()
+        val matched = candidateParsers.firstOrNull { it.sniff(full) }
+            ?: return ParseResult(text = full.trim(), calls = emptyList())
         return matched.extract(full)
     }
 

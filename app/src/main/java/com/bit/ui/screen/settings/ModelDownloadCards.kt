@@ -17,11 +17,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -56,6 +58,7 @@ internal fun AppleModelDownloadRow(
     statusLabel: String = "Installed",
     isInstalled: Boolean = false,
     onActivate: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
     showDivider: Boolean = true
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -244,6 +247,22 @@ internal fun AppleModelDownloadRow(
                             tint = ext.positive,
                             modifier = Modifier.size(18.dp)
                         )
+                        if (onDelete != null) {
+                            IconButton(
+                                onClick = {
+                                    haptics.selection()
+                                    onDelete()
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Remove $title",
+                                    tint = scheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
 

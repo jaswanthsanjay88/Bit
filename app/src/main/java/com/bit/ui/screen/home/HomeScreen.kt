@@ -546,7 +546,15 @@ fun HomeScreen(
                         .background(contentSurfaceColor)
                 ) {
                     com.bit.ui.components.GlassPerformanceHost(enabled = true) {
-                        CompositionLocalProvider(LocalBackdrop provides layerBackdrop) {
+                        val effectiveHomeBackdrop = if (
+                            com.bit.ui.components.resolveEffectiveGlassMode() != com.bit.ui.theme.GlassEffectMode.OFF &&
+                            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+                        ) {
+                            layerBackdrop
+                        } else {
+                            null
+                        }
+                        CompositionLocalProvider(LocalBackdrop provides effectiveHomeBackdrop) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             Scaffold(
                                 containerColor = MaterialTheme.colorScheme.background,
@@ -580,7 +588,7 @@ fun HomeScreen(
                                         chatViewModel = chatViewModel,
                                         llmModelViewModel = llmModelViewModel,
                                         bit = bit,
-                                        backdrop = layerBackdrop
+                                        backdrop = effectiveHomeBackdrop
                                     )
                                 }
                             ) { paddingValues ->
@@ -589,7 +597,7 @@ fun HomeScreen(
                                     chatViewModel = chatViewModel,
                                     llmModelViewModel = llmModelViewModel,
                                     liquidState = liquidState,
-                                    backdrop = layerBackdrop,
+                                    backdrop = effectiveHomeBackdrop,
                                     onModelSelectedNavigate = onModelSelectedNavigate,
                                     onOpenModelStore = { onStoreButtonClicked("models") },
                                     bit = bit,
@@ -612,7 +620,7 @@ fun HomeScreen(
                                 onOpenProjectPicker = { showProjectPickerSheet = true },
                                 onOpenSkillsClick = onOpenSkillsClick,
                                 liquidState = liquidState,
-                                backdrop = layerBackdrop
+                                backdrop = effectiveHomeBackdrop
                             )
 
                             // Top in-app approval banner when another chat awaits approval

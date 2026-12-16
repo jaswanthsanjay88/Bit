@@ -335,7 +335,7 @@ class AppStorageRepository(
                         StorageFileItem(
                             id = sttDir.absolutePath,
                             path = sttDir.absolutePath,
-                            displayName = "STT Whisper (${sttDir.name})",
+                            displayName = "STT Cactus Whistle (${sttDir.name})",
                             sizeBytes = calculateDirectorySize(sttDir),
                             lastModified = sttDir.lastModified(),
                             categoryId = categoryId,

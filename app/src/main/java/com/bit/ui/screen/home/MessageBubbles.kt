@@ -271,7 +271,8 @@ private fun UserMessageContent(
                 codeBg = if (isDark) surfaceContainer.copy(alpha = 0.65f) else surfaceContainer.copy(alpha = 0.85f),
                 codeTextColor = onSurface,
                 highlightBg = primary.copy(alpha = 0.25f),
-                mathColor = primary
+                mathColor = onSurface,
+                linkColor = primary
             )
         }
 
@@ -383,7 +384,6 @@ internal fun AssistantStreamingBubble(
             com.bit.ui.components.markdown.MarkdownPreprocessor.stripRawToolCallTagsPreservingWhitespace(text)
         }
         val parsedMessage = remember(cleanDisplayed) { parseThinkingTags(cleanDisplayed) }
-        val streamingState = remember { com.bit.ui.components.markdown.StreamingMarkdownRenderState() }
 
         LaunchedEffect(parsedMessage.actualContent.isNotEmpty()) {
             if (parsedMessage.actualContent.isNotEmpty()) {
@@ -392,9 +392,6 @@ internal fun AssistantStreamingBubble(
                     "PERF_UI_STREAMING_BUBBLE_SHOWN len=${parsedMessage.actualContent.length} preview='${parsedMessage.actualContent.take(24)}'"
                 )
             }
-        }
-        LaunchedEffect(parsedMessage.actualContent) {
-            streamingState.offer(parsedMessage.actualContent, isStreaming = true)
         }
 
         Column(
@@ -418,22 +415,11 @@ internal fun AssistantStreamingBubble(
                         .fillMaxWidth()
                         .padding(horizontal = Standards.SpacingMd)
                 ) {
-                    val bodyStyle = MaterialTheme.typography.bodyLarge
-                    val bodyColor = MaterialTheme.colorScheme.onSurface
-                    com.bit.ui.components.markdown.IncrementalStreamingMarkdownView(
-                        state = streamingState,
-                        modifier = Modifier.fillMaxWidth(),
-                        renderLiveTail = { tailText ->
-                            Text(
-                                text = tailText,
-                                style = bodyStyle,
-                                color = bodyColor,
-                                modifier = Modifier.padding(horizontal = Standards.SpacingXs)
-                            )
-                        }
-                    ) { blockText ->
-                        MarkdownText(text = blockText)
-                    }
+                    MarkdownText(
+                        text = parsedMessage.actualContent,
+                        streaming = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }

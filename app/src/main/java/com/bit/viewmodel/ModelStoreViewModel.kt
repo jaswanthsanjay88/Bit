@@ -624,6 +624,9 @@ class ModelStoreViewModel @Inject constructor(
         viewModelScope.launch {
             _deleteInProgress.value = model.id
             try {
+                if (model.providerType == ProviderType.STT) {
+                    com.bit.stt.CactusSttEngine.deleteModelFiles(getApplication())
+                }
                 // Delete model file if it's in app's internal directory
                 val modelFile = File(model.modelPath)
                 if (modelFile.exists() && modelFile.absolutePath.startsWith(appModelsDir.absolutePath)) {
@@ -734,7 +737,7 @@ class ModelStoreViewModel @Inject constructor(
 
                 lowerTags.any { tag -> tag in listOf("text-to-speech", "tts") } || lowerId.contains("tts") -> ModelType.TTS
 
-                lowerTags.any { tag -> tag in listOf("automatic-speech-recognition", "stt", "speech-recognition", "whisper") } || lowerId.contains("whisper") -> ModelType.STT
+                lowerTags.any { tag -> tag in listOf("automatic-speech-recognition", "stt", "speech-recognition", "whistle") } || lowerId.contains("whistle") -> ModelType.STT
 
                 else -> ModelType.GGUF
             }
@@ -780,7 +783,7 @@ class ModelStoreViewModel @Inject constructor(
 
                 lowerTags.any { tag -> tag in listOf("text-to-speech", "tts") } || lowerId.contains("tts") -> ModelType.TTS
 
-                lowerTags.any { tag -> tag in listOf("automatic-speech-recognition", "stt", "speech-recognition", "whisper") } || lowerId.contains("whisper") -> ModelType.STT
+                lowerTags.any { tag -> tag in listOf("automatic-speech-recognition", "stt", "speech-recognition", "whistle") } || lowerId.contains("whistle") -> ModelType.STT
 
                 else -> ModelType.GGUF
             }

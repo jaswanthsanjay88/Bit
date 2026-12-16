@@ -1137,28 +1137,42 @@ class ChatViewModel @Inject constructor(
         cancelSttRecording()
 
         val basePrefix = initialDraft.trimEnd()
-        val canUsePlatform = !offlineOnly && android.speech.SpeechRecognizer.isRecognitionAvailable(appContext)
-        val hasSherpa = com.bit.stt.SherpaSTTEngine.hasModelFiles(appContext)
+        viewModelScope.launch {
+            val engineMode = runCatching { appSettings.sttEngineMode.first() }
+                .getOrDefault(AppSettingsDataStore.SttEngineMode.CACTUS_WHISTLE)
+            val hasWhistle = com.bit.stt.CactusSttEngine.hasModelFiles(appContext)
+            val hasPlatformRec = android.speech.SpeechRecognizer.isRecognitionAvailable(appContext)
+            val useCactus = offlineOnly || engineMode == AppSettingsDataStore.SttEngineMode.CACTUS_WHISTLE
 
-        if (!canUsePlatform && !hasSherpa) {
-            val msg = if (offlineOnly) {
-                "Offline speech model not downloaded. Open Voice settings to download."
+            if (useCactus) {
+                if (!hasWhistle) {
+                    val msg = "Cactus Whistle speech model not downloaded. Open Voice settings to download."
+                    _liveDictationState.value = LiveDictationUi(prefix = basePrefix, errorMessage = msg)
+                    return@launch
+                }
+                _liveDictationState.value = LiveDictationUi(
+                    prefix = basePrefix,
+                    isListening = true
+                )
+                startCactusStreamingDictation()
+            } else if (hasPlatformRec) {
+                _liveDictationState.value = LiveDictationUi(
+                    prefix = basePrefix,
+                    isListening = true
+                )
+                startPlatformSpeechDictation()
+            } else if (hasWhistle) {
+                _liveDictationState.value = LiveDictationUi(
+                    prefix = basePrefix,
+                    isListening = true
+                )
+                startCactusStreamingDictation()
             } else {
-                "Couldn't hear that. Try again."
+                _liveDictationState.value = LiveDictationUi(
+                    prefix = basePrefix,
+                    errorMessage = "Speech recognition is unavailable. Download Cactus Whistle in Voice settings."
+                )
             }
-            _liveDictationState.value = LiveDictationUi(prefix = basePrefix, errorMessage = msg)
-            return
-        }
-
-        _liveDictationState.value = LiveDictationUi(
-            prefix = basePrefix,
-            isListening = true
-        )
-
-        if (canUsePlatform) {
-            startPlatformSpeechDictation()
-        } else {
-            startSherpaStreamingDictation()
         }
     }
 
@@ -1239,14 +1253,14 @@ class ChatViewModel @Inject constructor(
                                 isListening = false
                             )
                             setComposerDraft(fullDraft)
-                        } else if (com.bit.stt.SherpaSTTEngine.hasModelFiles(appContext) &&
-                            error == android.speech.SpeechRecognizer.ERROR_NETWORK ||
-                            error == android.speech.SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                        } else if (com.bit.stt.CactusSttEngine.hasModelFiles(appContext) &&
+                            (error == android.speech.SpeechRecognizer.ERROR_NETWORK ||
+                                error == android.speech.SpeechRecognizer.ERROR_NETWORK_TIMEOUT)
                         ) {
                             teardownPlatformSpeechRecognizer()
                             _liveSttRecording.value = false
-                            if (com.bit.stt.SherpaSTTEngine.hasModelFiles(appContext)) {
-                                startSherpaStreamingDictation()
+                            if (com.bit.stt.CactusSttEngine.hasModelFiles(appContext)) {
+                                startCactusStreamingDictation()
                                 return
                             }
                             _liveDictationState.value = LiveDictationUi(
@@ -1291,8 +1305,8 @@ class ChatViewModel @Inject constructor(
             } catch (e: Exception) {
                 Log.e("ChatViewModel", "Platform SpeechRecognizer failed: ${e.message}", e)
                 _liveSttRecording.value = false
-                if (com.bit.stt.SherpaSTTEngine.hasModelFiles(appContext)) {
-                    startSherpaStreamingDictation()
+                if (com.bit.stt.CactusSttEngine.hasModelFiles(appContext)) {
+                    startCactusStreamingDictation()
                 } else {
                     _liveDictationState.value = _liveDictationState.value.copy(
                         isListening = false,
@@ -1303,39 +1317,44 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    private fun startSherpaStreamingDictation() {
+    private fun startCactusStreamingDictation() {
         sttAudioData.reset()
+        _liveSttRecording.value = true
+        _liveSttAmplitude.value = 0f
         sttCollectJob = viewModelScope.launch(Dispatchers.IO) {
-            com.bit.stt.SherpaSTTEngine.enterLiveSession(appContext)
+            val streamBuffer = java.io.ByteArrayOutputStream()
+            com.bit.stt.CactusSttEngine.enterLiveSession(appContext)
             var sawSpeech = false
             val startMs = System.currentTimeMillis()
             var lastSpeechMs = startMs
-            var lastPartialDecodeMs = startMs
             var autoStopTriggered = false
 
             try {
                 audioCaptureService.startCapture().collect { chunk ->
                     sttAudioData.write(chunk)
+                    streamBuffer.write(chunk)
                     val now = System.currentTimeMillis()
                     val rms = computePcmRms(chunk)
-                    if (rms >= 0.022f) {
+                    _liveSttAmplitude.value = (rms * 4.5f).coerceIn(0f, 1f)
+                    if (rms >= 0.020f) {
                         sawSpeech = true
                         lastSpeechMs = now
                     }
 
-                    // Stream live partial transcripts every ~1.2s once speech begins
-                    if (sawSpeech && now - lastPartialDecodeMs >= 1200L && sttPartialJob?.isActive != true) {
-                        lastPartialDecodeMs = now
-                        val snapshot = sttAudioData.toByteArray()
+                    // Feed ~960ms chunks (16kHz * 2 bytes * 0.96s ≈ 30,720 bytes) to Cactus Whistle stream
+                    if (sawSpeech && streamBuffer.size() >= 30_720 && sttPartialJob?.isActive != true) {
+                        val deltaBytes = streamBuffer.toByteArray()
+                        streamBuffer.reset()
                         sttPartialJob = viewModelScope.launch(Dispatchers.Default) {
-                            val partialHypothesis = com.bit.stt.SherpaSTTEngine.transcribe(appContext, snapshot).trim()
-                            if (partialHypothesis.isNotBlank() && isSttRecording.value) {
+                            val update = com.bit.stt.CactusSttEngine.streamChunk(appContext, deltaBytes)
+                            val hypothesis = update.combinedText.trim()
+                            if (hypothesis.isNotBlank() && isSttRecording.value) {
                                 val cur = _liveDictationState.value
-                                val settled = joinDictationText(cur.prefix, cur.committed)
-                                val combined = joinDictationText(settled, partialHypothesis)
-                                val startIdx = (combined.length - partialHypothesis.length).coerceAtLeast(0)
+                                val combined = joinDictationText(cur.prefix, hypothesis)
+                                val startIdx = (combined.length - update.pendingText.length).coerceAtLeast(0)
                                 _liveDictationState.value = cur.copy(
-                                    partial = partialHypothesis,
+                                    committed = update.committedText,
+                                    partial = update.pendingText,
                                     partialStartIndex = startIdx,
                                     errorMessage = null
                                 )
@@ -1368,7 +1387,9 @@ class ChatViewModel @Inject constructor(
         teardownPlatformSpeechRecognizer()
         audioCaptureService.stopCapture()
         sttAudioData.reset()
-        com.bit.stt.SherpaSTTEngine.exitLiveSession()
+        viewModelScope.launch(Dispatchers.IO) {
+            com.bit.stt.CactusSttEngine.exitLiveSession()
+        }
         _liveSttRecording.value = false
         _liveSttAmplitude.value = 0f
         _isSttTranscribing.value = false
@@ -1414,10 +1435,14 @@ class ChatViewModel @Inject constructor(
 
         val audioBytes = sttAudioData.toByteArray()
         sttAudioData.reset()
+        _liveSttRecording.value = false
+        _liveSttAmplitude.value = 0f
 
         val cur = _liveDictationState.value
         if (audioBytes.isEmpty()) {
-            com.bit.stt.SherpaSTTEngine.exitLiveSession()
+            viewModelScope.launch(Dispatchers.IO) {
+                com.bit.stt.CactusSttEngine.exitLiveSession()
+            }
             if (cur.partial.isBlank() && cur.committed.isBlank()) {
                 _liveDictationState.value = LiveDictationUi(
                     prefix = cur.prefix,
@@ -1433,23 +1458,29 @@ class ChatViewModel @Inject constructor(
             _isSttTranscribing.value = true
             _liveDictationState.value = cur.copy(isListening = false, isTranscribing = true)
             try {
-                if (!com.bit.stt.SherpaSTTEngine.hasModelFiles(appContext)) {
+                if (!com.bit.stt.CactusSttEngine.hasModelFiles(appContext)) {
                     _liveDictationState.value = cur.copy(
                         isListening = false,
                         isTranscribing = false,
-                        errorMessage = "Offline speech model not downloaded."
+                        errorMessage = "Cactus Whistle model not downloaded."
                     )
                     return@launch
                 }
-                val transcribedText = com.bit.stt.SherpaSTTEngine.transcribe(appContext, audioBytes).trim()
+                val streamFinal = com.bit.stt.CactusSttEngine.finishStream(appContext).trim()
+                val transcribedText = if (streamFinal.isNotBlank()) {
+                    streamFinal
+                } else {
+                    com.bit.stt.CactusSttEngine.transcribe(appContext, audioBytes).trim()
+                }
                 val latest = _liveDictationState.value
-                val finalWords = transcribedText.ifBlank { latest.partial.trim() }
+                val finalWords = transcribedText.ifBlank {
+                    joinDictationText(latest.committed, latest.partial).trim()
+                }
                 if (finalWords.isNotBlank()) {
-                    val fullCommitted = joinDictationText(latest.committed, finalWords)
-                    val fullDraft = joinDictationText(latest.prefix, fullCommitted)
+                    val fullDraft = joinDictationText(latest.prefix, finalWords)
                     _liveDictationState.value = LiveDictationUi(
                         prefix = latest.prefix,
-                        committed = fullCommitted,
+                        committed = finalWords,
                         partial = "",
                         partialStartIndex = -1,
                         isListening = false,
@@ -1472,7 +1503,7 @@ class ChatViewModel @Inject constructor(
                     errorMessage = "Couldn't hear that. Try again."
                 )
             } finally {
-                com.bit.stt.SherpaSTTEngine.exitLiveSession()
+                com.bit.stt.CactusSttEngine.exitLiveSession()
                 _isSttTranscribing.value = false
             }
         }

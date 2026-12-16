@@ -61,7 +61,7 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
     private val _showPerformancePicker = MutableStateFlow(false)
     val showPerformancePicker: StateFlow<Boolean> = _showPerformancePicker
 
-    private val _selectedPerformanceMode = MutableStateFlow(PerformanceMode.BALANCED)
+    private val _selectedPerformanceMode = MutableStateFlow(PerformanceMode.PERFORMANCE)
     val selectedPerformanceMode: StateFlow<PerformanceMode> = _selectedPerformanceMode
 
     // ==================== Setup Model Definitions ====================
@@ -178,7 +178,7 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
                         it.providerType == ProviderType.GGUF || it.providerType == ProviderType.DIFFUSION
                     }
                     if (hasTextOrImage) {
-                        appSettingsDataStore.savePerformanceMode(PerformanceMode.BALANCED)
+                        appSettingsDataStore.savePerformanceMode(PerformanceMode.PERFORMANCE)
                         setupDataStore.completeSetup()
                         _setupComplete.value = true
                     }
@@ -233,7 +233,7 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
             }
             SetupOption.POWER_MODE -> {
                 viewModelScope.launch {
-                    appSettingsDataStore.savePerformanceMode(PerformanceMode.BALANCED)
+                    appSettingsDataStore.savePerformanceMode(PerformanceMode.PERFORMANCE)
                     setupDataStore.skipSetup()
                     _setupComplete.value = true
                 }
@@ -446,7 +446,7 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
             appSettingsDataStore.saveLastModelId(modelId)
 
             // 4. Complete setup
-            appSettingsDataStore.savePerformanceMode(PerformanceMode.BALANCED)
+            appSettingsDataStore.savePerformanceMode(PerformanceMode.PERFORMANCE)
             setupDataStore.completeSetup()
             _setupComplete.value = true
         }

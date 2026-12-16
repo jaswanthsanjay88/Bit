@@ -4,7 +4,18 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,9 +25,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,31 +38,40 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.selection.DisableSelection
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.outlined.OpenInFull
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.CardDefaults
 import androidx.compose.runtime.Composable
@@ -90,10 +112,26 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bit.ui.components.markdown.AnswerTableScrollHint
+import com.bit.ui.components.markdown.AnswerTableSurface
+import com.bit.ui.components.markdown.ExpandedMarkdownTableDialog
+import com.bit.ui.components.markdown.LocalStreamFade
+import com.bit.ui.components.markdown.MarkdownStreamTracker
+import com.bit.ui.components.markdown.STREAM_FENCE_CAP
+import com.bit.ui.components.markdown.STREAM_INLINE_CAP
+import com.bit.ui.components.markdown.keepLiveHeight
+import com.bit.ui.components.markdown.markdownColumnWidths
+import com.bit.ui.components.markdown.rememberPacedText
+import com.bit.ui.components.markdown.rememberStreamFade
+import com.bit.ui.components.markdown.stabilizeLiveTail
+import com.bit.ui.components.markdown.streamFade
+import com.bit.ui.components.markdown.tableAsTsv
 import com.bit.ui.icons.TnIcons
 import com.bit.ui.theme.MapleMonoFontFamily
 import com.bit.ui.theme.extendedColors
 import com.bit.global.Standards
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 // ── Backward-compat composition local ──
 
@@ -127,7 +165,8 @@ data class InlineColors(
     val codeTextColor: Color = Color.Unspecified,
     val highlightBg: Color,
     val mathColor: Color,
-    val boldTextColor: Color = Color.Unspecified
+    val boldTextColor: Color = Color.Unspecified,
+    val linkColor: Color = Color.Unspecified
 )
 
 // ── Global Markdown LRU Cache (Fast 120fps Scroll Recycled View Cache) ──
@@ -238,10 +277,48 @@ fun prewarmMarkdownText(raw: String) = MarkdownCache.prewarm(raw)
 fun MarkdownText(
     text: String,
     modifier: Modifier = Modifier,
-    mutedBody: Boolean = false
+    mutedBody: Boolean = false,
+    streaming: Boolean = false
 ) {
-    val processedText = remember(text) { MarkdownCache.getOrPreprocess(text) }
-    val parsedContent = remember(processedText) { MarkdownCache.getOrParse(processedText) }
+    val pacedText = rememberPacedText(text, live = streaming)
+    val cleanText = remember(pacedText, streaming) {
+        if (streaming) {
+            com.bit.ui.components.markdown.MarkdownPreprocessor.toRenderableMarkdownTextPreservingStreaming(pacedText)
+        } else {
+            MarkdownCache.getOrPreprocess(pacedText)
+        }
+    }
+    val tracker = remember { MarkdownStreamTracker() }
+    val window = remember(cleanText, streaming) {
+        if (streaming) tracker.update(cleanText) else null
+    }
+    val cut = if (streaming && window != null) window.stableEnd.coerceIn(0, cleanText.length) else cleanText.length
+    val stableText = remember(cut, streaming, window?.revision, if (!streaming) cleanText else null) {
+        cleanText.substring(0, cut)
+    }
+    val stableElements = remember(stableText, streaming) {
+        if (streaming) parseMarkdown(stableText) else MarkdownCache.getOrParse(stableText)
+    }
+    val cappedFence = streaming && window?.fenceBodyStart != null &&
+        cleanText.length - window.fenceBodyStart > STREAM_FENCE_CAP
+    val tailText = remember(cleanText, cut, streaming, window?.openFenceStart, window?.fenceBodyStart, cappedFence) {
+        if (!streaming) "" else if (cappedFence && window?.fenceBodyStart != null) {
+            cleanText.substring(cut, window.fenceBodyStart) + "…\n" + cleanText.takeLast(STREAM_FENCE_CAP)
+        } else if (window?.openFenceStart != null) {
+            cleanText.substring(cut)
+        } else {
+            stabilizeLiveTail(cleanText.substring(cut))
+        }
+    }
+    val tailElements = remember(tailText, streaming, window?.openFenceStart) {
+        if (!streaming || tailText.isEmpty()) emptyList() else parseStreamingTailElements(tailText, hasOpenFence = window?.openFenceStart != null)
+    }
+    val allElements = stableElements + tailElements
+    val liveFrom = if (streaming) stableElements.size else Int.MAX_VALUE
+    val fullFenceCopySource: (() -> String)? = if (cappedFence && window?.fenceBodyStart != null) {
+        { cleanText.substring(window.fenceBodyStart).trimEnd('\n') }
+    } else null
+
     val isDark = com.bit.ui.theme.LocalDarkMode.current
     val surfaceContainer = MaterialTheme.colorScheme.surfaceContainerHighest
     val onSurface = MaterialTheme.colorScheme.onSurface
@@ -251,18 +328,41 @@ fun MarkdownText(
             codeBg = if (isDark) surfaceContainer.copy(alpha = 0.65f) else surfaceContainer.copy(alpha = 0.85f),
             codeTextColor = onSurface,
             highlightBg = primary.copy(alpha = 0.25f),
-            mathColor = primary,
-            boldTextColor = if (mutedBody) onSurface else Color.Unspecified
+            mathColor = onSurface,
+            boldTextColor = if (mutedBody) onSurface else Color.Unspecified,
+            linkColor = primary
         )
     }
     val bodyColor = if (mutedBody) MaterialTheme.colorScheme.onSurfaceVariant else onSurface.copy(alpha = 0.98f)
     Column(
-        modifier = modifier.padding(horizontal = if (mutedBody) 0.dp else Standards.SpacingXs),
+        modifier = modifier
+            .padding(horizontal = if (mutedBody) 0.dp else Standards.SpacingXs)
+            .keepLiveHeight(streaming, pacedText.length),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        parsedContent.forEachIndexed { index, element ->
+        allElements.forEachIndexed { index, element ->
             androidx.compose.runtime.key(index) {
-                MarkdownElementView(element, colors, bodyColor = bodyColor)
+                val live = index >= liveFrom
+                val plainLiveBody = live && element is MarkdownElement.Body && element.text.length > STREAM_INLINE_CAP
+                CompositionLocalProvider(
+                    LocalStreamFade provides live,
+                    LocalMarkdownStreaming provides live
+                ) {
+                    if (plainLiveBody && element is MarkdownElement.Body) {
+                        Text(
+                            text = element.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = bodyColor
+                        )
+                    } else {
+                        MarkdownElementView(
+                            element = element,
+                            colors = colors,
+                            bodyColor = bodyColor,
+                            codeCopySource = if (index == allElements.lastIndex) fullFenceCopySource else null
+                        )
+                    }
+                }
             }
         }
     }
@@ -293,7 +393,8 @@ fun LazyListScope.lazyMarkdownItems(
                 codeBg = if (isDark) scheme.surfaceContainerHighest.copy(alpha = 0.65f) else scheme.surfaceContainerHighest.copy(alpha = 0.85f),
                 codeTextColor = scheme.onSurface,
                 highlightBg = scheme.primary.copy(alpha = 0.25f),
-                mathColor = scheme.primary
+                mathColor = scheme.onSurface,
+                linkColor = scheme.primary
             )
         }
         Box(modifier = modifier.padding(
@@ -371,7 +472,22 @@ private val LATEX_BEGIN_REGEX = Regex("""\\{1,2}begin\s*\{(equation|align|gather
 private val LATEX_NORM_FIX = Regex("""\\begin\s+\{""")
 private val LATEX_ENV_REGEX = Regex("""\\begin\{(equation|align|gather|multline|displaymath|math)(\*?)\}""")
 
-fun sanitizeForDisplay(raw: String): String =
+internal fun parseStreamingTailElements(
+    tailText: String,
+    hasOpenFence: Boolean
+): List<MarkdownElement> {
+    if (!hasOpenFence) return parseMarkdown(tailText)
+    val lines = sanitizeForDisplay(tailText).lines()
+    val fenceIdx = lines.indexOfFirst { it.trimStart().startsWith("```") }
+    if (fenceIdx < 0) return parseMarkdown(tailText)
+    val before = if (fenceIdx > 0) parseMarkdown(lines.subList(0, fenceIdx).joinToString("\n")) else emptyList()
+    val fenceHeader = lines[fenceIdx].trimStart()
+    val lang = fenceHeader.drop(fenceHeader.takeWhile { it == '`' }.length).trim()
+    val codeBody = lines.subList(fenceIdx + 1, lines.size).joinToString("\n")
+    return before + MarkdownElement.CodeBlock(codeBody, lang)
+}
+
+internal fun sanitizeForDisplay(raw: String): String =
     raw.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
 
 // ── Parser ──
@@ -610,35 +726,24 @@ private fun findStarClose(text: String, from: Int): Int {
     return -1
 }
 
-/** Pure function — no @Composable, no MaterialTheme reads. */
-private fun isValidInlineMath(expr: String): Boolean {
-    if (expr.isBlank() || expr.contains('\n')) return false
-    if (expr.first().isWhitespace() || expr.last().isWhitespace()) return false
-    if (expr.all { it.isDigit() || it == '.' || it == ',' }) return false
-    if (expr.first().isDigit() && expr.contains(' ')) return false
-    return true
+private fun findDollarClose(text: String, start: Int): Int {
+    var i = start
+    while (i < text.length) {
+        when {
+            text[i] == '\\' -> i += 2
+            text[i] == '$' -> return i
+            text[i] == '\n' -> return -1
+            else -> i++
+        }
+    }
+    return -1
 }
 
-private fun needsKatexInline(expr: String): Boolean =
-    expr.contains("\\frac") ||
-        expr.contains("\\dfrac") ||
-        expr.contains("\\tfrac") ||
-        expr.contains("\\sqrt") ||
-        expr.contains("\\sum") ||
-        expr.contains("\\int") ||
-        expr.contains("\\prod") ||
-        expr.contains("\\lim") ||
-        expr.contains("\\binom") ||
-        expr.contains("\\begin") ||
-        expr.contains("\\vec") ||
-        expr.contains("\\hat") ||
-        expr.contains("\\bar") ||
-        expr.contains("\\overline") ||
-        expr.contains("\\mathbb") ||
-        expr.contains("\\mathcal") ||
-        expr.contains("\\left") ||
-        expr.contains("_{") ||
-        expr.contains("^{")
+private fun isValidInlineMath(expr: String): Boolean {
+    if (expr.isBlank() || expr.contains('\n') || expr.length > 2_000) return false
+    if (expr.first().isWhitespace() || expr.last().isWhitespace()) return false
+    return true
+}
 
 internal fun buildInlineFormatted(
     text: String,
@@ -748,7 +853,7 @@ internal fun buildInlineFormatted(
                 val endIdx = text.indexOf("\\)", i + 2)
                 if (endIdx != -1) {
                     val expr = text.substring(i + 2, endIdx)
-                    if (inlineMathCollector != null && isValidInlineMath(expr) && needsKatexInline(expr)) {
+                    if (inlineMathCollector != null && isValidInlineMath(expr)) {
                         val id = "math_${inlineMathCollector.size}"
                         inlineMathCollector[id] = expr
                         appendInlineContent(id, expr)
@@ -760,11 +865,11 @@ internal fun buildInlineFormatted(
                 } else { append(chars[i]); i++ }
             }
             // Inline math $...$
-            chars[i] == '$' && (i + 1 >= chars.size || chars[i + 1] != '$') -> {
-                val end = text.indexOf('$', i + 1)
+            chars[i] == '$' && (i + 1 >= chars.size || chars[i + 1] != '$') && (i == 0 || chars[i - 1] != '\\') -> {
+                val end = findDollarClose(text, i + 1)
                 val expr = if (end != -1 && end > i + 1) text.substring(i + 1, end) else null
                 if (expr != null && isValidInlineMath(expr)) {
-                    if (inlineMathCollector != null && needsKatexInline(expr)) {
+                    if (inlineMathCollector != null) {
                         val id = "math_${inlineMathCollector.size}"
                         inlineMathCollector[id] = expr
                         appendInlineContent(id, expr)
@@ -783,8 +888,9 @@ internal fun buildInlineFormatted(
                     val linkText = text.substring(i + 1, closeBracket)
                     val linkUrl = text.substring(closeBracket + 2, closeParen)
                     val startPos = length
+                    val resolvedLinkColor = if (colors.linkColor != Color.Unspecified) colors.linkColor else colors.mathColor
                     withStyle(SpanStyle(
-                        color = colors.mathColor,
+                        color = resolvedLinkColor,
                         textDecoration = TextDecoration.Underline,
                         fontWeight = FontWeight.Medium
                     )) {
@@ -914,7 +1020,8 @@ private fun rememberCitationInlineContent(): Map<String, InlineTextContent> {
 private fun MarkdownElementView(
     element: MarkdownElement,
     colors: InlineColors,
-    bodyColor: Color = Color.Unspecified
+    bodyColor: Color = Color.Unspecified,
+    codeCopySource: (() -> String)? = null
 ) {
     val resolvedBody = if (bodyColor == Color.Unspecified) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.98f) else bodyColor
     when (element) {
@@ -964,7 +1071,7 @@ private fun MarkdownElementView(
         is MarkdownElement.BulletPoint -> BulletPointView(element.text, element.level, colors, resolvedBody)
         is MarkdownElement.NumberedPoint -> NumberedPointView(element.text, element.number, colors, resolvedBody)
         is MarkdownElement.Quote -> BlockQuoteView(element.text, element.level, colors)
-        is MarkdownElement.CodeBlock -> CodeBlockView(element.code, element.language)
+        is MarkdownElement.CodeBlock -> CodeBlockView(element.code, element.language, copySource = codeCopySource)
         is MarkdownElement.InlineCode -> InlineCodeView(element.text)
         is MarkdownElement.Table -> TableView(element.headers, element.rows, element.alignments, colors)
         is MarkdownElement.MathBlock -> MathBlockView(element.expression, element.isTypst)
@@ -982,63 +1089,76 @@ private fun RichMarkdownText(
     colors: InlineColors,
     style: TextStyle,
     color: Color,
+    allowInlineKatex: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val hasMathTokens = remember(text) { text.contains('$') || text.contains("\\(") }
+    val isStreaming = LocalMarkdownStreaming.current
+    val maybeKatex = allowInlineKatex && !isStreaming && remember(text) {
+        text.contains('$') || text.contains("\\(")
+    }
     val baseCitations = rememberCitationInlineContent()
-    if (!hasMathTokens) {
+    var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    if (!maybeKatex) {
+        val annotated = cachedInlineFormatting(text, colors)
+        val fade = rememberStreamFade(annotated.length)
         Text(
-            text = cachedInlineFormatting(text, colors),
+            text = annotated,
             inlineContent = baseCitations,
             style = style,
             color = color,
-            modifier = modifier
+            onTextLayout = { textLayout = it },
+            modifier = modifier.streamFade(fade) { textLayout }
         )
         return
     }
     val citationHandler = LocalCitationHandler.current
     val validIndices = LocalValidCitationIndices.current
-    val mathSizes = remember(text) { androidx.compose.runtime.mutableStateMapOf<String, androidx.compose.ui.unit.IntSize>() }
     val density = LocalDensity.current
     val (annotated, collectedMath) = remember(text, colors, citationHandler, validIndices) {
         val collector = linkedMapOf<String, String>()
         val built = buildInlineFormatted(text, colors, citationHandler, validIndices, collector)
         built to collector
     }
-    val mergedInline = remember(baseCitations, collectedMath, mathSizes.toMap(), colors.mathColor, density) {
-        if (collectedMath.isEmpty()) {
-            baseCitations
-        } else {
-            val out = LinkedHashMap<String, InlineTextContent>(baseCitations.size + collectedMath.size)
-            out.putAll(baseCitations)
-            collectedMath.forEach { (id, tex) ->
-                val measured = mathSizes[tex]
-                val estWidth = (measured?.width?.plus(6) ?: (tex.length * 9).coerceIn(28, 240)).dp
-                val estHeight = (measured?.height?.plus(2) ?: 26).dp
-                out[id] = InlineTextContent(
-                    Placeholder(
-                        width = with(density) { estWidth.toSp() },
-                        height = with(density) { estHeight.toSp() },
-                        placeholderVerticalAlign = PlaceholderVerticalAlign.Center
-                    )
-                ) {
-                    KaTeXInlineMath(tex, colors.mathColor) { w, h ->
-                        if (w > 0 && h > 0) {
-                            val next = androidx.compose.ui.unit.IntSize(w, h)
-                            if (mathSizes[tex] != next) mathSizes[tex] = next
-                        }
-                    }
-                }
+    val fade = rememberStreamFade(annotated.length)
+    if (collectedMath.isEmpty()) {
+        Text(
+            text = annotated,
+            inlineContent = baseCitations,
+            style = style,
+            color = color,
+            onTextLayout = { textLayout = it },
+            modifier = modifier.streamFade(fade) { textLayout }
+        )
+        return
+    }
+    val measuredMathMap = LinkedHashMap<String, MeasuredInlineMath>(collectedMath.size)
+    collectedMath.forEach { (id, tex) ->
+        measuredMathMap[id] = rememberMeasuredInlineMath(tex = tex, color = colors.mathColor)
+    }
+    val mergedInline = remember(baseCitations, collectedMath, colors.mathColor, density.fontScale, density.density) {
+        val out = LinkedHashMap<String, InlineTextContent>(baseCitations.size + collectedMath.size)
+        out.putAll(baseCitations)
+        collectedMath.forEach { (id, tex) ->
+            val measured = measuredMathMap[id]
+            out[id] = InlineTextContent(
+                Placeholder(
+                    width = measured?.widthSp ?: 24.sp,
+                    height = measured?.heightSp ?: 22.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.Center
+                )
+            ) {
+                KaTeXInlineMath(tex = tex, color = colors.mathColor, measured = measured)
             }
-            out
         }
+        out
     }
     Text(
         text = annotated,
         inlineContent = mergedInline,
         style = style,
         color = color,
-        modifier = modifier
+        onTextLayout = { textLayout = it },
+        modifier = modifier.streamFade(fade) { textLayout }
     )
 }
 
@@ -1047,14 +1167,16 @@ private fun HeadingText(
     text: String,
     colors: InlineColors,
     style: TextStyle,
-    verticalPad: androidx.compose.ui.unit.Dp,
+    verticalPad: Dp,
     alpha: Float = 1f
 ) {
+    val isStreaming = LocalMarkdownStreaming.current
     RichMarkdownText(
         text = text,
         colors = colors,
         style = style,
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
+        allowInlineKatex = !isStreaming,
         modifier = Modifier.padding(vertical = verticalPad)
     )
 }
@@ -1067,7 +1189,8 @@ private fun BodyText(text: String, colors: InlineColors, bodyColor: Color) {
         text = text,
         colors = colors,
         style = baseStyle.copy(lineHeight = (baseStyle.fontSize.value * lineSpacing).sp),
-        color = bodyColor
+        color = bodyColor,
+        allowInlineKatex = true
     )
 }
 
@@ -1127,6 +1250,7 @@ private fun BulletPointView(text: String, level: Int, colors: InlineColors, body
             colors = colors,
             style = textStyle,
             color = bodyColor,
+            allowInlineKatex = false,
             modifier = Modifier.weight(1f)
         )
     }
@@ -1153,6 +1277,7 @@ private fun NumberedPointView(text: String, number: String, colors: InlineColors
             colors = colors,
             style = textStyle,
             color = bodyColor,
+            allowInlineKatex = false,
             modifier = Modifier.weight(1f)
         )
     }
@@ -1180,6 +1305,7 @@ private fun BlockQuoteView(text: String, level: Int, colors: InlineColors) {
             colors = colors,
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.98f),
+            allowInlineKatex = false,
             modifier = Modifier.weight(1f)
         )
     }
@@ -1204,7 +1330,56 @@ private fun InlineCodeView(text: String) {
 
 // ── Code block (hairline border, line-number gutter, harmonized M3 syntax, wrap toggle, off-main-thread highlight) ──
 
-private val codeHighlightCache = android.util.LruCache<Int, AnnotatedString>(240)
+private const val CODE_BLOCK_COLLAPSED_LINES = 40
+private const val CODE_BLOCK_HIGHLIGHT_LIMIT = 400
+
+private fun highlightedCodeLines(
+    code: String,
+    language: String,
+    dark: Boolean,
+    plain: Color,
+    cache: CodeLineCache? = null,
+): AnnotatedString? {
+    val lang = CodeTokenizer.langForName(language) ?: return null
+    return buildAnnotatedString {
+        var lineStart = 0
+        while (lineStart <= code.length) {
+            val newline = code.indexOf('\n', lineStart)
+            val lineEnd = if (newline < 0) code.length else newline
+            val line = code.substring(lineStart, lineEnd)
+            val cached = cache?.lines?.get(line)
+            if (cached != null) {
+                append(cached)
+                if (newline < 0) lineStart = code.length + 1 else { append('\n'); lineStart = newline + 1 }
+                continue
+            }
+            val colored = buildAnnotatedString {
+                val tokens = CodeTokenizer.tokenizeLine(lang, line)
+                var cursor = 0
+                tokens.sortedBy { it.start }.forEach { token ->
+                    val start = token.start.coerceIn(0, line.length)
+                    val end = token.end.coerceIn(start, line.length)
+                    if (start > cursor) append(line.substring(cursor, start))
+                    if (end > start) {
+                        withStyle(SpanStyle(CodeTokenColors.of(token.type, dark, plain))) {
+                            append(line.substring(start, end))
+                        }
+                    }
+                    cursor = maxOf(cursor, end)
+                }
+                if (cursor < line.length) append(line.substring(cursor))
+            }
+            cache?.lines?.set(line, colored)
+            append(colored)
+            if (newline < 0) {
+                lineStart = code.length + 1
+            } else {
+                append('\n')
+                lineStart = newline + 1
+            }
+        }
+    }
+}
 
 private data class SnippetHeaderMeta(
     val syntaxLanguage: String,
@@ -1237,262 +1412,161 @@ private fun parseCodeBlockSnippetHeader(rawHeader: String, lineCount: Int): Snip
 }
 
 @Composable
-private fun CodeBlockView(code: String, language: String) {
-    var wordWrap by remember(code) { mutableStateOf(false) }
-    var showAll by remember(code) { mutableStateOf(false) }
+private fun CodeBlockView(
+    code: String,
+    language: String,
+    copySource: (() -> String)? = null
+) {
+    var copied by remember { mutableStateOf(false) }
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val openEditor = com.bit.ui.screen.workspace.LocalOpenEditor.current
+    val codeHighlightEnabled = LocalCodeHighlightEnabled.current
     val scheme = MaterialTheme.colorScheme
-    val ext = MaterialTheme.extendedColors
-    val isDark = com.bit.ui.theme.LocalDarkMode.current
 
-    val borderColor = scheme.outlineVariant
-    val containerColor = scheme.surfaceContainerLowest
-    val contentColor = scheme.onSurface
-    val mutedColor = scheme.onSurfaceVariant
-    val shape = RoundedCornerShape(16.dp)
-    val allLines = remember(code) { code.lines() }
+    val trimmedCode = code.trimEnd('\n')
+    val allLines = remember(trimmedCode) { trimmedCode.lines() }
     val lineCount = allLines.size
     val meta = remember(language, lineCount) { parseCodeBlockSnippetHeader(language, lineCount) }
     val effectiveLang = meta.syntaxLanguage
-    val startLineNum = meta.startLine
-    val needsShowAll = lineCount > 24
-    val visibleCode = remember(code, showAll, needsShowAll) {
-        if (!needsShowAll || showAll) code else allLines.take(18).joinToString("\n")
-    }
-    val visibleLineCount = if (!needsShowAll || showAll) lineCount else 18
 
-    val m3SyntaxTheme = remember(scheme, ext, isDark) {
-        object : SyntaxHighlightTheme {
-            override val name = "Material3Harmonized"
-            override val background = containerColor
-            override val lineNumberColor = mutedColor
-            override val defaultColor = contentColor
-            override fun colorFor(token: CodeTokenType): Color = when (token) {
-                CodeTokenType.Keyword -> scheme.primary
-                CodeTokenType.String -> ext.positive
-                CodeTokenType.Comment -> mutedColor
-                CodeTokenType.Number -> ext.warning
-                CodeTokenType.Function -> scheme.tertiary
-                CodeTokenType.Type -> scheme.secondary
-                CodeTokenType.Operator -> scheme.primary
-                CodeTokenType.Annotation -> ext.warning
-                CodeTokenType.Punctuation -> mutedColor
-                CodeTokenType.Property -> scheme.tertiary
-                CodeTokenType.Default -> contentColor
-            }
+    val collapsed = !expanded && lineCount > CODE_BLOCK_COLLAPSED_LINES
+    val shown = remember(trimmedCode, collapsed) {
+        if (collapsed) allLines.take(CODE_BLOCK_COLLAPSED_LINES).joinToString("\n") else trimmedCode
+    }
+    val hiddenCount = (lineCount - CODE_BLOCK_COLLAPSED_LINES).coerceAtLeast(0)
+
+    val lineCache = remember(effectiveLang, scheme.surface, scheme.onSurface) { CodeLineCache() }
+    val highlighted = remember(shown, effectiveLang, scheme.surface, lineCount, codeHighlightEnabled) {
+        if (!codeHighlightEnabled || lineCount > CODE_BLOCK_HIGHLIGHT_LIMIT) {
+            null
+        } else {
+            highlightedCodeLines(
+                code = shown,
+                language = effectiveLang,
+                dark = CodeTokenColors.isDarkSurface(scheme.surface),
+                plain = scheme.onSurface,
+                cache = lineCache
+            )
         }
     }
+    val fade = rememberStreamFade(shown.length)
+    var codeLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
-    val cacheKey = remember(visibleCode, effectiveLang, m3SyntaxTheme) {
-        visibleCode.hashCode() * 31 + effectiveLang.hashCode() * 17 + m3SyntaxTheme.defaultColor.hashCode() + m3SyntaxTheme.colorFor(CodeTokenType.Keyword).hashCode()
-    }
-    val highlightedState = androidx.compose.runtime.produceState<AnnotatedString?>(
-        initialValue = synchronized(codeHighlightCache) { codeHighlightCache.get(cacheKey) },
-        key1 = cacheKey
+    Surface(
+        color = scheme.surfaceContainerLowest,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        if (value == null && effectiveLang.isNotBlank()) {
-            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                highlightCode(visibleCode, effectiveLang, m3SyntaxTheme)
-            }
-            synchronized(codeHighlightCache) { codeHighlightCache.put(cacheKey, result) }
-            value = result
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = Standards.SpacingXs)
-            .clip(shape)
-            .background(containerColor)
-            .border(1.dp, borderColor, shape)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(
-                    if (meta.filePath != null) Modifier.clickable { openEditor("${meta.filePath}:${meta.startLine}") }
-                    else Modifier
-                )
-                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Column {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                androidx.compose.material3.Icon(
-                    imageVector = TnIcons.FileText,
-                    contentDescription = null,
-                    tint = mutedColor,
-                    modifier = Modifier.width(15.dp).height(15.dp)
-                )
-                Text(
-                    text = meta.filePath ?: effectiveLang.ifBlank { "code" }.uppercase(),
-                    fontFamily = MapleMonoFontFamily,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (meta.filePath != null) scheme.onSurface else mutedColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                val rangeLabel = if (meta.endLine != null) "Ln $startLineNum-${meta.endLine}" else "Ln $startLineNum–${startLineNum + lineCount - 1}"
-                Text(
-                    text = rangeLabel,
-                    fontFamily = MapleMonoFontFamily,
-                    fontSize = 11.sp,
-                    color = mutedColor
-                )
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .width(48.dp)
-                        .height(48.dp)
-                        .clip(CircleShape)
-                        .clickable { wordWrap = !wordWrap }
-                        .semantics { contentDescription = if (wordWrap) "Disable word wrap" else "Enable word wrap" },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(30.dp)
-                            .height(30.dp)
-                            .clip(CircleShape)
-                            .background(if (wordWrap) scheme.secondaryContainer else scheme.surfaceContainerHigh),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        androidx.compose.material3.Icon(
-                            imageVector = TnIcons.CornerDownLeft,
-                            contentDescription = null,
-                            tint = if (wordWrap) scheme.onSecondaryContainer else mutedColor,
-                            modifier = Modifier.width(15.dp).height(15.dp)
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .width(48.dp)
-                        .height(48.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText(language, code))
-                            BitToastManager.showSuccess("Copied to clipboard")
-                        }
-                        .semantics { contentDescription = "Copy code" },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(30.dp)
-                            .height(30.dp)
-                            .clip(CircleShape)
-                            .background(scheme.surfaceContainerHigh),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        androidx.compose.material3.Icon(
-                            imageVector = TnIcons.Copy,
-                            contentDescription = null,
-                            tint = mutedColor,
-                            modifier = Modifier.width(15.dp).height(15.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        HorizontalDivider(color = borderColor)
-
-        val lineNumbersText = remember(visibleLineCount, startLineNum) {
-            (startLineNum until (startLineNum + visibleLineCount)).joinToString("\n")
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 10.dp)
-        ) {
-            if (meta.filePath != null) {
-                Box(
-                    modifier = Modifier
-                        .padding(start = 10.dp)
-                        .width(2.dp)
-                        .height((visibleLineCount * 19).coerceAtMost(220).dp)
-                        .background(scheme.primary.copy(alpha = 0.6f))
-                )
-            }
-            val codeFontSize = MaterialTheme.typography.bodySmall.fontSize * 1.04f
-            val codeLineHeight = MaterialTheme.typography.bodyMedium.lineHeight
-            Text(
-                text = lineNumbersText,
-                fontFamily = MapleMonoFontFamily,
-                fontSize = codeFontSize,
-                lineHeight = codeLineHeight,
-                color = mutedColor.copy(alpha = 0.72f),
-                modifier = Modifier
-                    .widthIn(min = 32.dp)
-                    .padding(start = 10.dp, end = 8.dp)
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .then(if (wordWrap) Modifier else Modifier.horizontalScroll(rememberScrollState()))
-                    .padding(end = 12.dp)
-            ) {
-                Text(
-                    text = highlightedState.value ?: AnnotatedString(visibleCode),
-                    fontFamily = MapleMonoFontFamily,
-                    fontSize = codeFontSize,
-                    lineHeight = codeLineHeight,
-                    color = contentColor,
-                    softWrap = wordWrap
-                )
-            }
-        }
-
-        if (needsShowAll) {
-            HorizontalDivider(color = borderColor)
-            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
-                    .clickable { showAll = !showAll }
-                    .padding(horizontal = 14.dp),
-                contentAlignment = Alignment.CenterStart
+                    .then(
+                        if (meta.filePath != null) Modifier.clickable { openEditor("${meta.filePath}:${meta.startLine}") }
+                        else Modifier
+                    )
+                    .padding(start = 12.dp, end = 4.dp, top = 2.dp)
             ) {
                 Text(
-                    text = if (showAll) "Show less" else "Show all ($lineCount lines)",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = scheme.primary
+                    text = meta.filePath ?: effectiveLang.ifBlank { "code" },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (meta.filePath != null) scheme.onSurface else scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                AnimatedVisibility(
+                    visible = copied,
+                    enter = fadeIn(tween(160)) + expandHorizontally(expandFrom = Alignment.End),
+                    exit = fadeOut(tween(160)) + shrinkHorizontally(shrinkTowards = Alignment.End)
+                ) {
+                    Text(
+                        text = "Copied",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.primary
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText(language, copySource?.invoke() ?: trimmedCode))
+                        copied = true
+                        scope.launch {
+                            delay(1500)
+                            copied = false
+                        }
+                    },
+                    modifier = Modifier.semantics { contentDescription = "Copy code" }
+                ) {
+                    AnimatedContent(
+                        targetState = copied,
+                        transitionSpec = {
+                            (scaleIn(spring(dampingRatio = 0.45f, stiffness = 600f), initialScale = 0.4f) +
+                                fadeIn(tween(120))) togetherWith
+                                (scaleOut(tween(120), targetScale = 0.4f) + fadeOut(tween(100)))
+                        },
+                        label = "Code copy"
+                    ) { done ->
+                        Icon(
+                            imageVector = if (done) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                            contentDescription = "Copy code",
+                            tint = if (done) scheme.primary else scheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+            Text(
+                text = highlighted ?: AnnotatedString(shown),
+                softWrap = false,
+                fontFamily = MapleMonoFontFamily,
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurface,
+                onTextLayout = { codeLayout = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                    .horizontalScroll(rememberScrollState())
+                    .streamFade(fade) { codeLayout }
+            )
+            if (collapsed) {
+                TextButton(
+                    onClick = { expanded = true },
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .padding(end = 8.dp, bottom = 6.dp)
+                ) {
+                    Text("Show $hiddenCount more lines")
+                }
             }
         }
     }
 }
 
-// ── ChatGPT-style Hairline Borderless Table (BitTable) ──
+// ── Table Card with Header, Copy TSV, Expand Modal & Scroll Indicator ──
 
-private val tableWidthCache = android.util.LruCache<Int, List<Float>>(240)
 private val numericCellRegex = Regex("""^[+\-$€£¥₹]?\s?\d[\d,.\s]*(?:%|x|ms|s|kb|mb|gb)?$""", RegexOption.IGNORE_CASE)
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TableView(
     headers: List<String>,
     rows: List<List<String>>,
     alignments: List<MarkdownElement.Table.Alignment>,
-    colors: InlineColors
+    colors: InlineColors,
+    allowExpand: Boolean = true
 ) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
-    val haptics = com.bit.ui.theme.LocalBitHaptics.current
-    val hScroll = rememberScrollState()
-    var showMenu by remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    var copied by remember { mutableStateOf(false) }
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
 
     val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
     val effectiveAlignments = remember(headers, rows, alignments, colCount) {
@@ -1512,358 +1586,148 @@ private fun TableView(
         }
     }
 
-    fun copyTableMarkdown() {
-        val md = buildString {
-            append("| ").append((0 until colCount).joinToString(" | ") { headers.getOrElse(it) { "" } }).append(" |\n")
-            append("| ").append((0 until colCount).joinToString(" | ") { "---" }).append(" |\n")
-            rows.forEach { r ->
-                append("| ").append((0 until colCount).joinToString(" | ") { r.getOrElse(it) { "" } }).append(" |\n")
-            }
-        }.trimEnd()
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Table (Markdown)", md))
-        Toast.makeText(context, "Copied as Markdown", Toast.LENGTH_SHORT).show()
-    }
-
-    fun buildCsv(): String = buildString {
-        fun esc(v: String) = "\"" + v.replace("\"", "\"\"") + "\""
-        append((0 until colCount).joinToString(",") { esc(headers.getOrElse(it) { "" }) }).append('\n')
-        rows.forEach { r ->
-            append((0 until colCount).joinToString(",") { esc(r.getOrElse(it) { "" }) }).append('\n')
-        }
-    }.trimEnd()
-
-    val density = LocalDensity.current
-    val configWidthDp = LocalConfiguration.current.screenWidthDp
-    val fallbackWidthPx = remember(configWidthDp, density) {
-        with(density) { (configWidthDp - 48).coerceAtLeast(240).dp.toPx().toInt() }
-    }
-    var containerWidthPx by remember { mutableIntStateOf(0) }
-    val activeWidthPx = (if (containerWidthPx > 0) containerWidthPx else fallbackWidthPx).toFloat().coerceAtLeast(1f)
-
-    val minColPx = with(density) { 48.dp.toPx() }
-    val maxStickyCol0Px = (activeWidthPx * 0.42f).coerceAtLeast(minColPx)
-    val maxFitCol0Px = (activeWidthPx * 0.55f).coerceAtLeast(minColPx)
-    val maxOtherColPx = (activeWidthPx * 0.58f).coerceAtLeast(minColPx)
-    val colGapDp = 12.dp
-    val colGapPx = with(density) { colGapDp.toPx() }
-    val textMeasurer = rememberTextMeasurer()
-
-    val headerStyle = MaterialTheme.typography.labelLarge.copy(
-        fontWeight = FontWeight.Medium,
-        color = scheme.onSurfaceVariant
-    )
-    val rawBodyStyle = MaterialTheme.typography.bodyLarge
-    val safeBodySize = if (rawBodyStyle.fontSize.value < 14f) 14.sp else rawBodyStyle.fontSize
-    val cellStyle = rawBodyStyle.copy(
-        fontSize = safeBodySize,
-        color = scheme.onSurface
-    )
-
-    val tableCacheKey = java.util.Objects.hash(headers, rows, activeWidthPx.toInt(), safeBodySize.value)
-    val measuredWidths = remember(tableCacheKey) {
-        synchronized(tableWidthCache) { tableWidthCache.get(tableCacheKey) } ?: run {
-            val measured = List(colCount) { colIdx ->
-                val hw = textMeasurer.measure(
-                    buildInlineFormatted(headers.getOrElse(colIdx) { "" }, colors),
-                    style = headerStyle
-                ).size.width.toFloat()
-                val cw = rows.maxOfOrNull { row ->
-                    textMeasurer.measure(
-                        buildInlineFormatted(row.getOrElse(colIdx) { "" }, colors),
-                        style = cellStyle
-                    ).size.width.toFloat()
-                } ?: 0f
-                val maxCap = if (colIdx == 0) maxFitCol0Px else maxOtherColPx
-                (maxOf(hw, cw) + colGapPx).coerceIn(minColPx, maxCap)
-            }
-            synchronized(tableWidthCache) { tableWidthCache.put(tableCacheKey, measured) }
-            measured
+    val bodyStyle = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp)
+    val headerStyle = bodyStyle.copy(fontWeight = FontWeight.SemiBold)
+    val allRawRows = remember(headers, rows) { listOf(headers) + rows }
+    val styledRows = remember(allRawRows, colCount, colors) {
+        allRawRows.map { row ->
+            List(colCount) { c -> buildInlineFormatted(row.getOrElse(c) { "" }, colors) }
         }
     }
 
-    val rawSumPx = measuredWidths.sum()
-    val needsScroll = rawSumPx > activeWidthPx && colCount > 1
-
-    val finalColWidthsDp = remember(measuredWidths, needsScroll, activeWidthPx) {
-        val adjusted = if (needsScroll) {
-            measuredWidths.mapIndexed { idx, w ->
-                if (idx == 0) w.coerceAtMost(maxStickyCol0Px) else w
-            }
-        } else if (rawSumPx < activeWidthPx && colCount > 0) {
-            val extraPerCol = (activeWidthPx - rawSumPx) / colCount
-            measuredWidths.map { w -> w + extraPerCol }
-        } else {
-            measuredWidths
-        }
-        adjusted.map { w -> with(density) { w.toDp() } }
-    }
-
-    val longPressInteraction = remember { MutableInteractionSource() }
-
-    DisableSelection {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = Standards.SpacingSm)
-                .onSizeChanged { if (it.width > 0) containerWidthPx = it.width }
-                .combinedClickable(
-                    interactionSource = longPressInteraction,
-                    indication = null,
-                    onClick = {},
-                    onLongClick = {
-                        haptics.selection()
-                        showMenu = true
-                    }
-                )
+    if (expanded && allowExpand) {
+        ExpandedMarkdownTableDialog(
+            title = "Table",
+            onDismiss = { expanded = false }
         ) {
+            TableView(
+                headers = headers,
+                rows = rows,
+                alignments = alignments,
+                colors = colors,
+                allowExpand = false
+            )
+        }
+    }
+
+    AnswerTableSurface(Modifier.padding(vertical = 2.dp)) {
+        Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 2.dp),
-                horizontalArrangement = Arrangement.End,
+                    .padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box {
+                val colLabel = if (colCount == 1) "1 column" else "$colCount columns"
+                val rowLabel = if (rows.size == 1) "1 row" else "${rows.size} rows"
+                Text(
+                    text = "$colLabel · $rowLabel",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 10.dp)
+                )
+                if (allowExpand) {
                     IconButton(
-                        onClick = { copyTableMarkdown() },
-                        modifier = Modifier.size(32.dp)
+                        onClick = { expanded = true },
+                        modifier = Modifier.size(44.dp),
+                        colors = IconButtonDefaults.iconButtonColors(contentColor = scheme.onSurfaceVariant)
                     ) {
                         Icon(
-                            imageVector = TnIcons.Copy,
-                            contentDescription = "Copy table",
-                            tint = scheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showMenu,
-                        onDismissRequest = { showMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Copy as Markdown") },
-                            onClick = {
-                                showMenu = false
-                                copyTableMarkdown()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Copy as CSV") },
-                            onClick = {
-                                showMenu = false
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Table (CSV)", buildCsv()))
-                                Toast.makeText(context, "Copied as CSV", Toast.LENGTH_SHORT).show()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Share") },
-                            onClick = {
-                                showMenu = false
-                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, buildCsv())
-                                }
-                                runCatching {
-                                    context.startActivity(Intent.createChooser(shareIntent, "Share table"))
-                                }
-                            }
+                            imageVector = Icons.Outlined.OpenInFull,
+                            contentDescription = "Expand table",
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-            }
-
-            val fadePx = with(density) { 20.dp.toPx() }
-            val fadeColor = scheme.surface
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .drawWithContent {
-                        drawContent()
-                        if (needsScroll && hScroll.canScrollForward && size.width > fadePx) {
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(Color.Transparent, fadeColor.copy(alpha = 0.88f)),
-                                    startX = size.width - fadePx,
-                                    endX = size.width
-                                ),
-                                topLeft = Offset(size.width - fadePx, 0f),
-                                size = Size(fadePx, size.height)
-                            )
+                IconButton(
+                    onClick = {
+                        val tsv = tableAsTsv(styledRows.map { row -> row.map { it.text } })
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Table", tsv))
+                        copied = true
+                        scope.launch {
+                            delay(1500)
+                            copied = false
                         }
-                    }
-            ) {
-                if (needsScroll) {
-                    val col0WidthDp = finalColWidthsDp.first()
-                    val tailWidths = finalColWidthsDp.drop(1)
-                    val tailAligns = effectiveAlignments.drop(1)
-
-                    BitTableSynchronizedRow(
-                        col0Text = headers.getOrElse(0) { "" },
-                        col0Width = col0WidthDp,
-                        col0Align = effectiveAlignments[0],
-                        tailCells = (1 until colCount).map { headers.getOrElse(it) { "" } },
-                        tailWidths = tailWidths,
-                        tailAligns = tailAligns,
-                        hScroll = hScroll,
-                        style = headerStyle,
-                        colors = colors,
-                        isHeader = true,
-                        colGap = colGapDp
-                    )
-                    HorizontalDivider(thickness = 0.75.dp, color = scheme.outlineVariant)
-                    rows.forEachIndexed { rIdx, r ->
-                        BitTableSynchronizedRow(
-                            col0Text = r.getOrElse(0) { "" },
-                            col0Width = col0WidthDp,
-                            col0Align = effectiveAlignments[0],
-                            tailCells = (1 until colCount).map { r.getOrElse(it) { "" } },
-                            tailWidths = tailWidths,
-                            tailAligns = tailAligns,
-                            hScroll = hScroll,
-                            style = cellStyle,
-                            colors = colors,
-                            isHeader = false,
-                            colGap = colGapDp
-                        )
-                        if (rIdx < rows.lastIndex) {
-                            HorizontalDivider(thickness = 0.5.dp, color = scheme.outlineVariant.copy(alpha = 0.7f))
-                        }
-                    }
-                } else {
-                    BitTableCellRow(
-                        cells = (0 until colCount).map { headers.getOrElse(it) { "" } },
-                        widths = finalColWidthsDp,
-                        alignments = effectiveAlignments,
-                        style = headerStyle,
-                        colors = colors,
-                        isHeader = true,
-                        colGap = colGapDp
-                    )
-                    HorizontalDivider(thickness = 0.75.dp, color = scheme.outlineVariant)
-                    rows.forEachIndexed { rIdx, r ->
-                        BitTableCellRow(
-                            cells = (0 until colCount).map { r.getOrElse(it) { "" } },
-                            widths = finalColWidthsDp,
-                            alignments = effectiveAlignments,
-                            style = cellStyle,
-                            colors = colors,
-                            isHeader = false,
-                            colGap = colGapDp
-                        )
-                        if (rIdx < rows.lastIndex) {
-                            HorizontalDivider(thickness = 0.5.dp, color = scheme.outlineVariant.copy(alpha = 0.7f))
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BitTableSynchronizedRow(
-    col0Text: String,
-    col0Width: Dp,
-    col0Align: MarkdownElement.Table.Alignment,
-    tailCells: List<String>,
-    tailWidths: List<Dp>,
-    tailAligns: List<MarkdownElement.Table.Alignment>,
-    hScroll: androidx.compose.foundation.ScrollState,
-    style: TextStyle,
-    colors: InlineColors,
-    isHeader: Boolean,
-    colGap: Dp
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-    ) {
-        Box(
-            modifier = Modifier
-                .width(col0Width)
-                .fillMaxHeight()
-                .padding(top = 12.dp, bottom = 12.dp, end = colGap),
-            contentAlignment = Alignment.TopStart
-        ) {
-            Text(
-                text = cachedInlineFormatting(col0Text, colors),
-                style = tableCellTextStyle(style, col0Align, isHeader),
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .horizontalScroll(hScroll)
-                .padding(vertical = 12.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            tailCells.forEachIndexed { idx, raw ->
-                val colWidth = tailWidths.getOrElse(idx) { tailWidths.lastOrNull() ?: 80.dp }
-                val align = tailAligns.getOrElse(idx) { MarkdownElement.Table.Alignment.LEFT }
-                Box(
+                    },
                     modifier = Modifier
-                        .width(colWidth)
-                        .padding(start = if (idx == 0) 0.dp else colGap)
+                        .size(44.dp)
+                        .semantics { contentDescription = if (copied) "Copied" else "Copy table" },
+                    colors = IconButtonDefaults.iconButtonColors(
+                        contentColor = if (copied) scheme.primary else scheme.onSurfaceVariant
+                    )
                 ) {
-                    Text(
-                        text = cachedInlineFormatting(raw, colors),
-                        style = tableCellTextStyle(style, align, isHeader),
-                        modifier = Modifier.fillMaxWidth()
+                    Icon(
+                        imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
+            HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.4f))
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val viewport = with(density) { maxWidth.roundToPx() }
+                val padding = with(density) { 24.dp.roundToPx() }
+                val minWidth = with(density) { (88.dp * density.fontScale.coerceAtMost(1.6f)).roundToPx() }
+                val maxColumnWidth = with(density) { 280.dp.roundToPx() }
+                val widths = remember(styledRows, bodyStyle, headerStyle, density, viewport, measurer) {
+                    val natural = List(colCount) { column ->
+                        styledRows.indices.maxOf { row ->
+                            measurer.measure(
+                                text = styledRows[row][column],
+                                style = if (row == 0) headerStyle else bodyStyle,
+                                softWrap = false
+                            ).size.width + padding
+                        }
+                    }
+                    markdownColumnWidths(natural, viewport, minWidth, maxColumnWidth)
+                }
+                val tableWidth = with(density) { widths.sum().toDp() }
+                Column(Modifier.horizontalScroll(scrollState)) {
+                    Column(Modifier.width(tableWidth)) {
+                        styledRows.forEachIndexed { rowIndex, row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                row.forEachIndexed { column, cell ->
+                                    val align = effectiveAlignments.getOrElse(column) { MarkdownElement.Table.Alignment.LEFT }
+                                    val cellTextAlign = when (align) {
+                                        MarkdownElement.Table.Alignment.RIGHT -> TextAlign.End
+                                        MarkdownElement.Table.Alignment.CENTER -> TextAlign.Center
+                                        MarkdownElement.Table.Alignment.LEFT -> TextAlign.Start
+                                    }
+                                    val cellStyle = if (rowIndex == 0) headerStyle else {
+                                        if (align == MarkdownElement.Table.Alignment.RIGHT) {
+                                            bodyStyle.copy(fontFeatureSettings = "tnum")
+                                        } else {
+                                            bodyStyle
+                                        }
+                                    }
+                                    Text(
+                                        text = cell,
+                                        style = cellStyle.copy(textDirection = TextDirection.Content),
+                                        textAlign = cellTextAlign,
+                                        color = scheme.onSurface,
+                                        modifier = Modifier
+                                            .width(with(density) { widths[column].toDp() })
+                                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                                    )
+                                }
+                            }
+                            if (rowIndex < styledRows.lastIndex) {
+                                HorizontalDivider(
+                                    color = scheme.outlineVariant.copy(alpha = if (rowIndex == 0) 0.7f else 0.3f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            AnswerTableScrollHint(scrollState)
         }
-    }
-}
-
-@Composable
-private fun BitTableCellRow(
-    cells: List<String>,
-    widths: List<Dp>,
-    alignments: List<MarkdownElement.Table.Alignment>,
-    style: TextStyle,
-    colors: InlineColors,
-    isHeader: Boolean,
-    colGap: Dp
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 12.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        cells.forEachIndexed { idx, raw ->
-            val colWidth = widths.getOrElse(idx) { widths.lastOrNull() ?: 80.dp }
-            val align = alignments.getOrElse(idx) { MarkdownElement.Table.Alignment.LEFT }
-            Text(
-                text = cachedInlineFormatting(raw, colors),
-                style = tableCellTextStyle(style, align, isHeader),
-                modifier = Modifier
-                    .width(colWidth)
-                    .padding(start = if (idx == 0) 0.dp else colGap)
-            )
-        }
-    }
-}
-
-private fun tableCellTextStyle(
-    base: TextStyle,
-    align: MarkdownElement.Table.Alignment,
-    isHeader: Boolean
-): TextStyle {
-    val textAlign = when (align) {
-        MarkdownElement.Table.Alignment.RIGHT -> TextAlign.End
-        MarkdownElement.Table.Alignment.CENTER -> TextAlign.Center
-        MarkdownElement.Table.Alignment.LEFT -> TextAlign.Start
-    }
-    return if (!isHeader && align == MarkdownElement.Table.Alignment.RIGHT) {
-        base.copy(fontFeatureSettings = "tnum", textAlign = textAlign)
-    } else {
-        base.copy(textAlign = textAlign)
     }
 }
 
@@ -1871,21 +1735,17 @@ private fun tableCellTextStyle(
 
 @Composable
 private fun MathBlockView(expression: String, isTypst: Boolean) {
-    val bgColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(bgColor)
-            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(vertical = 4.dp)
     ) {
         if (!isTypst) {
             KaTeXMathBlock(tex = expression, modifier = Modifier.fillMaxWidth())
         } else {
             val renderedMath = remember(expression) { renderMathToUnicode(expression) }
             Box(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -1903,19 +1763,18 @@ private fun MathBlockView(expression: String, isTypst: Boolean) {
 
 @Composable
 private fun InlineMathView(expression: String) {
-    val color = MaterialTheme.colorScheme.primary
-    var widthDp by remember(expression) { mutableIntStateOf((expression.length * 9).coerceIn(28, 260)) }
-    var heightDp by remember(expression) { mutableIntStateOf(26) }
+    val color = MaterialTheme.colorScheme.onSurface
+    val density = LocalDensity.current
+    val measured = rememberMeasuredInlineMath(tex = expression, color = color)
+    val widthDp = with(density) { measured.widthSp.toDp() }.coerceIn(16.dp, 340.dp)
+    val heightDp = with(density) { measured.heightSp.toDp() }.coerceIn(20.dp, 140.dp)
     Box(
         modifier = Modifier
-            .width(widthDp.dp)
-            .height(heightDp.dp),
+            .width(widthDp)
+            .height(heightDp),
         contentAlignment = Alignment.Center
     ) {
-        KaTeXInlineMath(tex = expression, color = color) { w, h ->
-            if (w > 0) widthDp = (w + 6).coerceIn(20, 320)
-            if (h > 0) heightDp = (h + 2).coerceIn(20, 140)
-        }
+        KaTeXInlineMath(tex = expression, color = color, measured = measured)
     }
 }
 

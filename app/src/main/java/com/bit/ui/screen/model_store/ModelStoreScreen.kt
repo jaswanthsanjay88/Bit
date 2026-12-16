@@ -153,13 +153,16 @@ fun ModelStoreScreen(
                 .fillMaxSize()
                 .background(pageBackdropBg)
         ) {
+            val useStoreBackdrop = com.bit.ui.components.resolveEffectiveGlassMode() != com.bit.ui.theme.GlassEffectMode.OFF &&
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+
             // Layer 1: Full-bleed tab content captured for Liquid Glass dock & chrome refraction.
             // Explicitly provide null LocalBackdrop inside so no child accidentally draws from its own ancestor LayerBackdrop.
             CompositionLocalProvider(LocalBackdrop provides null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .layerBackdrop(storeBackdrop)
+                        .then(if (useStoreBackdrop) Modifier.layerBackdrop(storeBackdrop) else Modifier)
                 ) {
                     TabContentHost(
                         currentTab = selectedTab,

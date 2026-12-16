@@ -41,7 +41,23 @@ class DeepSeekV3Parser : ToolCallParser {
         private val CALL_END = Regex("""<[\s]*[|｜]?[\s]*tool[\s]*call[\s]*end[\s]*[|｜]?>""", RegexOption.IGNORE_CASE)
         private val TOOL_SEP = Regex("""<[\s]*[|｜]?[\s]*tool[\s]*sep[\s]*[|｜]?>""", RegexOption.IGNORE_CASE)
 
-        private val PREFIX_CHECK = Regex("""<[\s]*[|｜]?[\s]*t?o?o?l?.*$""", RegexOption.IGNORE_CASE)
+        private val V3_PREFIX_BODIES = listOf(
+            "tool calls begin", "tool call begin",
+            "tool calls end", "tool call end", "tool sep"
+        )
+
+        private fun isPotentialV3Prefix(raw: String): Boolean {
+            if (!raw.startsWith("<") || raw.contains('>') || raw.length > 36) return false
+            var idx = 1
+            while (idx < raw.length && raw[idx].isWhitespace()) idx++
+            if (idx < raw.length && (raw[idx] == '|' || raw[idx] == '｜')) {
+                idx++
+                while (idx < raw.length && raw[idx].isWhitespace()) idx++
+            }
+            if (idx >= raw.length) return true
+            val rest = raw.substring(idx).lowercase().trimEnd('|', '｜', ' ')
+            return V3_PREFIX_BODIES.any { it.startsWith(rest) }
+        }
 
         fun cleanArguments(raw: String): String {
             var s = raw.trim()
@@ -116,14 +132,18 @@ class DeepSeekV3Parser : ToolCallParser {
 
                 val closeIdx = buffer.indexOf('>')
                 if (closeIdx == -1) {
-                    if (!isFinish && PREFIX_CHECK.containsMatchIn(buffer.toString())) {
+                    if (!isFinish && isPotentialV3Prefix(buffer.toString())) {
                         break
                     }
                     if (isFinish) {
                         events.add(ParseEvent.TextDelta(buffer.toString()))
                         buffer.setLength(0)
+                        break
                     }
-                    break
+                    val released = buffer.substring(0, 1)
+                    buffer.delete(0, 1)
+                    events.add(ParseEvent.TextDelta(released))
+                    continue
                 }
 
                 val tag = buffer.substring(0, closeIdx + 1)

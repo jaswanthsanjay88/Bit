@@ -254,6 +254,7 @@ class ModelDownloadService : Service() {
                         val modelsDir = AppPaths.models(applicationContext)
                         modelsDir.mkdirs()
 
+                        AppPaths.legacySherpaSttModel(applicationContext).deleteRecursively()
                         val sttModelDir = AppPaths.sttModel(applicationContext)
                         if (sttModelDir.exists()) sttModelDir.deleteRecursively()
                         sttModelDir.mkdirs()
@@ -261,14 +262,25 @@ class ModelDownloadService : Service() {
                         updateDownloadState(modelId, DownloadState.Processing(modelId))
                         updateNotification(modelName, 0f, notificationId, isProcessing = true)
 
-                        downloadSTTModelFiles(sttModelDir, modelId, modelName, notificationId)
-
-                        insertModelToDatabase(
+                        val weightsFile = downloadSTTModelFiles(
+                            sttModelDir = sttModelDir,
+                            fileUrl = fileUrl,
                             modelId = modelId,
                             modelName = modelName,
-                            modelPath = sttModelDir.absolutePath,
+                            notificationId = notificationId
+                        )
+
+                        for (legacyId in com.bit.stt.CactusSttEngine.LEGACY_MODEL_IDS) {
+                            repository.getModelById(legacyId)?.let { repository.deleteModel(it) }
+                            repository.getConfigByModelId(legacyId)?.let { repository.deleteConfig(it) }
+                        }
+
+                        insertModelToDatabase(
+                            modelId = com.bit.stt.CactusSttEngine.MODEL_ID,
+                            modelName = com.bit.stt.CactusSttEngine.MODEL_DISPLAY_NAME,
+                            modelPath = weightsFile.absolutePath,
                             modelType = modelType,
-                            runOnCpu = runOnCpu,
+                            runOnCpu = true,
                             textEmbeddingSize = 0
                         )
                     }
@@ -816,15 +828,20 @@ class ModelDownloadService : Service() {
     }
 
     private suspend fun downloadSTTModelFiles(
-        sttModelDir: File, modelId: String, modelName: String, notificationId: Int
-    ) = withContext(Dispatchers.IO) {
-        val baseUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny.en/resolve/main"
-        val fileMapping = listOf(
-            "tiny.en-encoder.int8.onnx" to "encoder.int8.onnx",
-            "tiny.en-decoder.int8.onnx" to "decoder.int8.onnx",
-            "tiny.en-tokens.txt" to "tokens.txt"
-        )
-        downloadMappedFiles(fileMapping, baseUrl, sttModelDir, modelId, modelName, notificationId)
+        sttModelDir: File,
+        fileUrl: String?,
+        modelId: String,
+        modelName: String,
+        notificationId: Int
+    ): File = withContext(Dispatchers.IO) {
+        val targetUrl = fileUrl?.takeIf { it.startsWith("http") }
+            ?: com.bit.stt.CactusSttEngine.MODEL_DOWNLOAD_URL
+        val targetFile = File(sttModelDir, com.bit.stt.CactusSttEngine.MODEL_FILE_NAME)
+        downloadFile(targetUrl, targetFile, modelId, modelName, notificationId)
+        if (!targetFile.exists() || targetFile.length() < 1_000_000L) {
+            throw IllegalStateException("Whistle model download incomplete: ${targetFile.length()} bytes")
+        }
+        targetFile
     }
 
     private suspend fun downloadVLMModelFiles(
@@ -1063,7 +1080,7 @@ class ModelDownloadService : Service() {
                 val tuningEnabled = appSettings.hardwareTuningEnabled.firstOrNull() ?: true
                 val modelSizeMB = (fileSize / (1024 * 1024)).toInt()
                 val loadingParams = if (tuningEnabled) {
-                    val perfMode = appSettings.performanceMode.firstOrNull() ?: com.bit.global.PerformanceMode.BALANCED
+                    val perfMode = appSettings.performanceMode.firstOrNull() ?: com.bit.global.PerformanceMode.PERFORMANCE
                     val profile = HardwareScanner.scan(this@ModelDownloadService)
                     DeviceTuner.tune(profile, modelSizeMB, modelName, perfMode)
                 } else {
@@ -1107,10 +1124,14 @@ class ModelDownloadService : Service() {
             }
 
             ProviderType.STT -> {
+                val weightsPath = File(
+                    AppPaths.sttModel(applicationContext),
+                    com.bit.stt.CactusSttEngine.MODEL_FILE_NAME
+                ).absolutePath
                 ModelConfig(
                     modelId = modelId,
-                    modelLoadingParams = """{"engine":"sherpa-onnx","type":"whisper"}""",
-                    modelInferenceParams = "{}"
+                    modelLoadingParams = """{"engine":"cactus-whistle","type":"whistle","weightsPath":"$weightsPath"}""",
+                    modelInferenceParams = """{"language":"auto","keywords":""}"""
                 )
             }
 

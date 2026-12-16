@@ -46,9 +46,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bit.data.AppMode
 import com.bit.data.LiveModeAccess
 import com.bit.data.LiveModeSettings
+import com.bit.data.AppSettingsDataStore
 import com.bit.models.enums.ProviderType
 import com.bit.models.table_schema.Model
-import com.bit.stt.SherpaSTTEngine
+import com.bit.stt.CactusSttEngine
 import com.bit.ui.theme.LocalBitHaptics
 import com.bit.viewmodel.SettingsViewModel
 import java.util.Locale
@@ -69,7 +70,8 @@ internal fun LazyListScope.liveModeSettingsSection(
         val haptics = LocalBitHaptics.current
         val scheme = MaterialTheme.colorScheme
         val live by viewModel.liveModeSettings.collectAsStateWithLifecycle()
-        val hasSherpa = remember(context) { SherpaSTTEngine.hasModelFiles(context) }
+        val sttEngineMode by viewModel.sttEngineMode.collectAsStateWithLifecycle()
+        val hasCactus = remember(context) { CactusSttEngine.hasModelFiles(context) }
         val hasSystemRec = remember(context) { SpeechRecognizer.isRecognitionAvailable(context) }
         var showModelPicker by rememberSaveable { mutableStateOf(false) }
 
@@ -210,7 +212,7 @@ internal fun LazyListScope.liveModeSettingsSection(
 
             var silence by remember { mutableFloatStateOf(live.silenceMs.toFloat()) }
             LaunchedEffect(live.silenceMs) { silence = live.silenceMs.toFloat() }
-            val showSpeechRow = appMode == AppMode.OFFLINE || hasSherpa
+            val showSpeechRow = true
 
             SettingsSectionCard(
                 header = "Timing and speech",
@@ -267,8 +269,11 @@ internal fun LazyListScope.liveModeSettingsSection(
                         color = scheme.outlineVariant.copy(alpha = 0.30f)
                     )
                     val engineLabel = when {
-                        appMode != AppMode.OFFLINE && hasSystemRec -> "System recognizer"
-                        hasSherpa -> "Sherpa Whisper"
+                        (appMode == AppMode.OFFLINE || sttEngineMode == AppSettingsDataStore.SttEngineMode.CACTUS_WHISTLE) && hasCactus ->
+                            "Cactus Whistle"
+                        appMode != AppMode.OFFLINE && sttEngineMode == AppSettingsDataStore.SttEngineMode.SYSTEM_DEFAULT && hasSystemRec ->
+                            "Default STT"
+                        hasCactus -> "Cactus Whistle"
                         else -> "Setup required"
                     }
                     NavRow(

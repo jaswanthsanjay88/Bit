@@ -254,7 +254,7 @@ fun OnboardingScreen(
                                             repo.insertConfig(config)
                                             val appSettings = com.bit.data.AppSettingsDataStore(context)
                                             appSettings.saveLastModelId(modelId)
-                                            appSettings.savePerformanceMode(com.bit.global.PerformanceMode.BALANCED)
+                                            appSettings.savePerformanceMode(com.bit.global.PerformanceMode.PERFORMANCE)
                                         }
                                     }
                                 }

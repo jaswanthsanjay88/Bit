@@ -906,14 +906,38 @@ fun AppearanceSettingsScreen(
                 }
             }
 
-            // 10. Interface style & Motion (replaces legacy Glass effects toggle)
+            // 10. Interface style & Motion (includes direct Liquid glass switch)
             item(key = "appearance_glass_mode") {
+                val liquidGlassOn = prefs.designStyle == com.bit.ui.theme.DesignStyle.LIQUID_GLASS
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     AppleSectionHeader("Interface style")
                     com.bit.ui.components.InterfaceStylePreviewCard()
                     AppleSettingsCard(
                         modifier = Modifier.settingsHighlightPulse("appearance_glass_mode", highlightedSettingId)
                     ) {
+                        AppleSettingsSwitchRow(
+                            title = "Liquid glass",
+                            description = "Translucent blur, rim light, and pill switches. Turn off for crisp Material surfaces.",
+                            icon = Icons.Outlined.BlurOn,
+                            checked = liquidGlassOn,
+                            onCheckedChange = { enabled ->
+                                haptics.selection()
+                                if (enabled) {
+                                    val targetMode = if (prefs.motionLevel == com.bit.ui.theme.MotionLevel.REDUCED) {
+                                        GlassEffectMode.REDUCED
+                                    } else {
+                                        GlassEffectMode.ON
+                                    }
+                                    viewModel.setGlassEffectMode(targetMode)
+                                } else {
+                                    viewModel.setGlassEffectMode(GlassEffectMode.OFF)
+                                }
+                            }
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 52.dp, end = 16.dp),
+                            color = scheme.outlineVariant.copy(alpha = 0.55f)
+                        )
                         com.bit.ui.components.BitSingleSelectList(
                             items = com.bit.ui.theme.DesignStyle.entries,
                             selected = prefs.designStyle,

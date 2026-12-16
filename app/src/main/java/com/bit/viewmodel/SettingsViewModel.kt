@@ -314,7 +314,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val performanceMode: StateFlow<PerformanceMode> = appSettingsDataStore.performanceMode
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PerformanceMode.BALANCED)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PerformanceMode.PERFORMANCE)
 
     // User Profile
     val profileName: StateFlow<String> = appSettingsDataStore.profileName
@@ -338,7 +338,16 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 2)
 
     val sttLanguage: StateFlow<String> = appSettingsDataStore.sttLanguage
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "en")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "auto")
+
+    val sttEngineMode: StateFlow<AppSettingsDataStore.SttEngineMode> = appSettingsDataStore.sttEngineMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettingsDataStore.SttEngineMode.CACTUS_WHISTLE)
+
+    val sttKeywords: StateFlow<String> = appSettingsDataStore.sttKeywords
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    private val _sttFilesVersion = MutableStateFlow(0)
+    val sttFilesVersion: StateFlow<Int> = _sttFilesVersion
 
     // App info
     val appVersion: String = try {
@@ -430,6 +439,27 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { appSettingsDataStore.updateSttLanguage(language) }
     }
 
+    fun setSttEngineMode(mode: AppSettingsDataStore.SttEngineMode) {
+        viewModelScope.launch { appSettingsDataStore.updateSttEngineMode(mode) }
+    }
+
+    fun setSttKeywords(keywords: String) {
+        viewModelScope.launch { appSettingsDataStore.updateSttKeywords(keywords) }
+    }
+
+    fun deleteSttModel() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            com.bit.stt.CactusSttEngine.deleteModelFiles(ctx)
+            val allIds = listOf(com.bit.stt.CactusSttEngine.MODEL_ID) + com.bit.stt.CactusSttEngine.LEGACY_MODEL_IDS
+            for (id in allIds) {
+                modelRepository.getModelById(id)?.let { modelRepository.deleteModel(it) }
+                modelRepository.getConfigByModelId(id)?.let { modelRepository.deleteConfig(it) }
+            }
+            _sttFilesVersion.value += 1
+        }
+    }
+
     fun setCodeHighlightEnabled(enabled: Boolean) {
         viewModelScope.launch { appSettingsDataStore.updateCodeHighlightEnabled(enabled) }
     }
@@ -468,7 +498,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             appSettingsDataStore.updateHardwareTuningEnabled(enabled)
             // When re-enabling, retune all GGUF configs with current performance mode
             if (enabled) {
-                val mode = appSettingsDataStore.performanceMode.firstOrNull() ?: PerformanceMode.BALANCED
+                val mode = appSettingsDataStore.performanceMode.firstOrNull() ?: PerformanceMode.PERFORMANCE
                 retuneAllGgufConfigs(mode)
                 AppStateManager.requestModelReload()
             }
@@ -478,10 +508,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setPerformanceMode(mode: PerformanceMode) {
         viewModelScope.launch {
             appSettingsDataStore.savePerformanceMode(mode)
-
-            val tuningEnabled = appSettingsDataStore.hardwareTuningEnabled.firstOrNull() ?: true
-            if (!tuningEnabled) return@launch
-
+            if (appSettingsDataStore.hardwareTuningEnabled.firstOrNull() == false) {
+                appSettingsDataStore.updateHardwareTuningEnabled(true)
+            }
             retuneAllGgufConfigs(mode)
             AppStateManager.requestModelReload()
         }
@@ -598,9 +627,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val context = getApplication<Application>()
         val intent = Intent(context, ModelDownloadService::class.java).apply {
             action = ModelDownloadService.ACTION_START_DOWNLOAD
-            putExtra(ModelDownloadService.EXTRA_MODEL_ID, com.bit.stt.SherpaSTTEngine.MODEL_ID)
-            putExtra(ModelDownloadService.EXTRA_MODEL_NAME, com.bit.stt.SherpaSTTEngine.MODEL_DISPLAY_NAME)
-            putExtra(ModelDownloadService.EXTRA_FILE_URL, "")
+            putExtra(ModelDownloadService.EXTRA_MODEL_ID, com.bit.stt.CactusSttEngine.MODEL_ID)
+            putExtra(ModelDownloadService.EXTRA_MODEL_NAME, com.bit.stt.CactusSttEngine.MODEL_DISPLAY_NAME)
+            putExtra(ModelDownloadService.EXTRA_FILE_URL, com.bit.stt.CactusSttEngine.MODEL_DOWNLOAD_URL)
             putExtra(ModelDownloadService.EXTRA_IS_ZIP, false)
             putExtra(ModelDownloadService.EXTRA_MODEL_TYPE, "STT")
             putExtra(ModelDownloadService.EXTRA_RUN_ON_CPU, true)

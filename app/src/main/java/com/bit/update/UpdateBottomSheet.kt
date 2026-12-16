@@ -1,8 +1,10 @@
 package com.bit.update
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -11,8 +13,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.bit.ui.theme.BitColors
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 private enum class UpdateStage { PROMPT, DOWNLOADING, READY_TO_INSTALL, ERROR }
@@ -25,35 +28,34 @@ fun UpdateBottomSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
     val downloader = remember { UpdateDownloader(context) }
-    val sheetState = rememberModalBottomSheetState()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var stage by remember { mutableStateOf(UpdateStage.PROMPT) }
     var downloadId by remember { mutableStateOf(-1L) }
     var progress by remember { mutableFloatStateOf(0f) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
     var receiverRef by remember { mutableStateOf<android.content.BroadcastReceiver?>(null) }
 
-    // Clean up receiver on sheet dispose
     DisposableEffect(Unit) {
         onDispose {
             receiverRef?.let {
                 try {
                     context.unregisterReceiver(it)
-                } catch (e: Exception) {
-                    // Ignore
+                } catch (_: Exception) {
                 }
             }
         }
     }
 
-    // Poll download progress while downloading
     LaunchedEffect(stage) {
         if (stage == UpdateStage.DOWNLOADING) {
             while (stage == UpdateStage.DOWNLOADING) {
                 downloader.getDownloadProgress(downloadId)?.let { p ->
                     progress = p.coerceAtMost(0.99f)
                 }
-                delay(300)
+                delay(250)
             }
         }
     }
@@ -61,64 +63,79 @@ fun UpdateBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = BitColors.Surface,
-        contentColor = BitColors.TextPrimary
+        containerColor = scheme.surfaceContainer,
+        contentColor = scheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 10.dp)
+                    .size(width = 36.dp, height = 5.dp)
+                    .background(scheme.onSurfaceVariant.copy(alpha = 0.28f), CircleShape)
+            )
+        }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 32.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Update available",
+                        text = if (update.isPrerelease) "Pre-release update" else "Software update",
                         style = MaterialTheme.typography.labelLarge,
-                        color = BitColors.TextPrimary
+                        color = scheme.primary
                     )
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = "${update.title} (${update.version})",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = BitColors.TextPrimary
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface
                     )
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
-                text = "Currently on ${update.currentVersion} - ${formatSize(update.sizeBytes)}",
+                text = "Current v${update.currentVersion} · ${formatSize(update.sizeBytes)}",
                 style = MaterialTheme.typography.bodyMedium,
-                color = BitColors.TextSecondary
+                color = scheme.onSurfaceVariant
             )
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
 
-            // Changelog — scrollable if long, capped height so sheet doesn't take the whole screen
-            Column(
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(180.dp)
-                    .background(
-                        BitColors.SurfaceAlt,
-                        RoundedCornerShape(16.dp)
-                    )
-                    .padding(16.dp)
-                    .verticalScroll(rememberScrollState())
+                    .heightIn(min = 100.dp, max = 200.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = scheme.surfaceContainerLow,
+                border = BorderStroke(0.5.dp, scheme.outlineVariant.copy(alpha = 0.25f))
             ) {
-                MarkdownText(
-                    markdown = update.changelog.ifBlank { "No changelog provided for this release." },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = BitColors.TextPrimary,
-                    secondaryColor = BitColors.TextSecondary
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    MarkdownText(
+                        markdown = update.changelog.ifBlank { "Bug fixes and performance improvements." },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = scheme.onSurface,
+                        secondaryColor = scheme.onSurfaceVariant
+                    )
+                }
             }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(20.dp))
 
             when (stage) {
                 UpdateStage.PROMPT -> {
@@ -128,43 +145,76 @@ fun UpdateBottomSheet(
                                 downloader.requestInstallPermission()
                                 return@Button
                             }
-                            downloadId = downloader.startDownload(update)
-                            receiverRef = downloader.registerInstallOnComplete(downloadId) {
-                                stage = UpdateStage.READY_TO_INSTALL
-                                progress = 1.0f
+                            errorMessage = null
+                            val id = downloader.startDownload(update)
+                            if (id == -1L) {
+                                errorMessage = "Unable to start download for this release."
+                                stage = UpdateStage.ERROR
+                            } else {
+                                downloadId = id
+                                receiverRef = downloader.registerInstallOnComplete(
+                                    downloadId = id,
+                                    onError = { msg ->
+                                        errorMessage = msg
+                                        stage = UpdateStage.ERROR
+                                    },
+                                    onComplete = {
+                                        progress = 1.0f
+                                        stage = UpdateStage.READY_TO_INSTALL
+                                    }
+                                )
+                                stage = UpdateStage.DOWNLOADING
                             }
-                            stage = UpdateStage.DOWNLOADING
                         },
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = BitColors.Inverse,
-                            contentColor = BitColors.OnInverse
+                            containerColor = scheme.primary,
+                            contentColor = scheme.onPrimary
                         ),
-                        shape = RoundedCornerShape(28.dp)
+                        shape = RoundedCornerShape(14.dp)
                     ) {
-                        Text("Update now")
+                        Text(
+                            text = "Download & Install",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     TextButton(
                         onClick = {
                             updateChecker?.skipVersion(update.version)
                             onDismiss()
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp),
                         colors = ButtonDefaults.textButtonColors(
-                            contentColor = BitColors.TextSecondary
+                            contentColor = scheme.onSurfaceVariant
                         )
                     ) {
-                        Text("Later")
+                        Text("Not now", fontSize = 15.sp)
                     }
                 }
 
                 UpdateStage.DOWNLOADING -> {
-                    Text(
-                        text = "Downloading... ${(progress * 100).toInt()}%",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = BitColors.TextPrimary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Downloading update",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.onSurface
+                        )
+                        Text(
+                            text = "${(progress * 100).toInt()}%",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                            color = scheme.onSurfaceVariant
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     LinearProgressIndicator(
                         progress = { progress },
@@ -172,34 +222,57 @@ fun UpdateBottomSheet(
                             .fillMaxWidth()
                             .height(6.dp)
                             .clip(RoundedCornerShape(3.dp)),
-                        color = BitColors.Inverse,
-                        trackColor = BitColors.SurfaceAlt
+                        color = scheme.primary,
+                        trackColor = scheme.surfaceContainerHighest
                     )
                 }
 
                 UpdateStage.READY_TO_INSTALL -> {
-                    LaunchedEffect(Unit) {
-                        downloader.installDownloadedApk(downloadId)
-                    }
                     Button(
-                        onClick = { downloader.installDownloadedApk(downloadId) },
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        onClick = {
+                            val err = downloader.installDownloadedApk(downloadId)
+                            if (err != null) {
+                                errorMessage = err
+                                stage = UpdateStage.ERROR
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = BitColors.Inverse,
-                            contentColor = BitColors.OnInverse
+                            containerColor = scheme.primary,
+                            contentColor = scheme.onPrimary
                         ),
-                        shape = RoundedCornerShape(28.dp)
+                        shape = RoundedCornerShape(14.dp)
                     ) {
-                        Text("Install now")
+                        Text(
+                            text = "Install update",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
 
                 UpdateStage.ERROR -> {
                     Text(
-                        text = "Something went wrong downloading the update. Try again from the release page.",
-                        color = MaterialTheme.colorScheme.error,
+                        text = errorMessage ?: "Download failed. Please try again.",
+                        color = scheme.error,
                         style = MaterialTheme.typography.bodyMedium
                     )
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = { stage = UpdateStage.PROMPT },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = scheme.primaryContainer,
+                            contentColor = scheme.onPrimaryContainer
+                        ),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("Try again", fontWeight = FontWeight.Medium)
+                    }
                 }
             }
         }
@@ -207,6 +280,7 @@ fun UpdateBottomSheet(
 }
 
 private fun formatSize(bytes: Long): String {
+    if (bytes <= 0L) return "Unknown size"
     val mb = bytes / (1024.0 * 1024.0)
     return "%.1f MB".format(mb)
 }

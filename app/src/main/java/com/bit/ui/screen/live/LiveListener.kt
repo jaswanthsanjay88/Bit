@@ -11,13 +11,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.bit.data.AppSettingsDataStore
 import com.bit.service.AudioCaptureService
-import com.bit.stt.SherpaSTTEngine
+import com.bit.stt.CactusSttEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -91,17 +93,23 @@ class LiveListener(
             error = "Live Mode needs microphone access."
             return
         }
-        val canUseSystem = !offlineOnly && SpeechRecognizer.isRecognitionAvailable(context)
-        val hasSherpa = SherpaSTTEngine.hasModelFiles(context)
-        when {
-            offlineOnly && hasSherpa -> openSherpaCapture()
-            offlineOnly -> {
-                error = "Offline speech model not downloaded. Download Whisper STT in Settings, or switch out of Offline mode."
-            }
-            canUseSystem -> openRecognizer()
-            hasSherpa -> openSherpaCapture()
-            else -> {
-                error = "This device has no speech recognizer and no offline Whisper model downloaded."
+        val hasWhistle = CactusSttEngine.hasModelFiles(context)
+        val hasSystemRec = SpeechRecognizer.isRecognitionAvailable(context)
+        loopJob?.cancel()
+        loopJob = scope.launch(Dispatchers.Main) {
+            val engineMode = runCatching { AppSettingsDataStore(context).sttEngineMode.first() }
+                .getOrDefault(AppSettingsDataStore.SttEngineMode.CACTUS_WHISTLE)
+            val preferCactus = offlineOnly || engineMode == AppSettingsDataStore.SttEngineMode.CACTUS_WHISTLE
+            when {
+                preferCactus && hasWhistle -> openWhistleCapture()
+                preferCactus -> {
+                    error = "Cactus Whistle speech model not downloaded. Download it in Voice settings."
+                }
+                hasSystemRec -> openRecognizer()
+                hasWhistle -> openWhistleCapture()
+                else -> {
+                    error = "No speech recognizer available. Download Cactus Whistle in Voice settings."
+                }
             }
         }
     }
@@ -186,18 +194,18 @@ class LiveListener(
 
     private fun openRecognizer() {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            if (SherpaSTTEngine.hasModelFiles(context)) {
-                openSherpaCapture()
+            if (CactusSttEngine.hasModelFiles(context)) {
+                openWhistleCapture()
             } else {
-                error = "This device has no speech recognizer and no offline Whisper model downloaded."
+                error = "This device has no speech recognizer and no Cactus Whistle model downloaded."
             }
             return
         }
         val session = generation
         val sr = recognizer ?: runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
             ?: run {
-                if (SherpaSTTEngine.hasModelFiles(context)) {
-                    openSherpaCapture()
+                if (CactusSttEngine.hasModelFiles(context)) {
+                    openWhistleCapture()
                 } else {
                     error = "Could not start the speech recognizer."
                 }
@@ -255,8 +263,8 @@ class LiveListener(
                     SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
                     SpeechRecognizer.ERROR_SERVER -> {
                         networkFailures++
-                        if (SherpaSTTEngine.hasModelFiles(context)) {
-                            openSherpaCapture()
+                        if (CactusSttEngine.hasModelFiles(context)) {
+                            openWhistleCapture()
                         } else if (networkFailures >= 3) {
                             error = "Speech recognition can't reach its service. Check your connection and tap to try again."
                             close()
@@ -289,8 +297,8 @@ class LiveListener(
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, silenceMs.toLong())
         }
         runCatching { sr.startListening(intent) }.onFailure {
-            if (SherpaSTTEngine.hasModelFiles(context)) {
-                openSherpaCapture()
+            if (CactusSttEngine.hasModelFiles(context)) {
+                openWhistleCapture()
             } else {
                 restartRecognizer(session, 500)
             }
@@ -309,10 +317,10 @@ class LiveListener(
     }
 
     // ------------------------------------------------------------------
-    // BIT AEC AudioCapture + Sherpa ONNX Whisper VAD path
+    // BIT AEC AudioCapture + Cactus Whistle VAD path
     // ------------------------------------------------------------------
 
-    private fun openSherpaCapture() {
+    private fun openWhistleCapture() {
         val session = generation
         loopJob?.cancel()
         audioCaptureService.stopCapture()
@@ -329,7 +337,7 @@ class LiveListener(
         var lastPartialAt = 0L
 
         loopJob = scope.launch(Dispatchers.IO) {
-            runCatching { SherpaSTTEngine.enterLiveSession(context) }
+            runCatching { CactusSttEngine.enterLiveSession(context) }
             if (session != generation) return@launch
             try {
                 audioCaptureService.startCapture().collect { chunk ->
@@ -357,7 +365,7 @@ class LiveListener(
                             lastPartialAt = now
                             val bytes = pcmStream.toByteArray()
                             val chunkPartial = runCatching {
-                                SherpaSTTEngine.transcribe(context, bytes).trim()
+                                CactusSttEngine.transcribe(context, bytes).trim()
                             }.getOrDefault("")
                             if (chunkPartial.isNotBlank()) {
                                 withContext(Dispatchers.Main) {
@@ -371,7 +379,7 @@ class LiveListener(
                         val utteranceElapsed = now - speechStart
                         if (quietElapsed >= silenceMs || utteranceElapsed >= MAX_UTTERANCE_MS) {
                             if (finishDispatched.compareAndSet(false, true)) {
-                                finishSherpaSegment(
+                                finishWhistleSegment(
                                     session = session,
                                     audioBytes = pcmStream.toByteArray(),
                                     voicedMs = (now - speechStart - quietElapsed).coerceAtLeast(0L),
@@ -399,7 +407,7 @@ class LiveListener(
         }
     }
 
-    private suspend fun finishSherpaSegment(
+    private suspend fun finishWhistleSegment(
         session: Int,
         audioBytes: ByteArray,
         voicedMs: Long,
@@ -416,13 +424,13 @@ class LiveListener(
             (overallRms < 0.012f && peakRms < VAD_STRONG_SPEECH_RMS)
         ) {
             withContext(Dispatchers.Main) {
-                if (session == generation) openSherpaCapture()
+                if (session == generation) openWhistleCapture()
             }
             return
         }
 
         val decoded = withTimeoutOrNull(VAD_DECODE_TIMEOUT_MS) {
-            runCatching { SherpaSTTEngine.transcribe(context, audioBytes).trim() }.getOrNull()
+            runCatching { CactusSttEngine.transcribe(context, audioBytes).trim() }.getOrNull()
         }
         withContext(Dispatchers.Main) {
             if (session != generation) return@withContext
@@ -435,7 +443,7 @@ class LiveListener(
             if (finalText.isNotEmpty() && !isLikelyHallucination(finalText, voicedMs)) {
                 deliver(finalText)
             } else {
-                openSherpaCapture()
+                openWhistleCapture()
             }
         }
     }

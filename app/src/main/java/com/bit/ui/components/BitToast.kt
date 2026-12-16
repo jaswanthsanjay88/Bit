@@ -220,8 +220,16 @@ private fun BitToastCapsule(
     }
     val gradientBrush = Brush.verticalGradient(
         colors = listOf(
-            topColor.copy(alpha = if (useGlass) 0.84f else 0.94f),
-            bottomColor.copy(alpha = if (useGlass) 0.90f else 0.96f)
+            topColor.copy(alpha = when {
+                useGlass -> 0.84f
+                effectiveGlass == GlassEffectMode.OFF -> 1.0f
+                else -> 0.94f
+            }),
+            bottomColor.copy(alpha = when {
+                useGlass -> 0.90f
+                effectiveGlass == GlassEffectMode.OFF -> 1.0f
+                else -> 0.96f
+            })
         )
     )
     val rimColor = Color.White.copy(alpha = if (data.kind == BitToastKind.INFO) 0.20f else 0.30f)

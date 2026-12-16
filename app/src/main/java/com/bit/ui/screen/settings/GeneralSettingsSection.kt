@@ -22,10 +22,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -348,97 +353,101 @@ internal fun LazyListScope.hardwareTuningSection(
     hardwareProfile: HardwareProfile?,
     viewModel: SettingsViewModel
 ) {
-    item {
-        GlassSectionCard(
-            title = "Hardware Tuning",
-            icon = TnIcons.Cpu,
-            description = "Calibrate CPU threads, prime cores, and performance presets to your device"
+    val perfFooter = when (performanceMode) {
+        PerformanceMode.PERFORMANCE -> "Uses all prime and fast cores for maximum throughput and lowest latency."
+        PerformanceMode.BALANCED -> "Uses performance cores for responsive speed with moderate battery use."
+        PerformanceMode.POWER_SAVING -> "Caps active threads and memory headroom to extend battery life."
+    }
+
+    item(key = "hardware_performance_mode") {
+        SettingsSectionCard(
+            header = "Performance mode",
+            footer = perfFooter
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(Standards.SpacingSm)) {
-                SettingsSwitchRow(
-                    title = "Hardware-Based Tuning",
-                    description = "Automatically optimize model parameters based on your device's hardware. Disable to set parameters manually.",
-                    checked = hardwareTuningEnabled,
-                    onCheckedChange = { viewModel.setHardwareTuningEnabled(it) }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                SegmentedRow(
+                    options = listOf(
+                        Triple(PerformanceMode.PERFORMANCE, "Performance", Icons.Rounded.Bolt),
+                        Triple(PerformanceMode.BALANCED, "Balanced", Icons.Rounded.Speed),
+                        Triple(PerformanceMode.POWER_SAVING, "Power Saver", Icons.Rounded.BatterySaver)
+                    ),
+                    selectedOption = performanceMode,
+                    onSelect = { viewModel.setPerformanceMode(it) }
                 )
+            }
+        }
+    }
 
-                GlassDivider()
+    item(key = "hardware_thread_calibration") {
+        SettingsSectionCard(
+            header = "Calibration",
+            footer = "Automatically tunes thread count, batch size, and context limits for each local model."
+        ) {
+            SwitchRow(
+                title = "Auto-calibrate threads",
+                subtitle = "Apply selected mode when loading models",
+                icon = Icons.Rounded.Memory,
+                tone = SettingsGroupTone.SYSTEM,
+                checked = hardwareTuningEnabled,
+                onCheckedChange = { viewModel.setHardwareTuningEnabled(it) },
+                showDivider = false
+            )
+        }
+    }
 
-                // Performance presets
-                Column {
-                    Text(
-                        text = "Performance Mode",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = if (hardwareTuningEnabled) Glass.TextPrimary else Glass.TextSecondary.copy(alpha = 0.6f)
-                    )
-                    Spacer(Modifier.height(Standards.SpacingXs))
-                    ActionToggleGroup(
-                        items = PerformanceMode.entries.toList(),
-                        selectedItem = performanceMode,
-                        onItemSelected = { viewModel.setPerformanceMode(it) },
-                        itemLabel = { mode ->
-                            when (mode) {
-                                PerformanceMode.PERFORMANCE -> "Performance"
-                                PerformanceMode.BALANCED -> "Balanced"
-                                PerformanceMode.POWER_SAVING -> "Power Saver"
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = hardwareTuningEnabled
-                    )
-                    Spacer(Modifier.height(Standards.SpacingXs))
-                    Text(
-                        text = if (!hardwareTuningEnabled) {
-                            "Enable hardware tuning to use performance presets"
-                        } else when (performanceMode) {
-                            PerformanceMode.PERFORMANCE -> "Uses all fast cores. Best speed, higher battery use."
-                            PerformanceMode.BALANCED -> "Uses performance cores only. Good speed and battery balance."
-                            PerformanceMode.POWER_SAVING -> "Minimal threads and memory. Best battery life."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Glass.TextSecondary
-                    )
-                }
-
-                // Topology Info Card
-                hardwareProfile?.let { profile ->
-                    GlassDivider()
-                    val topo = profile.cpuTopology
-                    val coreInfo = if (topo.scanSucceeded) {
-                        buildString {
-                            if (topo.primeCoreCount > 0) append("${topo.primeCoreCount}P")
-                            if (topo.performanceCoreCount > 0) {
-                                if (isNotEmpty()) append("+")
-                                append("${topo.performanceCoreCount}P")
-                            }
-                            if (topo.efficiencyCoreCount > 0) {
-                                if (isNotEmpty()) append("+")
-                                append("${topo.efficiencyCoreCount}E")
-                            }
-                            append(" cores")
-                        }
-                    } else {
-                        "${profile.cpuCores} cores"
+    hardwareProfile?.let { profile ->
+        item(key = "hardware_device_profile") {
+            val topo = profile.cpuTopology
+            val coreInfo = if (topo.scanSucceeded) {
+                buildString {
+                    if (topo.primeCoreCount > 0) append("${topo.primeCoreCount}P")
+                    if (topo.performanceCoreCount > 0) {
+                        if (isNotEmpty()) append("+")
+                        append("${topo.performanceCoreCount}P")
                     }
-
-                    StandardCard(
-                        title = "${profile.totalRamMB} MB RAM · $coreInfo · ${profile.cpuArch}",
-                        description = profile.deviceModel
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            ActionTextButton(
-                                onClickListener = { viewModel.rescanHardware() },
-                                icon = TnIcons.Refresh,
-                                text = "Rescan",
-                                shape = RoundedCornerShape(Standards.CardSmallCornerRadius)
-                            )
-                        }
+                    if (topo.efficiencyCoreCount > 0) {
+                        if (isNotEmpty()) append("+")
+                        append("${topo.efficiencyCoreCount}E")
                     }
+                    append(" cores")
                 }
+            } else {
+                "${profile.cpuCores} cores"
+            }
+
+            SettingsSectionCard(header = "Device hardware") {
+                InfoRow(
+                    title = "Device",
+                    value = profile.deviceModel,
+                    icon = Icons.Rounded.DeveloperBoard,
+                    tone = SettingsGroupTone.SYSTEM,
+                    showDivider = true
+                )
+                InfoRow(
+                    title = "Memory",
+                    value = "${profile.totalRamMB} MB",
+                    icon = Icons.Rounded.Memory,
+                    tone = SettingsGroupTone.SYSTEM,
+                    showDivider = true
+                )
+                InfoRow(
+                    title = "CPU",
+                    value = "$coreInfo · ${profile.cpuArch}",
+                    icon = Icons.Rounded.Speed,
+                    tone = SettingsGroupTone.SYSTEM,
+                    showDivider = true
+                )
+                NavRow(
+                    title = "Rescan hardware",
+                    icon = Icons.Rounded.Refresh,
+                    tone = SettingsGroupTone.SYSTEM,
+                    onClick = { viewModel.rescanHardware() },
+                    showDivider = false
+                )
             }
         }
     }
@@ -570,7 +579,8 @@ internal fun LazyListScope.imageGenerationSection(
 internal fun LazyListScope.aboutSection(
     appVersion: String,
     onTriggerCredits: () -> Unit,
-    onReplayWelcome: () -> Unit = {}
+    onReplayWelcome: () -> Unit = {},
+    onCheckForUpdates: () -> Unit = {}
 ) {
     // ── Hero Block Card ──
     item {
@@ -753,6 +763,23 @@ internal fun LazyListScope.aboutSection(
         )
     }
 
+    // ── Software Update Card ──
+    item(key = "about_software_update") {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val isPlayStore = remember(context) { com.bit.update.UpdateChecker.isInstalledFromGooglePlay(context) }
+        SettingsSectionCard(header = "Updates") {
+            NavRow(
+                title = "Software Update",
+                subtitle = "Installed v$appVersion (${BuildConfig.VERSION_CODE})",
+                icon = Icons.Rounded.SystemUpdate,
+                tone = SettingsGroupTone.SYSTEM,
+                trailingValue = if (isPlayStore) "Google Play" else "GitHub",
+                onClick = onCheckForUpdates,
+                showDivider = false
+            )
+        }
+    }
+
     // ── Link Cards ──
     item {
         val context = androidx.compose.ui.platform.LocalContext.current
@@ -832,7 +859,7 @@ internal fun LazyListScope.aboutSection(
                 icon = androidx.compose.ui.graphics.vector.ImageVector.vectorResource(id = com.bit.R.drawable.ic_github),
                 onClick = {
                     haptics.selection()
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/jaswanthsanjay88/BIT_Android")))
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/jaswanthsanjay88/Bit")))
                 }
             )
 
@@ -842,7 +869,7 @@ internal fun LazyListScope.aboutSection(
                 icon = TnIcons.AlertCircle,
                 onClick = {
                     haptics.selection()
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/jaswanthsanjay88/BIT_Android/issues")))
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/jaswanthsanjay88/Bit/issues")))
                 }
             )
 
