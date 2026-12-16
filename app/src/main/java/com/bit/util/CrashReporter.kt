@@ -88,6 +88,41 @@ object CrashReporter {
         file.writeText(newArray.toString(2))
     }
 
+    @Synchronized
+    fun recordNonFatal(
+        context: Context,
+        tag: String,
+        message: String,
+        technicalDetails: String? = null
+    ) {
+        try {
+            val file = File(context.filesDir, CRASH_FILE_NAME)
+            val array = if (file.exists()) {
+                runCatching { JSONArray(file.readText()) }.getOrDefault(JSONArray())
+            } else {
+                JSONArray()
+            }
+
+            val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+            val obj = JSONObject().apply {
+                put("timestamp", timestamp)
+                put("thread", Thread.currentThread().name)
+                put("exception", "NonFatal/$tag")
+                put("message", message.ifBlank { "No message" })
+                put("stackTrace", technicalDetails?.takeIf { it.isNotBlank() } ?: message)
+            }
+
+            val newArray = JSONArray()
+            newArray.put(obj)
+            for (i in 0 until minOf(array.length(), 14)) {
+                newArray.put(array.get(i))
+            }
+            file.writeText(newArray.toString(2))
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to save non-fatal report", e)
+        }
+    }
+
     fun getCrashReports(context: Context): String {
         val file = File(context.filesDir, CRASH_FILE_NAME)
         if (!file.exists()) return "[]"

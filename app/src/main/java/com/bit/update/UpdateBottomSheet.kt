@@ -1,5 +1,7 @@
 package com.bit.update
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -37,6 +39,50 @@ fun UpdateBottomSheet(
     var progress by remember { mutableFloatStateOf(0f) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var receiverRef by remember { mutableStateOf<android.content.BroadcastReceiver?>(null) }
+
+    val beginDownloadAndInstall = remember(update, downloader) {
+        {
+            errorMessage = null
+            val id = downloader.startDownload(update)
+            if (id == -1L) {
+                errorMessage = "Unable to start download for this release."
+                stage = UpdateStage.ERROR
+            } else {
+                downloadId = id
+                receiverRef = downloader.registerInstallOnComplete(
+                    downloadId = id,
+                    onError = { msg ->
+                        errorMessage = msg
+                        stage = UpdateStage.ERROR
+                    },
+                    onComplete = {
+                        progress = 1.0f
+                        stage = UpdateStage.READY_TO_INSTALL
+                    }
+                )
+                stage = UpdateStage.DOWNLOADING
+            }
+        }
+    }
+
+    val installPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (downloader.canInstallUnknownApps()) {
+            if (stage == UpdateStage.READY_TO_INSTALL) {
+                val err = downloader.installDownloadedApk(downloadId)
+                if (err != null) {
+                    errorMessage = err
+                    stage = UpdateStage.ERROR
+                }
+            } else {
+                beginDownloadAndInstall()
+            }
+        } else {
+            errorMessage = "Enable 'Install unknown apps' permission for BIT to install updates."
+            stage = UpdateStage.ERROR
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -142,29 +188,15 @@ fun UpdateBottomSheet(
                     Button(
                         onClick = {
                             if (!downloader.canInstallUnknownApps()) {
-                                downloader.requestInstallPermission()
+                                val permIntent = downloader.createInstallPermissionIntent()
+                                if (permIntent != null) {
+                                    installPermissionLauncher.launch(permIntent)
+                                } else {
+                                    downloader.requestInstallPermission()
+                                }
                                 return@Button
                             }
-                            errorMessage = null
-                            val id = downloader.startDownload(update)
-                            if (id == -1L) {
-                                errorMessage = "Unable to start download for this release."
-                                stage = UpdateStage.ERROR
-                            } else {
-                                downloadId = id
-                                receiverRef = downloader.registerInstallOnComplete(
-                                    downloadId = id,
-                                    onError = { msg ->
-                                        errorMessage = msg
-                                        stage = UpdateStage.ERROR
-                                    },
-                                    onComplete = {
-                                        progress = 1.0f
-                                        stage = UpdateStage.READY_TO_INSTALL
-                                    }
-                                )
-                                stage = UpdateStage.DOWNLOADING
-                            }
+                            beginDownloadAndInstall()
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -230,6 +262,15 @@ fun UpdateBottomSheet(
                 UpdateStage.READY_TO_INSTALL -> {
                     Button(
                         onClick = {
+                            if (!downloader.canInstallUnknownApps()) {
+                                val permIntent = downloader.createInstallPermissionIntent()
+                                if (permIntent != null) {
+                                    installPermissionLauncher.launch(permIntent)
+                                } else {
+                                    downloader.requestInstallPermission()
+                                }
+                                return@Button
+                            }
                             val err = downloader.installDownloadedApk(downloadId)
                             if (err != null) {
                                 errorMessage = err

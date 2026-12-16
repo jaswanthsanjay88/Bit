@@ -3,6 +3,8 @@ package com.bit.ui.screen.settings
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -352,15 +354,56 @@ private fun UpdateAvailableSection(
                     trackColor = scheme.surfaceContainerHighest
                 )
             } else {
+                val installPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartActivityForResult()
+                ) {
+                    if (downloader.canInstallUnknownApps()) {
+                        if (isReady) {
+                            val err = downloader.installDownloadedApk(downloadId)
+                            if (err != null) errorMessage = err
+                        } else {
+                            errorMessage = null
+                            val id = downloader.startDownload(info)
+                            if (id == -1L) {
+                                errorMessage = "Unable to start download."
+                            } else {
+                                downloadId = id
+                                isDownloading = true
+                                receiverRef = downloader.registerInstallOnComplete(
+                                    downloadId = id,
+                                    onError = { msg ->
+                                        isDownloading = false
+                                        errorMessage = msg
+                                    },
+                                    onComplete = {
+                                        isDownloading = false
+                                        isReady = true
+                                        progress = 1.0f
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        errorMessage = "Enable 'Install unknown apps' permission for BIT to install updates."
+                    }
+                }
                 Button(
                     onClick = {
                         if (isReady) {
+                            if (!downloader.canInstallUnknownApps()) {
+                                val permIntent = downloader.createInstallPermissionIntent()
+                                if (permIntent != null) installPermissionLauncher.launch(permIntent)
+                                else downloader.requestInstallPermission()
+                                return@Button
+                            }
                             val err = downloader.installDownloadedApk(downloadId)
                             if (err != null) errorMessage = err
                             return@Button
                         }
                         if (!downloader.canInstallUnknownApps()) {
-                            downloader.requestInstallPermission()
+                            val permIntent = downloader.createInstallPermissionIntent()
+                            if (permIntent != null) installPermissionLauncher.launch(permIntent)
+                            else downloader.requestInstallPermission()
                             return@Button
                         }
                         errorMessage = null

@@ -135,9 +135,14 @@ object AppStateManager {
     /**
      * Update when an error occurs
      */
-    fun setError(message: String, technicalLogs: String? = null, modelName: String? = null) {
+    fun setError(
+        message: String,
+        technicalLogs: String? = null,
+        modelName: String? = null,
+        recoveryModelId: String? = null
+    ) {
         val targetModel = modelName ?: currentModelName
-        setStateIfChanged(AppState.Error(message, targetModel, technicalLogs))
+        setStateIfChanged(AppState.Error(message, targetModel, technicalLogs, recoveryModelId))
     }
 
     /**

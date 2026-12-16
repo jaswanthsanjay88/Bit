@@ -932,6 +932,16 @@ fun HomeScreen(
                 // ── Universal Material 3 Error Pop-up Modal ──
                 val appState by com.bit.state.AppStateManager.appState.collectAsStateWithLifecycle()
                 var dismissedError by remember { mutableStateOf<String?>(null) }
+                var pendingRegrantModelId by remember { mutableStateOf<String?>(null) }
+                val regrantDocumentLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    val targetModelId = pendingRegrantModelId
+                    pendingRegrantModelId = null
+                    if (uri != null && targetModelId != null) {
+                        llmModelViewModel.regrantAndReloadModel(targetModelId, uri)
+                    }
+                }
 
                 LaunchedEffect(appState) {
                     if (appState !is com.bit.models.state.AppState.Error) {
@@ -951,6 +961,12 @@ fun HomeScreen(
                                 dismissedError = errorState.message
                                 com.bit.state.AppStateManager.clearError(clearCurrentModel = true)
                                 chatViewModel.clearError()
+                            },
+                            onRegrantAccess = errorState.recoveryModelId?.let { modelId ->
+                                {
+                                    pendingRegrantModelId = modelId
+                                    regrantDocumentLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                                }
                             },
                             onNavigateToModelStore = {
                                 dismissedError = errorState.message

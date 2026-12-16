@@ -405,17 +405,28 @@ internal fun GgufConfigEditor(viewModel: ModelConfigEditorViewModel, model: Mode
     Column(verticalArrangement = Arrangement.spacedBy(Standards.SpacingLg)) {
         ConfigSection("Vision Projector (mmproj)") {
             val projectorPath by viewModel.projectorPath.collectAsStateWithLifecycle()
+            val configScope = rememberCoroutineScope()
 
             val projectorPickerLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument()
             ) { uri ->
                 if (uri != null) {
-                    try {
-                        context.contentResolver.takePersistableUriPermission(
-                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                        )
-                    } catch (_: Exception) {}
-                    viewModel.attachProjector(uri.toString())
+                    val hasPersistable = com.bit.util.SafAccess.tryTakePersistableReadPermission(context, uri)
+                    val (projName, projSize) = runCatching { queryFileInfo(context, uri) }.getOrDefault("mmproj.gguf" to 0L)
+                    if (com.bit.util.SafAccess.shouldCopyToPrivateStorage(context, uri, hasPersistable, projSize)) {
+                        configScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val copied = runCatching {
+                                com.bit.util.SafAccess.copyUriToPrivateFile(context, uri, projName, subDir = "imported")
+                            }.getOrNull()
+                            if (copied != null) {
+                                viewModel.attachProjector(copied.absolutePath)
+                            } else if (hasPersistable) {
+                                viewModel.attachProjector(uri.toString())
+                            }
+                        }
+                    } else {
+                        viewModel.attachProjector(uri.toString())
+                    }
                 }
             }
 

@@ -12,7 +12,7 @@ This project follows the [Contributor Covenant Code of Conduct](https://www.cont
 
 ### Reporting Issues
 
-Before opening a new issue, search the [existing issues](https://github.com/jaswanthsanjay88/Bit_Android/issues) to avoid duplicates.
+Before opening a new issue, search the [existing issues](https://github.com/jaswanthsanjay88/Bit/issues) to avoid duplicates.
 
 When reporting a bug, include:
 
@@ -50,9 +50,9 @@ For feature requests, describe the use case and why existing functionality does 
 ### Building
 
 ```bash
-# Clone with submodules
-git clone --recursive https://github.com/jaswanthsanjay88/Bit_Android.git
-cd Bit_Android
+# Clone the repository
+git clone https://github.com/jaswanthsanjay88/Bit.git
+cd Bit
 
 # Debug build
 ./gradlew assembleDebug
@@ -125,4 +125,4 @@ Each release is tagged on GitHub with pre-built APK binaries for ARM64, x86_64, 
 
 ## Questions
 
-If you have questions about the project or need guidance before contributing, open a [discussion](https://github.com/jaswanthsanjay88/Bit_Android/discussions) or reach out through an issue.
+If you have questions about the project or need guidance before contributing, open a [discussion](https://github.com/jaswanthsanjay88/Bit/discussions) or reach out through an issue.

@@ -38,7 +38,8 @@ sealed class AppState {
     data class Error(
         val message: String,
         val modelName: String? = null,
-        val technicalLogs: String? = null
+        val technicalLogs: String? = null,
+        val recoveryModelId: String? = null
     ) : AppState()
 }
 

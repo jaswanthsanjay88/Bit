@@ -178,6 +178,7 @@ fun ModelLoadingScreen(
     var selectedUri by remember { mutableStateOf(initialUri) }
     var selectedFilePath by remember { mutableStateOf(initialFilePath) }
     var selectedProjectorUri by remember { mutableStateOf(initialProjectorUri) }
+    var resolvedProjectorPath by remember { mutableStateOf<String?>(null) }
     var selectedProviderType by remember { mutableStateOf(initialProviderType) }
     val scope = rememberCoroutineScope()
     val repository = AppContainer.getModelRepository()
@@ -201,11 +202,7 @@ fun ModelLoadingScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            // Persist permission for future access
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
+            com.bit.util.SafAccess.tryTakePersistableReadPermission(context, uri)
             selectedUri = uri
         }
     }
@@ -235,26 +232,77 @@ fun ModelLoadingScreen(
         scope.launch(Dispatchers.IO) {
             isProcessing = true
             try {
-                // Get file info from URI
+                // Get file info from URI while the picker read grant is active
                 val modelName = modelParser.getFileNameFromUri(context, uri)
                 val fileSize = modelParser.getFileSizeFromUri(context, uri)
-
-                // Fast partial hash for deduplication (first 4 MB + metadata)
-                val modelHash = modelParser.checksumSHA256FromUri(context, uri)
+                val hasPersistableGrant = com.bit.util.SafAccess.tryTakePersistableReadPermission(context, uri)
+                val shouldCopyModel = com.bit.util.SafAccess.shouldCopyToPrivateStorage(
+                    context = context,
+                    uri = uri,
+                    hasPersistableGrant = hasPersistableGrant,
+                    sizeBytes = fileSize
+                )
 
                 val effectiveProviderType = when {
                     selectedProviderType == ProviderType.VLM || selectedProjectorUri != null -> ProviderType.VLM
                     selectedProviderType != null -> selectedProviderType!!
                     else -> ProviderType.GGUF
                 }
-                val model = Model(
-                    id = modelHash,
-                    modelPath = uri.toString(),  // Store the content:// URI string
-                    modelName = modelName,
-                    pathType = PathType.CONTENT_URI,
-                    providerType = effectiveProviderType,
-                    fileSize = fileSize
-                )
+
+                // Resolve projector URI to local file if non-persistable or Downloads msf:
+                val projUri = selectedProjectorUri
+                if (projUri != null && projUri.scheme == "content") {
+                    val hasProjGrant = com.bit.util.SafAccess.tryTakePersistableReadPermission(context, projUri)
+                    val projName = modelParser.getFileNameFromUri(context, projUri)
+                    val projSize = modelParser.getFileSizeFromUri(context, projUri)
+                    if (com.bit.util.SafAccess.shouldCopyToPrivateStorage(context, projUri, hasProjGrant, projSize)) {
+                        runCatching {
+                            com.bit.util.SafAccess.copyUriToPrivateFile(context, projUri, projName, subDir = "imported")
+                        }.onSuccess { copiedProj ->
+                            resolvedProjectorPath = copiedProj.absolutePath
+                        }
+                    }
+                }
+
+                val copiedModelFile = if (shouldCopyModel) {
+                    try {
+                        com.bit.util.SafAccess.copyUriToPrivateFile(context, uri, modelName, subDir = "imported")
+                    } catch (copyErr: Exception) {
+                        if (!hasPersistableGrant) {
+                            loadingState = LoadingState.Error(
+                                "Storage provider did not grant persistent permission and BIT could not copy the model to app storage: ${copyErr.message}"
+                            )
+                            isProcessing = false
+                            return@launch
+                        }
+                        null
+                    }
+                } else {
+                    null
+                }
+
+                val model = if (copiedModelFile != null) {
+                    val modelHash = modelParser.checksumSHA256(copiedModelFile.absolutePath)
+                    Model(
+                        id = modelHash,
+                        modelPath = copiedModelFile.absolutePath,
+                        modelName = copiedModelFile.name,
+                        pathType = PathType.FILE,
+                        providerType = effectiveProviderType,
+                        fileSize = copiedModelFile.length()
+                    )
+                } else {
+                    // Fast partial hash for deduplication (first 4 MB + metadata)
+                    val modelHash = modelParser.checksumSHA256FromUri(context, uri)
+                    Model(
+                        id = modelHash,
+                        modelPath = uri.toString(),  // Store the persisted content:// URI string
+                        modelName = modelName,
+                        pathType = PathType.CONTENT_URI,
+                        providerType = effectiveProviderType,
+                        fileSize = fileSize
+                    )
+                }
                 currentModel = model
 
                 // Check if already installed
@@ -265,8 +313,12 @@ fun ModelLoadingScreen(
                     InstallState.NotInstalled
                 }
 
-                // Load the model using FD
-                when (val result = modelParser.loadModelFromUri(context, uri, modelName, null)) {
+                val result = if (copiedModelFile != null) {
+                    modelParser.loadModel(model, null)
+                } else {
+                    modelParser.loadModelFromUri(context, uri, modelName, null)
+                }
+                when (result) {
                     is ModelLoadResult.Success -> {
                         onEngineLoaded(result.engine)
                         loadingState = LoadingState.Loaded(result.info)
@@ -338,7 +390,9 @@ fun ModelLoadingScreen(
                         }
 
                         ProviderType.VLM -> {
-                            val projPathOrUri = selectedProjectorUri?.toString() ?: "mmproj-Qwen2-VL-2B-Instruct-f16.gguf"
+                            val projPathOrUri = resolvedProjectorPath
+                                ?: selectedProjectorUri?.toString()
+                                ?: "mmproj-Qwen2-VL-2B-Instruct-f16.gguf"
                             val appSettings = AppSettingsDataStore(context)
                             val tuningEnabled = appSettings.hardwareTuningEnabled.firstOrNull() ?: true
                             val loadingParams = if (tuningEnabled) {

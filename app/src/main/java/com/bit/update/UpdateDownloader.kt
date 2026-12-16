@@ -167,8 +167,24 @@ class UpdateDownloader(private val context: Context) {
             }
         }
 
-        var uri: Uri? = null
-        if (downloadId != null && downloadId != -1L) {
+        if (!canInstallUnknownApps()) {
+            requestInstallPermission()
+            return "Please allow 'Install unknown apps' for BIT in Settings, then tap Install."
+        }
+
+        var uri: Uri? = if (apkFile.exists() && apkFile.length() > 0L) {
+            runCatching {
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    apkFile
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        if (uri == null && downloadId != null && downloadId != -1L) {
             try {
                 val query = DownloadManager.Query().setFilterById(downloadId)
                 downloadManager.query(query)?.use { cursor ->
@@ -185,18 +201,12 @@ class UpdateDownloader(private val context: Context) {
         }
 
         if (uri == null) {
-            if (!apkFile.exists() || apkFile.length() == 0L) {
-                return "Downloaded APK file is missing or empty."
-            }
-            uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                apkFile
-            )
+            return "Downloaded APK file is missing or empty."
         }
 
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
+            clipData = android.content.ClipData.newRawUri("apk_update", uri)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
         }
         return try {
@@ -340,12 +350,34 @@ class UpdateDownloader(private val context: Context) {
         }
     }
 
+    fun createInstallPermissionIntent(): Intent? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val specific = Intent(
+            android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}")
+        )
+        if (specific.resolveActivity(context.packageManager) != null) {
+            return specific
+        }
+        val general = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+        if (general.resolveActivity(context.packageManager) != null) {
+            return general
+        }
+        return Intent(
+            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        )
+    }
+
     fun requestInstallPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val intent = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                data = Uri.parse("package:${context.packageName}")
-            }
+        val intent = createInstallPermissionIntent() ?: return
+        if (context !is android.app.Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
             context.startActivity(intent)
+        }.onFailure { e ->
+            Log.e(TAG, "Failed to open Install Unknown Apps settings: ${e.message}", e)
         }
     }
 }

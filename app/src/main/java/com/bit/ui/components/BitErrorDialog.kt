@@ -63,6 +63,7 @@ fun BitErrorDialog(
     onDismiss: () -> Unit,
     onNavigateToModelStore: (() -> Unit)? = null,
     onNavigateToSettings: (() -> Unit)? = null,
+    onRegrantAccess: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null
 ) {
     val haptics = LocalBitHaptics.current
@@ -185,7 +186,15 @@ fun BitErrorDialog(
                         lineHeight = 20.sp
                     )
 
-                    val fullReport = technicalLogs ?: message
+                    val fullReport = remember(modelName, message, technicalLogs) {
+                        buildString {
+                            if (!modelName.isNullOrBlank()) appendLine("Model: $modelName")
+                            appendLine("Error: $message")
+                            if (!technicalLogs.isNullOrBlank() && technicalLogs != message) {
+                                append("Details: $technicalLogs")
+                            }
+                        }.trim()
+                    }
 
                     // Optional Technical Details Toggle if lengthy or technicalLogs provided
                     if (hasTechLogs || message.length > 90 || message.contains("\n") || message.contains("Exception")) {
@@ -252,7 +261,15 @@ fun BitErrorDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val fullReport = technicalLogs ?: message
+                    val fullReport = remember(modelName, message, technicalLogs) {
+                        buildString {
+                            if (!modelName.isNullOrBlank()) appendLine("Model: $modelName")
+                            appendLine("Error: $message")
+                            if (!technicalLogs.isNullOrBlank() && technicalLogs != message) {
+                                append("Details: $technicalLogs")
+                            }
+                        }.trim()
+                    }
 
                     if (hasTechLogs || message.length > 90 || message.contains("\n") || message.contains("Exception")) {
                         OutlinedButton(
@@ -270,6 +287,21 @@ fun BitErrorDialog(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(if (isCopied) "Copied!" else "Copy Report", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    if (onRegrantAccess != null) {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.action()
+                                onDismiss()
+                                onRegrantAccess()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(TnIcons.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Re-select File", style = MaterialTheme.typography.labelMedium)
                         }
                     }
 

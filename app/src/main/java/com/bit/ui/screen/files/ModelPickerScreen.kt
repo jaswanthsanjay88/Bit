@@ -73,11 +73,7 @@ fun ModelPickerScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {}
+            com.bit.util.SafAccess.tryTakePersistableReadPermission(context, uri)
             modelUri = uri
             val (name, size) = queryFileInfo(context, uri)
             modelName = name
@@ -89,11 +85,7 @@ fun ModelPickerScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {}
+            com.bit.util.SafAccess.tryTakePersistableReadPermission(context, uri)
             projectorUri = uri
             val (name, size) = queryFileInfo(context, uri)
             projectorName = name

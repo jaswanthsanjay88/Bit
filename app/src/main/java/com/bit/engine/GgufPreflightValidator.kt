@@ -24,7 +24,11 @@ object GgufPreflightValidator {
 
     sealed class PreflightResult {
         object Valid : PreflightResult()
-        data class Incompatible(val userMessage: String, val technicalDetails: String) : PreflightResult()
+        data class Incompatible(
+            val userMessage: String,
+            val technicalDetails: String,
+            val requiresDocumentRegrant: Boolean = false
+        ) : PreflightResult()
     }
 
     fun validateModel(context: Context, model: Model): PreflightResult {
@@ -70,9 +74,17 @@ object GgufPreflightValidator {
         val (headerBytes, readCount) = try {
             cr.openInputStream(uri)?.use { readBoundedPrefix(it) } ?: (ByteArray(0) to 0)
         } catch (e: Exception) {
+            val isPermDenial = com.bit.util.SafAccess.isPermissionDenialError(e)
+            val label = modelName.ifBlank { "this model" }
+            val userMessage = if (isPermDenial) {
+                "Android denied storage access to '$label' (Downloads provider permission expired). Tap 'Re-select File' to grant permanent access."
+            } else {
+                "Failed to open model stream: ${e.message}"
+            }
             return PreflightResult.Incompatible(
-                userMessage = "Failed to open model stream: ${e.message}",
-                technicalDetails = "I/O error reading URI $uri: ${e.message}"
+                userMessage = userMessage,
+                technicalDetails = "I/O error reading URI $uri: ${e.message}",
+                requiresDocumentRegrant = isPermDenial
             )
         }
 

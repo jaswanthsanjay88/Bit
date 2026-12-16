@@ -28,7 +28,8 @@ class ModelPickerActivity : ComponentActivity() {
                                     if (projectorUri != null) {
                                         putExtra(EXTRA_PROJECTOR_URI, projectorUri.toString())
                                     }
-                                    flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                    com.bit.util.SafAccess.grantUriClipData(this, uri, projectorUri)
+                                    flags = (flags or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                                 }
                             )
                             finish()

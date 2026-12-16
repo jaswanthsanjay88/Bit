@@ -280,20 +280,42 @@ class LLMModelViewModel @Inject constructor(
                     }
                 }
             } catch (e: Exception) {
-                AppStateManager.setError(e.message ?: "Unknown error")
+                val isPermDenial = com.bit.util.SafAccess.isPermissionDenialError(e)
+                val msg = if (isPermDenial) {
+                    "Android denied storage access to the selected model file. Tap 'Re-select File' to grant permanent access."
+                } else {
+                    e.message ?: "Unknown error"
+                }
+                com.bit.util.CrashReporter.recordNonFatal(
+                    context = getApplication(),
+                    tag = "ModelLoad",
+                    message = msg,
+                    technicalDetails = e.stackTraceToString()
+                )
+                AppStateManager.setError(
+                    message = msg,
+                    technicalLogs = "${e.javaClass.simpleName}: ${e.message}",
+                    recoveryModelId = null
+                )
             }
         }
     }
 
     private suspend fun loadGgufModel(model: Model, config: ModelConfig) {
-        // GGUF Pre-flight Validation: Header magic, architecture, quantization & RAM headroom
         val preflight = com.bit.engine.GgufPreflightValidator.validateModel(getApplication(), model)
         if (preflight is com.bit.engine.GgufPreflightValidator.PreflightResult.Incompatible) {
             Log.w("LLMModelVM", "Preflight validation failed for ${model.modelName}: ${preflight.userMessage}")
+            com.bit.util.CrashReporter.recordNonFatal(
+                context = getApplication(),
+                tag = "ModelPreflight",
+                message = "${model.modelName}: ${preflight.userMessage}",
+                technicalDetails = preflight.technicalDetails
+            )
             AppStateManager.setError(
                 message = preflight.userMessage,
                 technicalLogs = preflight.technicalDetails,
-                modelName = model.modelName
+                modelName = model.modelName,
+                recoveryModelId = if (preflight.requiresDocumentRegrant) model.id else null
             )
             return
         }
@@ -387,12 +409,27 @@ class LLMModelViewModel @Inject constructor(
             com.bit.plugins.PluginManager.syncToolsWithLLM()
         } else {
             val errDetail = LlmModelWorker.lastModelLoadError.value
-            val userMsg = if (!errDetail.isNullOrBlank()) {
-                "Failed to load ${model.modelName}: $errDetail"
-            } else {
-                "Failed to load ${model.modelName}. Please try selecting another model."
+            val isPermDenial = com.bit.util.SafAccess.isPermissionDenialMessage(errDetail)
+            val userMsg = when {
+                isPermDenial ->
+                    "Android denied storage access to '${model.modelName}'. Tap 'Re-select File' to grant permanent access."
+                !errDetail.isNullOrBlank() ->
+                    "Failed to load ${model.modelName}: $errDetail"
+                else ->
+                    "Failed to load ${model.modelName}. Please try selecting another model."
             }
-            AppStateManager.setError(userMsg, technicalLogs = errDetail, modelName = model.modelName)
+            com.bit.util.CrashReporter.recordNonFatal(
+                context = getApplication(),
+                tag = "ModelLoadFailed",
+                message = userMsg,
+                technicalDetails = errDetail
+            )
+            AppStateManager.setError(
+                message = userMsg,
+                technicalLogs = errDetail,
+                modelName = model.modelName,
+                recoveryModelId = if (isPermDenial) model.id else null
+            )
             appSettings.saveLastModelId(null)
         }
     }
@@ -646,6 +683,77 @@ class LLMModelViewModel @Inject constructor(
     fun seedFreeModelsIfMissing() {
         viewModelScope.launch(Dispatchers.IO) {
             com.bit.api.free.FreeModelCatalog.syncRemoteFreeModels(getApplication())
+        }
+    }
+
+    /**
+     * Re-grants SAF access (or copies the model into app-private storage if the document provider
+     * declines persistable permissions, e.g. `DownloadStorageProvider` `msf:` URIs) and reloads it.
+     */
+    fun regrantAndReloadModel(modelId: String, uri: android.net.Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val existing = repository.getModelById(modelId) ?: return@launch
+            AppStateManager.setLoadingModel(existing.modelName, 0f)
+            try {
+                val parser = com.bit.worker.ModelDataParser()
+                val displayName = parser.getFileNameFromUri(app, uri).ifBlank { existing.modelName }
+                val fileSize = parser.getFileSizeFromUri(app, uri)
+                val hasPersistable = com.bit.util.SafAccess.tryTakePersistableReadPermission(app, uri)
+                val shouldCopy = com.bit.util.SafAccess.shouldCopyToPrivateStorage(
+                    context = app,
+                    uri = uri,
+                    hasPersistableGrant = hasPersistable,
+                    sizeBytes = fileSize
+                )
+
+                val copiedFile = if (shouldCopy) {
+                    try {
+                        com.bit.util.SafAccess.copyUriToPrivateFile(app, uri, displayName, subDir = "imported")
+                    } catch (copyErr: Exception) {
+                        if (!hasPersistable) {
+                            val msg = "Storage provider did not grant persistent permission and BIT could not copy '$displayName': ${copyErr.message}"
+                            com.bit.util.CrashReporter.recordNonFatal(app, "SafRegrant", msg, copyErr.stackTraceToString())
+                            AppStateManager.setError(
+                                message = msg,
+                                technicalLogs = copyErr.message,
+                                modelName = existing.modelName,
+                                recoveryModelId = existing.id
+                            )
+                            return@launch
+                        }
+                        null
+                    }
+                } else {
+                    null
+                }
+
+                val updated = if (copiedFile != null) {
+                    existing.copy(
+                        modelPath = copiedFile.absolutePath,
+                        pathType = PathType.FILE,
+                        fileSize = copiedFile.length()
+                    )
+                } else {
+                    existing.copy(
+                        modelPath = uri.toString(),
+                        pathType = PathType.CONTENT_URI,
+                        fileSize = fileSize.takeIf { it > 0L } ?: existing.fileSize
+                    )
+                }
+                repository.updateModel(updated)
+                appSettings.saveLastModelId(updated.id)
+                loadModel(updated)
+            } catch (e: Exception) {
+                val msg = "Failed to restore access to '${existing.modelName}': ${e.message}"
+                com.bit.util.CrashReporter.recordNonFatal(app, "SafRegrant", msg, e.stackTraceToString())
+                AppStateManager.setError(
+                    message = msg,
+                    technicalLogs = e.message,
+                    modelName = existing.modelName,
+                    recoveryModelId = existing.id
+                )
+            }
         }
     }
 
