@@ -446,7 +446,7 @@ private fun WebSearchActivePill(
             ) {
                 ActiveStepAvatarIndicator(
                     visible = true,
-                    expression = com.bit.ui.bitbot.BitExpression.Working,
+                    expression = if (isReading) com.bit.ui.bitbot.BitExpression.Reading else com.bit.ui.bitbot.BitExpression.WebSearching,
                     avatarState = if (isReading) com.bit.ui.bitbot.AvatarState.Reading else com.bit.ui.bitbot.AvatarState.Searching
                 )
                 if (item.sources.isEmpty()) {

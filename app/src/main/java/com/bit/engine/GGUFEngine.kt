@@ -184,11 +184,9 @@ class GGUFEngine {
                 Log.i(TAG, "BitNet ternary LUT acceleration active (NEON accelerated: ${info?.neonAccelerated == true})")
             }
 
-            try {
-                engine.warmUp()
-            } catch (e: Throwable) {
-                Log.w(TAG, "Model warmUp failed (non-fatal)", e)
-            }
+            // No manual warmUp here: the native model load already runs a full
+            // warm-up decode (page fault-in) inside gguf_lib.cpp (PERF_LOAD
+            // warmup_ms), so an extra engine.warmUp() just duplicated ~0.7s.
 
             engine.setSampling(
                 temperature = inference.temperature,
@@ -418,11 +416,8 @@ class GGUFEngine {
                 Log.i(TAG, "BitNet ternary LUT acceleration active on FD load (NEON accelerated: ${info?.neonAccelerated == true})")
             }
 
-            try {
-                engine.warmUp()
-            } catch (e: Throwable) {
-                Log.w(TAG, "Model warmUp failed on loadFromFd (non-fatal)", e)
-            }
+            // Native load's warm-up decode already covers this path (same reason
+            // as the non-FD load above).
 
             engine.setSampling(
                 temperature = inference.temperature,

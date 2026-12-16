@@ -172,6 +172,17 @@ fun AutomationsScreen(
     val manager = remember(context) {
         runCatching { AutomationManager.getInstance(context) }.getOrNull()
     }
+    val reminderManager = remember(context) {
+        runCatching { com.bit.reminders.ReminderManager.getInstance(context) }.getOrNull()
+    }
+    val rawReminders by reminderManager?.store?.reminders?.collectAsStateWithLifecycle(null)
+        ?: remember { mutableStateOf(null) }
+    LaunchedEffect(reminderManager) {
+        reminderManager?.upcoming()
+    }
+    val upcomingReminders = remember(rawReminders) {
+        rawReminders.orEmpty().filter { it.pending }.sortedBy { it.at }
+    }
     val tasks by manager?.repository?.tasks?.collectAsStateWithLifecycle(emptyList())
         ?: remember { mutableStateOf(emptyList()) }
     val history by manager?.repository?.history?.collectAsStateWithLifecycle(emptyList())
@@ -458,6 +469,68 @@ fun AutomationsScreen(
                                             color = scheme.outlineVariant.copy(alpha = 0.35f),
                                             modifier = Modifier.padding(start = 40.dp)
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (upcomingReminders.isNotEmpty()) {
+                        item(key = "upcoming_reminders_group") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Reminders",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                                AppleGroupedCard(isGlass = isGlass) {
+                                    upcomingReminders.forEachIndexed { rIdx, rem ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .defaultMinSize(minHeight = 52.dp)
+                                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = rem.text,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = scheme.onSurface,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = com.bit.reminders.ReminderTime.describe(rem),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = scheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    haptics.action()
+                                                    scope.launch { reminderManager?.cancel(rem.id) }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Text("Cancel", color = scheme.error)
+                                            }
+                                        }
+                                        if (rIdx < upcomingReminders.lastIndex) {
+                                            HorizontalDivider(
+                                                thickness = 0.5.dp,
+                                                color = scheme.outlineVariant.copy(alpha = 0.35f),
+                                                modifier = Modifier.padding(start = 16.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }

@@ -108,8 +108,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setAppMode(mode: AppMode) {
         viewModelScope.launch {
+            val previous = runCatching { appSettingsDataStore.appMode.first() }
+                .getOrDefault(com.bit.api.LlmProviderResolver.currentAppMode)
             appSettingsDataStore.saveAppMode(mode)
             com.bit.api.LlmProviderResolver.currentAppMode = mode
+            if (previous == AppMode.OFFLINE && mode != AppMode.OFFLINE) {
+                com.bit.ui.components.WorkspaceSetupPromptController.checkAndPromptIfNeeded(getApplication())
+            }
         }
     }
 
@@ -1165,5 +1170,41 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun updateLiveModeSettings(transform: (com.bit.data.LiveModeSettings) -> com.bit.data.LiveModeSettings) {
         viewModelScope.launch { appSettingsDataStore.updateLiveModeSettings(transform) }
+    }
+
+    val networkProxySettings: StateFlow<AppSettingsDataStore.NetworkProxySettings> = appSettingsDataStore.networkProxySettings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettingsDataStore.NetworkProxySettings())
+
+    fun saveNetworkProxy(settings: AppSettingsDataStore.NetworkProxySettings, password: String?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            appSettingsDataStore.saveNetworkProxySettings(settings, password)
+        }
+    }
+
+    fun clearNetworkProxy() {
+        viewModelScope.launch(Dispatchers.IO) {
+            appSettingsDataStore.saveNetworkProxySettings(AppSettingsDataStore.NetworkProxySettings(), "")
+        }
+    }
+
+    val allowScreenshots: StateFlow<Boolean> = appSettingsDataStore.allowScreenshots
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    fun setAllowScreenshots(allowed: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.setAllowScreenshots(allowed) }
+    }
+
+    val appLockEnabled: StateFlow<Boolean> = appSettingsDataStore.appLockEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun setAppLockEnabled(enabled: Boolean) {
+        viewModelScope.launch { appSettingsDataStore.setAppLockEnabled(enabled) }
+    }
+
+    val appLockTimeoutMinutes: StateFlow<Int> = appSettingsDataStore.appLockTimeoutMinutes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    fun setAppLockTimeoutMinutes(minutes: Int) {
+        viewModelScope.launch { appSettingsDataStore.setAppLockTimeoutMinutes(minutes) }
     }
 }

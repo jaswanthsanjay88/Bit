@@ -275,11 +275,6 @@ fun RunStreamRow(
                 onPreview = item.primaryViewable?.let { v -> { callbacks.onOpenArtifact(v) } },
                 onUndo = if (item.hasUndoSnapshot) callbacks.onUndoRun else null
             )
-            is RunStreamItem.Stalled -> StreamStalledRow(
-                item = item,
-                onRetry = callbacks.onRetryRun,
-                onSkip = callbacks.onSkipStep
-            )
             is RunStreamItem.Approval -> StreamApprovalRow(item = item, callbacks = callbacks)
             is RunStreamItem.Summary -> CollapsedRunActivityTray(
                 summary = item,
@@ -306,59 +301,14 @@ private fun ShimmerText(
     modifier: Modifier = Modifier,
     maxLines: Int = 1
 ) {
-    val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
-    if (!isLive || reduceMotion) {
-        Text(
-            text = text,
-            style = style,
-            color = baseColor,
-            maxLines = maxLines,
-            overflow = TextOverflow.Ellipsis,
-            modifier = modifier
-        )
-        return
-    }
-
-    val transition = rememberInfiniteTransition(label = "stream_shimmer")
-    val phaseState = transition.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shimmer_phase"
-    )
-    val shimmerColors = remember(baseColor, highlightColor) {
-        listOf(
-            baseColor.copy(alpha = 0f),
-            highlightColor.copy(alpha = 0.72f),
-            baseColor.copy(alpha = 0f)
-        )
-    }
-
-    Text(
+    com.bit.ui.components.BitShimmerText(
         text = text,
+        isLive = isLive,
         style = style,
-        color = baseColor,
-        maxLines = maxLines,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                val p = phaseState.value
-                val band = (size.width * 0.42f).coerceAtLeast(48f)
-                val center = p * size.width
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        colors = shimmerColors,
-                        startX = center - band,
-                        endX = center + band
-                    ),
-                    blendMode = BlendMode.SrcAtop
-                )
-            }
+        baseColor = baseColor,
+        highlightColor = highlightColor,
+        modifier = modifier,
+        maxLines = maxLines
     )
 }
 
@@ -481,7 +431,7 @@ private fun StreamThinkingRow(
         ) {
             ActiveStepAvatarIndicator(
                 visible = item.isStreaming,
-                expression = com.bit.ui.bitbot.BitExpression.Working,
+                expression = com.bit.ui.bitbot.BitExpression.Thinking,
                 avatarState = com.bit.ui.bitbot.AvatarState.Thinking
             )
             VerbCrossfade(
@@ -745,14 +695,21 @@ private fun StreamActionRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val activeActionState = when (item.kind) {
-                ActionKind.FileRead -> com.bit.ui.bitbot.AvatarState.Reading
+                ActionKind.FileRead, ActionKind.Skill -> com.bit.ui.bitbot.AvatarState.Reading
                 ActionKind.Web, ActionKind.Search -> com.bit.ui.bitbot.AvatarState.Searching
                 ActionKind.FileEdit -> com.bit.ui.bitbot.AvatarState.Writing
                 else -> com.bit.ui.bitbot.AvatarState.Running
             }
+            val activeActionExpression = when (item.kind) {
+                ActionKind.FileRead, ActionKind.Skill -> com.bit.ui.bitbot.BitExpression.Reading
+                ActionKind.Web -> com.bit.ui.bitbot.BitExpression.WebSearching
+                ActionKind.Search -> com.bit.ui.bitbot.BitExpression.Searching
+                ActionKind.FileEdit -> com.bit.ui.bitbot.BitExpression.Typing
+                else -> com.bit.ui.bitbot.BitExpression.Working
+            }
             ActiveStepAvatarIndicator(
                 visible = isRunning,
-                expression = com.bit.ui.bitbot.BitExpression.Working,
+                expression = activeActionExpression,
                 avatarState = activeActionState
             )
             VerbCrossfade(
@@ -1627,47 +1584,6 @@ private fun StreamPlanCreatedRow(
  * `... M more` when >5). Tapping opens the full Files page.
  */
 @Composable
-private fun StreamStalledRow(
-    item: RunStreamItem.Stalled,
-    onRetry: () -> Unit,
-    onSkip: () -> Unit
-) {
-    val scheme = MaterialTheme.colorScheme
-    val secondary = accessibleSecondaryColor()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 44.dp)
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = "Stalled (${item.stalledForSec}s): ${item.stepLabel}",
-            style = MaterialTheme.typography.bodySmall,
-            color = secondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        TextButton(
-            onClick = onRetry,
-            modifier = Modifier.heightIn(min = 40.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp)
-        ) {
-            Text("Retry", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
-        }
-        TextButton(
-            onClick = onSkip,
-            modifier = Modifier.heightIn(min = 40.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp)
-        ) {
-            Text("Skip", style = MaterialTheme.typography.labelLarge, color = secondary)
-        }
-    }
-}
-
-@Composable
 private fun StreamChangesCard(
     item: RunStreamItem.ChangesCard,
     onClick: () -> Unit,
@@ -2171,8 +2087,13 @@ private fun StreamApprovalRow(
                         ),
                     contentAlignment = Alignment.Center
                 ) {
+                    val actionIcon = approvalActionIcon(
+                        toolName = item.toolName,
+                        commandOrAction = item.commandOrAction,
+                        riskTier = item.riskTier
+                    )
                     Icon(
-                        imageVector = TnIcons.Shield,
+                        imageVector = actionIcon,
                         contentDescription = "Approval required",
                         tint = if (item.riskTier == com.bit.agent.approval.ApprovalRiskTier.HIGH) scheme.error else ext.warning,
                         modifier = Modifier.size(16.dp)
@@ -2204,7 +2125,7 @@ private fun StreamApprovalRow(
                     contentPadding = PaddingValues(horizontal = 4.dp)
                 ) {
                     Text(
-                        text = if (showRawDetails) "Details ▲" else "Details ▼",
+                        text = if (showRawDetails) "Hide details ▲" else "Show details ▼",
                         style = MaterialTheme.typography.labelMedium,
                         color = accessibleSecondaryColor()
                     )
@@ -2336,6 +2257,25 @@ private fun StreamApprovalRow(
                 }
             }
         }
+    }
+}
+
+private fun approvalActionIcon(
+    toolName: String,
+    commandOrAction: String,
+    riskTier: com.bit.agent.approval.ApprovalRiskTier
+): androidx.compose.ui.graphics.vector.ImageVector {
+    val normTool = toolName.lowercase().trim()
+    val normCmd = commandOrAction.lowercase().trim()
+    return when {
+        "delete" in normTool || "remove" in normTool || normCmd.startsWith("rm ") -> TnIcons.Trash
+        "write" in normTool || "edit" in normTool || "patch" in normTool || "replace" in normTool -> TnIcons.FilePencil
+        "shell" in normTool || "terminal" in normTool || "bash" in normTool || normTool == "bg_kill" -> TnIcons.Terminal
+        "read" in normTool || "grep" in normTool || "search_files" in normTool || "list" in normTool -> TnIcons.FileSearch
+        "web" in normTool || "fetch" in normTool || "browser" in normTool -> TnIcons.Globe
+        "pkg" in normTool || normCmd.startsWith("npm ") || normCmd.startsWith("pip ") || normCmd.startsWith("apt ") -> TnIcons.Package
+        riskTier == com.bit.agent.approval.ApprovalRiskTier.HIGH -> TnIcons.ShieldExclamation
+        else -> TnIcons.Shield
     }
 }
 

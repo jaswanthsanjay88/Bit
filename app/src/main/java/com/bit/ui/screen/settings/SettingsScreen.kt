@@ -340,13 +340,22 @@ fun SettingsScreen(
     val hasSttModel = remember(context) { SherpaSTTEngine.hasModelFiles(context) }
     val haptics = com.bit.ui.theme.LocalBitHaptics.current
 
-    val searchResults = remember(searchQuery, appMode) {
+    val installedModels by viewModel.installedModels.collectAsStateWithLifecycle(initialValue = emptyList())
+    val hasOfflineModel = remember(installedModels) {
+        installedModels.any {
+            it.providerType == com.bit.models.enums.ProviderType.GGUF ||
+                it.providerType == com.bit.models.enums.ProviderType.VLM ||
+                it.providerType == com.bit.models.enums.ProviderType.DIFFUSION
+        }
+    }
+
+    val searchResults = remember(searchQuery, appMode, hasOfflineModel) {
         if (searchQuery.isBlank()) {
             emptyList()
         } else {
             val q = searchQuery.trim().lowercase()
             SETTINGS_SEARCH_INDEX.filter { item ->
-                isCategoryVisibleInMode(item.categoryId, appMode) && (
+                isCategoryVisibleInMode(item.categoryId, appMode, hasOfflineModel) && (
                     item.title.lowercase().contains(q) ||
                     item.description.lowercase().contains(q) ||
                     item.categoryName.lowercase().contains(q) ||
@@ -376,8 +385,6 @@ fun SettingsScreen(
     val hardwareTuningEnabled by viewModel.hardwareTuningEnabled.collectAsStateWithLifecycle()
     val hardwareProfile by viewModel.hardwareProfile.collectAsStateWithLifecycle()
     val performanceMode by viewModel.performanceMode.collectAsStateWithLifecycle()
-    // Installed models
-    val installedModels by viewModel.installedModels.collectAsStateWithLifecycle(initialValue = emptyList())
 
     // Tool calling model state
     val hasToolCallingModel by viewModel.hasToolCallingModel.collectAsStateWithLifecycle()
@@ -457,10 +464,10 @@ fun SettingsScreen(
             showBottomSearchBar = true
         }
     }
-    LaunchedEffect(selectedCategory, appMode) {
+    LaunchedEffect(selectedCategory, appMode, hasOfflineModel) {
         if (selectedCategory == null) {
             showBottomSearchBar = true
-        } else if (!isCategoryVisibleInMode(selectedCategory!!, appMode)) {
+        } else if (!isCategoryVisibleInMode(selectedCategory!!, appMode, hasOfflineModel)) {
             selectedCategory = null
         }
     }
@@ -491,6 +498,8 @@ fun SettingsScreen(
                     "intelligence" -> "Intelligence & tools"
                     "voice" -> "Voice settings"
                     "storage" -> "Storage and diagnostics"
+                    "privacy" -> "Privacy and security"
+                    "proxy" -> "Network proxy"
                     "notifications" -> "Notifications"
                     "benchmark" -> "Model benchmark and eval"
                     "usage" -> "Usage and statistics"
@@ -552,6 +561,14 @@ fun SettingsScreen(
                 runCatching { loadLifetimeUsageCostTrailing() }.getOrNull()
             }
         }
+        val appLockEnabled by viewModel.appLockEnabled.collectAsStateWithLifecycle()
+        val networkProxySettings by viewModel.networkProxySettings.collectAsStateWithLifecycle()
+        val appLockTrailing = if (appLockEnabled) "Locked" else null
+        val proxyTrailing = if (networkProxySettings.enabled && networkProxySettings.host.isNotBlank()) {
+            "${networkProxySettings.type.name} · ${networkProxySettings.host}"
+        } else {
+            "Off"
+        }
 
         Box(
             modifier = Modifier
@@ -578,6 +595,7 @@ fun SettingsScreen(
                         SettingsDashboardPane(
                             activeKey = activePaneKey,
                             appMode = appMode,
+                            hasOfflineModel = hasOfflineModel,
                             rumbleEnabled = rumbleStyle.enabled,
                             hapticsTrailing = hapticsTrailing,
                             aiMemoryEnabled = aiMemoryEnabled,
@@ -589,6 +607,8 @@ fun SettingsScreen(
                             githubConnected = githubConnected,
                             storageUsedTrailing = storageUsedTrailing,
                             usageCostTrailing = usageCostTrailing,
+                            appLockTrailing = appLockTrailing,
+                            proxyTrailing = proxyTrailing,
                             mcpConnectedCount = mcpConnectedCount,
                             mcpHasServers = mcpServers.isNotEmpty(),
                             isIgnoringBattery = isIgnoringBattery,
@@ -721,6 +741,7 @@ fun SettingsScreen(
                             SettingsDashboardPane(
                                 activeKey = null,
                                 appMode = appMode,
+                                hasOfflineModel = hasOfflineModel,
                                 rumbleEnabled = rumbleStyle.enabled,
                                 hapticsTrailing = hapticsTrailing,
                                 aiMemoryEnabled = aiMemoryEnabled,
@@ -732,6 +753,8 @@ fun SettingsScreen(
                                 githubConnected = githubConnected,
                                 storageUsedTrailing = storageUsedTrailing,
                                 usageCostTrailing = usageCostTrailing,
+                                appLockTrailing = appLockTrailing,
+                                proxyTrailing = proxyTrailing,
                                 mcpConnectedCount = mcpConnectedCount,
                                 mcpHasServers = mcpServers.isNotEmpty(),
                                 isIgnoringBattery = isIgnoringBattery,
@@ -953,61 +976,31 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            AppleSectionHeader("Approval & Safety Mode")
+            AppleSectionHeader("Local Permissions")
             AppleSettingsCard {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    com.bit.agent.approval.ApprovalMode.entries.forEach { mode ->
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    com.bit.agent.approval.ApprovalMode.entries.forEachIndexed { idx, mode ->
+                        if (idx > 0) {
+                            androidx.compose.material3.HorizontalDivider(
+                                modifier = Modifier.padding(start = 50.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            )
+                        }
                         val isSelected = (approvalMode == mode)
                         val isTurbo = mode == com.bit.agent.approval.ApprovalMode.TURBO
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .selectable(
-                                    selected = isSelected,
-                                    onClick = {
-                                        haptics.selection()
-                                        if (isTurbo && approvalMode != com.bit.agent.approval.ApprovalMode.TURBO) {
-                                            pendingTurbo = true
-                                        } else {
-                                            viewModel.setApprovalMode(mode)
-                                        }
-                                    }
-                                )
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            RadioButton(
-                                selected = isSelected,
-                                onClick = {
-                                    haptics.selection()
-                                    if (isTurbo && approvalMode != com.bit.agent.approval.ApprovalMode.TURBO) {
-                                        pendingTurbo = true
-                                    } else {
-                                        viewModel.setApprovalMode(mode)
-                                    }
-                                },
-                                colors = RadioButtonDefaults.colors(
-                                    selectedColor = if (isTurbo) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                                )
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = mode.title,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (isTurbo && isSelected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = mode.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                        com.bit.ui.components.PermissionOptionRow(
+                            mode = mode,
+                            isSelected = isSelected,
+                            onClick = {
+                                haptics.selection()
+                                if (isTurbo && approvalMode != com.bit.agent.approval.ApprovalMode.TURBO) {
+                                    pendingTurbo = true
+                                } else {
+                                    viewModel.setApprovalMode(mode)
+                                }
                             }
-                        }
+                        )
                     }
                 }
             }

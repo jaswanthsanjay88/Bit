@@ -181,7 +181,7 @@ object ExecutionTreeBuilder {
                     val phase = if (item.isQuestion) ExecutionPhase.ASKING else ExecutionPhase.RUNNING
                     atomic.add(phase to item)
                 }
-                is RunStreamItem.Stalled, is RunStreamItem.Divider, is RunStreamItem.ChangesCard, is RunStreamItem.Summary -> Unit
+                is RunStreamItem.Divider, is RunStreamItem.ChangesCard, is RunStreamItem.Summary -> Unit
             }
         }
 
@@ -708,12 +708,11 @@ object ExecutionTreeBuilder {
     }
 
     private fun deriveStoppedCause(rawItems: List<RunStreamItem>, stepCount: Int): String? {
-        val stalled = rawItems.filterIsInstance<RunStreamItem.Stalled>().lastOrNull()
         val lastFailed = rawItems.filterIsInstance<RunStreamItem.Action>().lastOrNull { it.status == ActionStatus.Failed }
         val hasStopped = rawItems.any { it is RunStreamItem.Divider && it.kind == DividerKind.Stopped }
-        // Only emit a "Stopped at step ..." notice when the run itself stopped or stalled;
+        // Only emit a "Stopped at step ..." notice when the run itself stopped;
         // completed runs with earlier non-fatal tool failures already surface via failureHint/tree status.
-        if (!hasStopped && stalled == null) return null
+        if (!hasStopped) return null
 
         val reasonText = when {
             lastFailed != null -> {
@@ -723,7 +722,6 @@ object ExecutionTreeBuilder {
                     .joinToString(" · ")
                     .ifBlank { "command failed" }
             }
-            stalled != null -> stalled.stepLabel
             else -> "stopped by user"
         }
         val stepNum = stepCount.coerceAtLeast(1)

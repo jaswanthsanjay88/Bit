@@ -78,9 +78,10 @@ import com.bit.skills.SkillManager
 import com.bit.skills.SlashCommandResolver
 
 enum class SlashGroup(val label: String) {
+    PROJECT_SKILLS("Workspace (.agent)"),
+    INSTALLED_SKILLS("Installed Skills"),
     COMMANDS("Commands"),
-    SKILLS("Skills"),
-    PROJECT_SKILLS("Workspace (.agent)")
+    SKILLS("Built-in")
 }
 
 data class SlashEntry(
@@ -140,10 +141,6 @@ private fun iconForKind(kind: SlashCommandResolver.Kind): ImageVector = when (ki
     SlashCommandResolver.Kind.SKILL, SlashCommandResolver.Kind.PLAIN -> Icons.Outlined.Bolt
 }
 
-/**
- * Ported from AndroidHarness: SlashSuggestions docked sheet with category FilterChips,
- * grouped continuous inset rows, substring highlighting, usage pills, and empty/argument hints.
- */
 @Composable
 fun SlashSuggestionsSheet(
     menu: SlashCommandResolver.MenuQuery?,
@@ -156,6 +153,43 @@ fun SlashSuggestionsSheet(
     val scheme = MaterialTheme.colorScheme
     val entries = remember(skills, workspaceSkills) {
         buildList {
+            val seenSkillSlugs = mutableSetOf<String>()
+            workspaceSkills.filter { it.enabled }.forEach { skill ->
+                val slug = SkillManager.getSkillSlug(skill)
+                if (seenSkillSlugs.add(slug.lowercase())) {
+                    add(
+                        SlashEntry(
+                            command = "/$slug",
+                            title = skill.name,
+                            subtitle = skill.description.ifBlank { "Workspace skill (.agent/skills)" },
+                            kind = SlashCommandResolver.Kind.SKILL,
+                            group = SlashGroup.PROJECT_SKILLS,
+                            icon = Icons.Outlined.Folder,
+                            usage = "[args]",
+                            backingSkill = skill
+                        )
+                    )
+                }
+            }
+            // Surface user-installed & marketplace skills right up front so they're immediately visible in chat
+            skills.filter { it.enabled && !it.isBuiltIn }.forEach { skill ->
+                val slug = SkillManager.getSkillSlug(skill)
+                if (slug == "plan") return@forEach
+                if (seenSkillSlugs.add(slug.lowercase())) {
+                    add(
+                        SlashEntry(
+                            command = "/$slug",
+                            title = skill.name,
+                            subtitle = skill.description.ifBlank { "Installed skill" },
+                            kind = SlashCommandResolver.Kind.SKILL,
+                            group = SlashGroup.INSTALLED_SKILLS,
+                            icon = Icons.Outlined.AutoAwesome,
+                            usage = "[args]",
+                            backingSkill = skill
+                        )
+                    )
+                }
+            }
             SlashCommandResolver.BUILTIN_COMMANDS.forEach { spec ->
                 add(
                     SlashEntry(
@@ -170,36 +204,23 @@ fun SlashSuggestionsSheet(
                     )
                 )
             }
-            workspaceSkills.filter { it.enabled }.distinctBy { it.id }.forEach { skill ->
-                val slug = SkillManager.getSkillSlug(skill)
-                add(
-                    SlashEntry(
-                        command = "/$slug",
-                        title = skill.name,
-                        subtitle = skill.description.ifBlank { "Workspace skill (.agent/skills)" },
-                        kind = SlashCommandResolver.Kind.SKILL,
-                        group = SlashGroup.PROJECT_SKILLS,
-                        icon = Icons.Outlined.Folder,
-                        usage = "[args]",
-                        backingSkill = skill
-                    )
-                )
-            }
-            skills.filter { it.enabled }.distinctBy { it.id }.forEach { skill ->
+            skills.filter { it.enabled && it.isBuiltIn }.forEach { skill ->
                 val slug = SkillManager.getSkillSlug(skill)
                 if (slug == "plan") return@forEach
-                add(
-                    SlashEntry(
-                        command = "/$slug",
-                        title = skill.name,
-                        subtitle = skill.description.ifBlank { "Agent skill" },
-                        kind = SlashCommandResolver.Kind.SKILL,
-                        group = SlashGroup.SKILLS,
-                        icon = Icons.Outlined.Bolt,
-                        usage = "[args]",
-                        backingSkill = skill
+                if (seenSkillSlugs.add(slug.lowercase())) {
+                    add(
+                        SlashEntry(
+                            command = "/$slug",
+                            title = skill.name,
+                            subtitle = skill.description.ifBlank { "Agent skill" },
+                            kind = SlashCommandResolver.Kind.SKILL,
+                            group = SlashGroup.SKILLS,
+                            icon = Icons.Outlined.Bolt,
+                            usage = "[args]",
+                            backingSkill = skill
+                        )
                     )
-                )
+                }
             }
         }
     }
@@ -295,7 +316,7 @@ fun SlashSuggestionsSheet(
                             LazyColumn(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 280.dp),
+                                    .heightIn(max = 340.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 itemsIndexed(shown, key = { _, e -> "${e.group.name}_${e.kind.name}_${e.command}" }) { index, entry ->
@@ -463,6 +484,7 @@ private fun SlashMenuRow(
     val scheme = MaterialTheme.colorScheme
     val (container, tint) = when (entry.group) {
         SlashGroup.COMMANDS -> scheme.secondaryContainer to scheme.onSecondaryContainer
+        SlashGroup.INSTALLED_SKILLS -> scheme.primaryContainer to scheme.onPrimaryContainer
         SlashGroup.SKILLS -> scheme.tertiaryContainer to scheme.onTertiaryContainer
         SlashGroup.PROJECT_SKILLS -> scheme.primaryContainer to scheme.onPrimaryContainer
     }

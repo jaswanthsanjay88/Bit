@@ -89,7 +89,7 @@ class McpAndGitHubIntegrationTest {
         )
         val names = filtered.map { it.function.name }
 
-        assertTrue("Filtered count (${names.size}) must stay within 56", names.size <= 56)
+        assertTrue("Filtered count (${names.size}) must not be truncated by a 56-tool index cap", names.size > 56)
         assertTrue("Notion create-pages must remain exposed", names.contains("mcp_notion-create-pages"))
         assertTrue("Notion update-page must remain exposed", names.contains("mcp_notion-update-page"))
         assertTrue("Notion create-database must remain exposed", names.contains("mcp_notion-create-database"))
@@ -110,7 +110,7 @@ class McpAndGitHubIntegrationTest {
         )
         val names = filtered.map { it.function.name }
 
-        assertTrue("Offered tools must stay within 56", names.size <= 56)
+        assertTrue("Offered tools (${names.size}) must not be truncated by a 56-tool index cap", names.size >= 56)
         assertTrue("doctor must remain exposed", names.contains("doctor"))
         assertTrue("github_api must remain exposed", names.contains("github_api"))
         assertTrue("github_search must remain exposed", names.contains("github_search"))
@@ -232,5 +232,22 @@ class McpAndGitHubIntegrationTest {
         assertTrue(env.contains("GitHub: Connected as @octocat"))
         assertTrue(env.contains("MCP Servers (app-wide): Notion [connected: 16 tools]"))
         assertTrue(env.contains("mcp_notion-create-pages"))
+    }
+
+    @Test
+    fun capabilityIntentRouter_hidesUnrelatedMcpToolsDuringCodingTurns() {
+        val allTools = buildBloatedToolRegistryList()
+        val query = "fix the issues in app-web"
+        val category = CapabilityIntentRouter.routeCategory(query, isOpenProject = true)
+        val filtered = CapabilityIntentRouter.filterTools(
+            tools = allTools,
+            category = category,
+            isOpenProject = true,
+            query = query
+        ).map { it.function.name }
+
+        assertTrue("Core read_file must stay exposed", filtered.contains("read_file"))
+        assertFalse("Unrelated Notion MCP tools should be omitted on plain coding turn", filtered.contains("mcp_notion-create-pages"))
+        assertFalse("Unrelated Linear MCP tools should be omitted on plain coding turn", filtered.contains("mcp_linear-create-issue"))
     }
 }

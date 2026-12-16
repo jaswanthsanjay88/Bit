@@ -239,7 +239,7 @@ class ToolSchemaAndLoopRecoveryTest {
             isOpenProject = true,
             query = "fix main.kt"
         )
-        assertTrue("Offered tools (${filtered.size}) must stay within 56", filtered.size <= 56)
+        assertEquals("All eligible tools (${dummyTools.size}) must be offered without artificial index cap", dummyTools.size, filtered.size)
 
         val provider = FakeProvider(
             listOf(

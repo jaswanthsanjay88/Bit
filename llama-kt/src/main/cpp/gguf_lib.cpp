@@ -96,8 +96,28 @@ static std::once_flag g_backend_init_flag;
 static void ensure_backend_init() {
     std::call_once(g_backend_init_flag, [] {
         llama_log_set(llama_android_log_callback, nullptr);
-        // Statically linked CPU backends don't require manual variant scanning.
-        // KleidiAI will handle safe runtime dispatch internally.
+
+#ifdef GGUF_BACKEND_DL
+        // With GGML_BACKEND_DL=ON + GGML_CPU_ALL_VARIANTS=ON the CPU backends are
+        // separate .so files (android_armv8.0_1 ... android_armv9.2_2) that must be
+        // dlopen'd before llama_backend_init(). ggml_backend_load_all() resolves
+        // paths relative to /proc/self/exe (/system/bin/app_process64 on Android),
+        // which does not contain our libs — locate our own .so via dladdr and load
+        // the variants from that directory instead (libs are on disk because the
+        // app builds with useLegacyPackaging=true).
+        Dl_info dl_info{};
+        if (dladdr((const void *)&ensure_backend_init, &dl_info) && dl_info.dli_fname) {
+            std::string so_dir(dl_info.dli_fname);
+            const size_t slash = so_dir.find_last_of('/');
+            if (slash != std::string::npos) so_dir.resize(slash);
+            ggml_backend_load_all_from_path(so_dir.c_str());
+            LOGI("ggml dynamic backends loaded from %s", so_dir.c_str());
+        } else {
+            LOGW("dladdr failed to locate libgguf_lib.so; trying ggml_backend_load_all()");
+            ggml_backend_load_all();
+        }
+#endif
+
         llama_backend_init();
 
         // ggml's static-link build only auto-registers CPU. With GGML_BACKEND_DL=OFF
@@ -583,6 +603,7 @@ static void apply_thread_mode(int mode) {
 // mirostat mu). force=true is required when grammar / logit bias / preserved
 // tokens change because common_sampler doesn't support in-place edits.
 static bool g_sampler_needs_rebuild = true;
+static void sync_reasoning_budget_params();
 
 static void rebuild_sampler(bool force = true) {
     if (!force && !g_sampler_needs_rebuild && g_state.sampler) return;
@@ -591,6 +612,7 @@ static void rebuild_sampler(bool force = true) {
         g_state.sampler = nullptr;
     }
     if (g_state.model) {
+        sync_reasoning_budget_params();
         try {
             g_state.sampler = common_sampler_init(g_state.model, g_state.sampling_params);
         } catch (const std::exception & e) {
@@ -711,6 +733,121 @@ static std::string get_prompt_thinking_tag(const std::string & prompt) {
     return "";
 }
 
+static bool vocab_has_literal_token(const llama_model * model, const char * text) {
+    if (!model || !text) return false;
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    if (!vocab) return false;
+    llama_token tok = -1;
+    return llama_tokenize(vocab, text, (int32_t)strlen(text), &tok, 1, false, true) == 1 && tok >= 0;
+}
+
+static void sync_reasoning_budget_params() {
+    auto & sp = g_state.sampling_params;
+    sp.reasoning_budget_start.clear();
+    sp.reasoning_budget_end.clear();
+    sp.reasoning_budget_forced.clear();
+    if (!g_state.thinking_enabled && g_state.model) {
+        auto tok_seq = [&](const char * s) -> std::vector<llama_token> {
+            const llama_vocab * vocab = llama_model_get_vocab(g_state.model);
+            if (!vocab || !s || !*s) return {};
+            int len = (int)strlen(s);
+            std::vector<llama_token> out(len + 8);
+            int n = llama_tokenize(vocab, s, len, out.data(), (int)out.size(), false, true);
+            if (n <= 0) return {};
+            out.resize(n);
+            return out;
+        };
+        std::vector<llama_token> start_tok = tok_seq("<think>");
+        std::vector<llama_token> end_tok   = tok_seq("</think>");
+        if (start_tok.empty() || end_tok.empty()) {
+            start_tok = tok_seq("<thought>");
+            end_tok   = tok_seq("</thought>");
+        }
+        if (start_tok.empty() || end_tok.empty()) {
+            start_tok = tok_seq("[THINK]");
+            end_tok   = tok_seq("[/THINK]");
+        }
+        if (!start_tok.empty() && !end_tok.empty()) {
+            sp.reasoning_budget_tokens = 0;
+            sp.reasoning_budget_start  = start_tok;
+            sp.reasoning_budget_end.push_back(end_tok);
+            sp.reasoning_budget_forced = tok_seq("</think>\n");
+            if (sp.reasoning_budget_forced.empty()) {
+                sp.reasoning_budget_forced = end_tok;
+            }
+            return;
+        }
+    }
+    sp.reasoning_budget_tokens = -1;
+}
+
+static bool model_supports_thinking_tokens() {
+    if (g_state.chat_templates) {
+        if (common_chat_templates_support_enable_thinking(g_state.chat_templates.get())) {
+            return true;
+        }
+        std::string src = common_chat_templates_source(g_state.chat_templates.get());
+        if (src.find("enable_thinking") != std::string::npos ||
+            src.find("<think>") != std::string::npos ||
+            src.find("</think>") != std::string::npos ||
+            src.find("<thought>") != std::string::npos ||
+            src.find("[THINK]") != std::string::npos) {
+            return true;
+        }
+    }
+    return g_state.model &&
+        vocab_has_literal_token(g_state.model, "<think>") &&
+        vocab_has_literal_token(g_state.model, "</think>");
+}
+
+// Upstream llama.cpp parity when thinking is disabled: if a chat template does not expose
+// or honor enable_thinking=false, close an already-open thinking tag or prefill "<think>\n</think>\n"
+// so the model treats reasoning as complete and answers directly.
+static void apply_thinking_disabled_prefill(std::string & prompt, bool add_generation_prompt) {
+    if (g_state.thinking_enabled || !add_generation_prompt || prompt.empty()) return;
+    size_t end = prompt.find_last_not_of(" \t\r\n");
+    if (end == std::string::npos) return;
+
+    auto ends_with_ci_trimmed = [&](const char * tag) -> bool {
+        size_t len = strlen(tag);
+        if (end + 1 < len) return false;
+        return prompt.compare(end + 1 - len, len, tag) == 0;
+    };
+
+    if (ends_with_ci_trimmed("</think>") ||
+        ends_with_ci_trimmed("[/THINK]") ||
+        ends_with_ci_trimmed("</thought>") ||
+        ends_with_ci_trimmed("</reasoning>")) {
+        return;
+    }
+
+    if (ends_with_ci_trimmed("<think>")) {
+        prompt.erase(end + 1);
+        prompt.append("\n</think>\n");
+        return;
+    }
+    if (ends_with_ci_trimmed("[THINK]")) {
+        prompt.erase(end + 1);
+        prompt.append("\n[/THINK]\n");
+        return;
+    }
+    if (ends_with_ci_trimmed("<thought>")) {
+        prompt.erase(end + 1);
+        prompt.append("\n</thought>\n");
+        return;
+    }
+    if (ends_with_ci_trimmed("<reasoning>")) {
+        prompt.erase(end + 1);
+        prompt.append("\n</reasoning>\n");
+        return;
+    }
+
+    if (model_supports_thinking_tokens()) {
+        if (prompt.back() != '\n') prompt.push_back('\n');
+        prompt.append("<think>\n</think>\n");
+    }
+}
+
 // One-time best-effort init for the model's chat template. Cached state:
 //   * chat_templates set     → use the model's Jinja template
 //   * chat_templates null + tried → bare-prompt fallback (template was bad)
@@ -759,6 +896,7 @@ static chat_template_result fallback_chat_template(const std::vector<common_chat
         out.prompt = prompt;
         out.stops  = {"<|im_end|>", "<|im_start|>", "<|endoftext|>", "\n<|im_start|>"};
         out.stops.insert(out.stops.end(), COMMON_STOP_STRINGS.begin(), COMMON_STOP_STRINGS.end());
+        apply_thinking_disabled_prefill(out.prompt, add_generation_prompt);
         return out;
     }
 
@@ -798,6 +936,7 @@ static chat_template_result apply_chat_template(const std::vector<common_chat_ms
         out.prompt = result.prompt.str();
         out.stops  = result.additional_stops;
         out.stops.insert(out.stops.end(), COMMON_STOP_STRINGS.begin(), COMMON_STOP_STRINGS.end());
+        apply_thinking_disabled_prefill(out.prompt, add_generation_prompt);
         return out;
     } catch (const std::exception & e) {
         LOGE("common_chat_templates_apply Jinja error: %s — falling back to ChatML / bare prompt mode", e.what());
@@ -982,14 +1121,17 @@ struct token_batcher {
     size_t      emitted_tokens = 0;
 
     token_batcher(JNIEnv * e, jobject cb, jmethodID m)
-        : env(e), callback(cb), onToken(m) { buf.reserve(256); }
+        : env(e), callback(cb), onToken(m), t_init(std::chrono::high_resolution_clock::now()) { buf.reserve(256); }
+    std::chrono::high_resolution_clock::time_point t_init;
+    size_t flush_count = 0;
 
     bool add(const char * text, size_t len) {
         buf.append(text, len);
         emitted_tokens++;
-        // Low latency for first few tokens: flush immediately so TTFT is instant (<500ms),
-        // then batch up to threshold (capped at 32 bytes) for smooth streaming without JNI lag.
-        size_t effective_threshold = emitted_tokens <= 4 ? 1 : std::min(g_token_batch_threshold, (size_t)32);
+        // Flush every token: at on-device decode rates holding tokens adds
+        // seconds of UI latency. sanitize_utf8 already reassembles split
+        // multi-byte sequences across flushes, so per-token flush is safe.
+        size_t effective_threshold = 1;
         return buf.size() >= effective_threshold ? flush() : true;
     }
     bool add(const std::string & text) { return add(text.data(), text.size()); }
@@ -1009,6 +1151,12 @@ struct token_batcher {
 
         std::string clean = sanitize_utf8(combined);
         if (clean.empty()) return true;
+        flush_count++;
+        if (flush_count <= 6) {
+            float flush_ms = std::chrono::duration<float, std::milli>(std::chrono::high_resolution_clock::now() - t_init).count();
+            LOGI("PERF_JNI_FLUSH idx=%zu emitted=%zu bytes=%zu ms_since_gen_loop=%.1f preview='%.*s'",
+                 flush_count, emitted_tokens, clean.size(), flush_ms, (int)std::min<size_t>(clean.size(), 24), clean.c_str());
+        }
 
         if (g_onTokenBytes) {
             int len = (int)clean.size();
@@ -1076,7 +1224,7 @@ static bool eval_tokens(const std::vector<llama_token> & tokens, int & n_past,
     }
 
     int total = (int)tokens.size();
-    int chunk_step = std::min(n_batch, 256);
+    int chunk_step = std::max(1, n_batch);
     for (size_t i = 0; i < tokens.size(); i += chunk_step) {
         if (g_state.cancel_flag.load()) {
             LOGI("Prompt evaluation cancelled before batch at %d/%d tokens", (int)i, total);
@@ -1293,6 +1441,7 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeLoadModel(
         if (cv)   env->ReleaseStringUTFChars(jCacheTypeV, cv);
     }
 
+    const auto t_load_start = std::chrono::high_resolution_clock::now();
     LOGI("Loading model: %s (ctx=%d threads=%d batch=%d flash=%d mmap=%d mlock=%d)",
          path_s.c_str(), nCtx, nThreads, nBatch, flashAttn, useMmap, useMlock);
 
@@ -1331,6 +1480,7 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeLoadModel(
             "llama_model_load_from_file returned null. Likely causes: corrupt or non-GGUF file, unsupported architecture, or out of memory.");
         return JNI_FALSE;
     }
+    const auto t_weights_done = std::chrono::high_resolution_clock::now();
 
     auto cparams = llama_context_default_params();
     cparams.n_ctx = nCtx > 0 ? nCtx : 4096;
@@ -1345,7 +1495,9 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeLoadModel(
             cparams.n_threads_batch = cfg.n_threads_batch;
         }
         cparams.n_batch  = nBatch > 0 ? nBatch : cfg.n_batch;
-        cparams.n_ubatch = cparams.n_batch;
+        // 128-token micro-batches cut scratch/ctx allocation while sustaining peak
+        // prompt eval throughput on mobile ARM big-core clusters.
+        cparams.n_ubatch = std::min((int)cparams.n_batch, 128);
     }
 
     cparams.flash_attn_type = flashAttn ? LLAMA_FLASH_ATTN_TYPE_AUTO : LLAMA_FLASH_ATTN_TYPE_DISABLED;
@@ -1441,6 +1593,7 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeLoadModel(
     // real query doesn't pay the page-fault tax in TTFT. This is the first
     // exercise of the freshly-attached threadpool, so it's also the most
     // likely place for a threadpool/affinity issue to manifest. Wrap it.
+    const auto t_warmup_start = std::chrono::high_resolution_clock::now();
     LOGI("post-ctx: warm-up decode...");
     try {
         const llama_vocab * vocab = llama_model_get_vocab(g_state.model);
@@ -1459,7 +1612,15 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeLoadModel(
     } catch (...) {
         LOGE("Warm-up decode threw unknown exception — continuing");
     }
+    const auto t_load_done = std::chrono::high_resolution_clock::now();
+    const float weights_ms = std::chrono::duration<float, std::milli>(t_weights_done - t_load_start).count();
+    const float ctx_ms     = std::chrono::duration<float, std::milli>(t_warmup_start - t_weights_done).count();
+    const float warmup_ms  = std::chrono::duration<float, std::milli>(t_load_done - t_warmup_start).count();
+    const float total_load_ms = std::chrono::duration<float, std::milli>(t_load_done - t_load_start).count();
 
+    LOGI("PERF_LOAD weights_ms=%.1f ctx_ms=%.1f warmup_ms=%.1f total_ms=%.1f threads_gen=%d threads_batch=%d batch=%d ubatch=%d",
+         weights_ms, ctx_ms, warmup_ms, total_load_ms, cparams.n_threads, cparams.n_threads_batch,
+         cparams.n_batch, cparams.n_ubatch);
     LOGI("Model loaded (ctx=%d threads_gen=%d threads_batch=%d batch=%d mode=%d)",
          (int)llama_n_ctx(g_state.ctx), cparams.n_threads, cparams.n_threads_batch,
          cparams.n_batch, g_state.thread_mode);
@@ -1582,6 +1743,7 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGenerateStream(
         return JNI_FALSE;
     }
 
+    const auto t_gen_entry = std::chrono::high_resolution_clock::now();
     g_state.cancel_flag = false;
     g_utf8_buffer.clear();
 
@@ -1700,6 +1862,14 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGenerateStream(
     g_state.prev_prompt_tokens = tokens;
 
     auto t_prompt_done = std::chrono::high_resolution_clock::now();
+    {
+        float tmpl_tok_ms = std::chrono::duration<float, std::milli>(t_start - t_gen_entry).count();
+        float eval_ms = std::chrono::duration<float, std::milli>(t_prompt_done - t_start).count();
+        int new_toks = (int)new_tokens.size();
+        float prompt_tps = (eval_ms > 0.0f && new_toks > 0) ? (new_toks / (eval_ms / 1000.0f)) : 0.0f;
+        LOGI("PERF_PROMPT prompt_toks=%d cached_toks=%d new_toks=%d tmpl_tok_ms=%.1f eval_ms=%.1f prompt_tps=%.2f",
+             prompt_tokens, n_common, new_toks, tmpl_tok_ms, eval_ms, prompt_tps);
+    }
 
     // generate tokens with two-phase antiprompt detection + batched JNI callbacks
     const llama_vocab * vocab = llama_model_get_vocab(g_state.model);
@@ -1856,6 +2026,7 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGenerateStreamMultiTurn(
         return JNI_FALSE;
     }
 
+    const auto t_gen_entry = std::chrono::high_resolution_clock::now();
     g_state.cancel_flag = false;
     g_utf8_buffer.clear();
 
@@ -2003,6 +2174,14 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGenerateStreamMultiTurn(
     g_state.prev_prompt_tokens = tokens;
 
     auto t_prompt_done = std::chrono::high_resolution_clock::now();
+    {
+        float tmpl_tok_ms = std::chrono::duration<float, std::milli>(t_start - t_gen_entry).count();
+        float eval_ms = std::chrono::duration<float, std::milli>(t_prompt_done - t_start).count();
+        int new_toks = (int)new_tokens.size();
+        float prompt_tps = (eval_ms > 0.0f && new_toks > 0) ? (new_toks / (eval_ms / 1000.0f)) : 0.0f;
+        LOGI("PERF_PROMPT prompt_toks=%d cached_toks=%d new_toks=%d tmpl_tok_ms=%.1f eval_ms=%.1f prompt_tps=%.2f",
+             prompt_tokens, n_common, new_toks, tmpl_tok_ms, eval_ms, prompt_tps);
+    }
 
     // Reset per-stage timings for breakdown reporting.
     g_state.last_sample_us = 0;
@@ -2018,6 +2197,8 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGenerateStreamMultiTurn(
     size_t sent_count = 0;
 
     token_batcher batcher(env, callback, g_onToken);
+    bool first_native_logged = false;
+    std::chrono::high_resolution_clock::time_point t_first_native;
 
     std::string prefilled_think = get_prompt_thinking_tag(tmpl_result.prompt);
     if (!prefilled_think.empty()) {
@@ -2044,6 +2225,14 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGenerateStreamMultiTurn(
         g_state.last_detok_us += std::chrono::duration_cast<std::chrono::microseconds>(ts2 - ts1).count();
         if (n > 0) {
             buf[n] = '\0';
+            if (!first_native_logged) {
+                first_native_logged = true;
+                t_first_native = ts2;
+                float ttft_entry_ms = std::chrono::duration<float, std::milli>(t_first_native - t_gen_entry).count();
+                float ttft_eval_ms  = std::chrono::duration<float, std::milli>(t_first_native - t_start).count();
+                LOGI("PERF_FIRST_NATIVE ttft_entry_ms=%.1f ttft_eval_ms=%.1f piece='%s' prefilled_think=%zu",
+                     ttft_entry_ms, ttft_eval_ms, buf, prefilled_think.size());
+            }
             generated_text.append(buf, n);
 
             size_t unsent_start = std::min(sent_count, generated_text.size());
@@ -2121,6 +2310,7 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGenerateStreamMultiTurn(
 
     env->CallVoidMethod(callback, g_onDone);
 
+    LOGI("PERF_DECODE tokens=%d gen_ms=%.1f decode_tps=%.2f ttft_eval_ms=%.1f", n_generated, gen_ms, tps, ttft_ms);
     LOGI("Multi-turn generation complete: %d tokens, %.1f t/s", n_generated, tps);
     if (n_generated > 0) {
         LOGI("Stage breakdown (us/tok): sample=%llu detok=%llu stop=%llu decode=%llu",
@@ -2689,8 +2879,16 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeSupportsThinking(JNIEnv *, jobject) 
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_dark_gguf_1lib_GGUFNativeLib_nativeSetThinkingEnabled(JNIEnv *, jobject, jboolean enabled) {
-    g_state.thinking_enabled = (enabled == JNI_TRUE);
-    LOGI("Thinking %s", g_state.thinking_enabled ? "enabled" : "disabled");
+    std::lock_guard<std::mutex> lock(g_state.gen_mutex);
+    bool next = (enabled == JNI_TRUE);
+    if (g_state.thinking_enabled != next) {
+        g_state.thinking_enabled = next;
+        mark_sampler_dirty();
+    }
+    sync_reasoning_budget_params();
+    LOGI("Thinking %s (reasoning_budget_tokens=%d)",
+         g_state.thinking_enabled ? "enabled" : "disabled",
+         g_state.sampling_params.reasoning_budget_tokens);
 }
 
 extern "C" JNIEXPORT void JNICALL

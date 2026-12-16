@@ -67,6 +67,7 @@ data class PromptNavItem(
     val prompt: String,
     val reply: String? = null,
     val dateLabel: String? = null,
+    val targetKey: String? = null,
 )
 
 /**
@@ -177,11 +178,16 @@ fun PromptNavigatorHost(
                     // normal scrolling passes through completely untouched with zero haptics.
                     if (down.position.x < size.width - stripPx) return@awaitEachGesture
 
+                    var wasQuickTap = false
                     val longPressed: Boolean = withTimeoutOrNull<Boolean>(longPressMs) {
                         while (true) {
                             val ev = awaitPointerEvent(PointerEventPass.Initial)
                             val c = ev.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
-                            if (!c.pressed) return@withTimeoutOrNull false
+                            if (!c.pressed) {
+                                wasQuickTap = true
+                                c.consume()
+                                return@withTimeoutOrNull false
+                            }
                             if ((c.position - down.position).getDistance() > touchSlopPx) {
                                 return@withTimeoutOrNull false
                             }
@@ -189,7 +195,16 @@ fun PromptNavigatorHost(
                         @Suppress("UNREACHABLE_CODE")
                         true
                     } ?: true
-                    if (!longPressed) return@awaitEachGesture
+                    if (!longPressed) {
+                        if (wasQuickTap) {
+                            val tapItem = currentItems.getOrNull(indexAt(down.position.y))
+                            if (tapItem != null) {
+                                bitHaptics.selection()
+                                currentOnJump(tapItem)
+                            }
+                        }
+                        return@awaitEachGesture
+                    }
 
                     fingerY = down.position.y
                     lastTick = indexAt(fingerY)
@@ -234,7 +249,7 @@ fun PromptNavigatorHost(
             )
         }
 
-        // 3) the bar rail (always drawn; idle = faint + short, active = dock magnification)
+        // 3) the bar rail (subtle idle tick marks on right edge + dock magnification on hold)
         Spacer(
             Modifier
                 .align(Alignment.CenterEnd)
@@ -246,22 +261,20 @@ fun PromptNavigatorHost(
                     val extraW = maxExtraW.toPx()
                     val thickIdle = 2.dp.toPx()
                     val thickActive = 3.5.dp.toPx()
-                    if (reveal > 0.01f) {
-                        for (i in 0 until n) {
-                            val cy = trackTop + spacingPx * (i + 0.5f)
-                            val d = (cy - smoothY) / spacingPx
-                            val g = exp(-(d * d) / (2f * sigma * sigma))
-                            val w = lerp(idleW, idleW + extraW * g, reveal)
-                            val t = lerp(thickIdle, thickActive, reveal * (0.4f + 0.6f * g))
-                            val a = lerp(0f, 0.40f + 0.60f * g, reveal)
-                            val isActive = i == activeIndex
-                            drawRoundRect(
-                                color = (if (isActive) primary else barColor).copy(alpha = if (isActive) 1f else a),
-                                topLeft = Offset(size.width - endPadPx - w, cy - t / 2f),
-                                size = Size(w, t),
-                                cornerRadius = CornerRadius(t / 2f),
-                            )
-                        }
+                    for (i in 0 until n) {
+                        val cy = trackTop + spacingPx * (i + 0.5f)
+                        val d = (cy - smoothY) / spacingPx
+                        val g = if (reveal > 0.01f) exp(-(d * d) / (2f * sigma * sigma)) else 0f
+                        val w = lerp(idleW * 0.55f, idleW + extraW * g, reveal)
+                        val t = lerp(thickIdle, thickActive, reveal * (0.4f + 0.6f * g))
+                        val a = lerp(0.18f, 0.40f + 0.60f * g, reveal)
+                        val isActive = reveal > 0.01f && i == activeIndex
+                        drawRoundRect(
+                            color = (if (isActive) primary else barColor).copy(alpha = if (isActive) 1f else a),
+                            topLeft = Offset(size.width - endPadPx - w, cy - t / 2f),
+                            size = Size(w, t),
+                            cornerRadius = CornerRadius(t / 2f),
+                        )
                     }
                 },
         )

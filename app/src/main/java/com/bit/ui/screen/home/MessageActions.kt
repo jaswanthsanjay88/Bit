@@ -17,6 +17,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.bit.ui.theme.Glass
@@ -91,14 +93,7 @@ internal fun AssistantMessageFooter(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Debug stats (tokens/sec, token counts, cache, memory) are hidden from the main stream
-        // in agent runs and placed behind Summary Details (BIT v2 Mandatory fixes).
         if (!isAgentMode && message.toolChainSteps.isNullOrEmpty()) {
-            if (showMetrics) {
-                message.decodingMetrics?.let { metrics ->
-                    MetricsDisplay(metrics, message.memoryMetrics)
-                }
-            }
             if (showImageMetrics) {
                 message.imageMetrics?.let { metrics ->
                     ImageMetricsDisplay(metrics)
@@ -110,6 +105,7 @@ internal fun AssistantMessageFooter(
                 }
             }
         }
+        val tokensPerSecond = message.decodingMetrics?.tokensPerSecond ?: 0f
         if (isTextContent && message.content.content.isNotEmpty()) {
             // Strip thinking tags for the text content passed to action row
             val textContent = remember(message.content.content) {
@@ -119,6 +115,7 @@ internal fun AssistantMessageFooter(
                 MessageActionRow(
                     message = message,
                     textContent = textContent,
+                    tokensPerSecond = tokensPerSecond,
                     isPlaying = isThisMessagePlaying,
                     isSynthesizing = isThisMessageSynthesizing,
                     ttsModelLoaded = ttsModelLoaded,
@@ -213,6 +210,7 @@ internal fun SmallActionButton(
 internal fun MessageActionRow(
     message: Messages,
     textContent: String,
+    tokensPerSecond: Float = 0f,
     isPlaying: Boolean,
     isSynthesizing: Boolean,
     ttsModelLoaded: Boolean,
@@ -258,6 +256,24 @@ internal fun MessageActionRow(
             contentDescription = "Copy",
             tint = if (showCopied) MaterialTheme.colorScheme.primary else mutedColor
         )
+
+        if (tokensPerSecond > 0f) {
+            val formattedTps = remember(tokensPerSecond) {
+                String.format(java.util.Locale.US, "%.1f tok/s", tokensPerSecond)
+            }
+            Text(
+                text = formattedTps,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum",
+                    letterSpacing = (-0.1).sp
+                ),
+                color = mutedColor.copy(alpha = 0.68f),
+                maxLines = 1,
+                modifier = Modifier.padding(end = 2.dp)
+            )
+        }
 
         val hasVersions = versionInfo != null && versionInfo.totalVersions > 1 && onSelectVersion != null
         val hasSourcesSummary = sources.isNotEmpty() && onOpenSources != null

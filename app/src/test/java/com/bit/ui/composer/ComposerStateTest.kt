@@ -73,6 +73,24 @@ class ComposerStateTest {
                 isExpanded = true
             )
         )
+        assertEquals(
+            "Describe the image...",
+            resolveComposerPlaceholder(
+                isRunning = false,
+                attachedSkillName = null,
+                isImageMode = true,
+                isExpanded = false
+            )
+        )
+        assertEquals(
+            "Generating image...",
+            resolveComposerPlaceholder(
+                isRunning = true,
+                attachedSkillName = null,
+                isImageMode = true,
+                isExpanded = false
+            )
+        )
     }
 
     @Test

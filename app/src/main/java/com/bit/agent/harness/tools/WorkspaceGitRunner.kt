@@ -5,6 +5,7 @@ import com.bit.github.redactGitHubSecrets
 import com.bit.repo.WorkspaceRepository
 import com.bit.workspace.WorkspacePaths
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -199,6 +200,22 @@ class WorkspaceGitExecutor(
                             }
                         }
 
+                        for (backoffMs in longArrayOf(200L, 400L, 800L)) {
+                            val lockErr = (res.stderr + "\n" + res.stdout)
+                            if (res.exitCode != 0 && (lockErr.contains("index.lock", ignoreCase = true) || lockErr.contains("Another git process", ignoreCase = true))) {
+                                delay(backoffMs)
+                                val retried = repo.executeCommand(
+                                    id = ws.id,
+                                    command = command,
+                                    cwd = target.projectRelativePath,
+                                    timeoutMillis = timeoutMillis
+                                )
+                                res = retried
+                            } else {
+                                break
+                            }
+                        }
+
                         return@withContext GitExecResult(
                             exitCode = res.exitCode,
                             stdout = SecretRedactor.redact(res.stdout),
@@ -218,7 +235,17 @@ class WorkspaceGitExecutor(
             }
         }
 
-        runHostGit(target.workingDir, args, askPassToken, timeoutMillis)
+        var hostRes = runHostGit(target.workingDir, args, askPassToken, timeoutMillis)
+        for (backoffMs in longArrayOf(200L, 400L, 800L)) {
+            val lockErr = hostRes.combinedOutput
+            if (!hostRes.ok && (lockErr.contains("index.lock", ignoreCase = true) || lockErr.contains("Another git process", ignoreCase = true))) {
+                delay(backoffMs)
+                hostRes = runHostGit(target.workingDir, args, askPassToken, timeoutMillis)
+            } else {
+                break
+            }
+        }
+        hostRes
     }
 
     override suspend fun runShellProbe(

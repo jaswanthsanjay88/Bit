@@ -145,4 +145,37 @@ class ChatSessionApprovalDeadlockTest {
         val ex = runCatching { staleQuestion.await() }.exceptionOrNull()
         assertTrue(ex is CancellationException)
     }
+
+    @Test
+    fun resolvePendingQuestion_deliversPayloadWithoutCancellingDeferred() = runBlocking {
+        val session = ChatSessionRegistry.sessionFor("chat-q-resolve")
+        session.startRun("run-q-1", "Clarify")
+
+        val questionDeferred = CompletableDeferred<String>()
+        val accepted = session.setQuestionRequest(
+            runId = "run-q-1",
+            approval = sampleApproval("ask_user"),
+            batch = sampleBatch(),
+            deferred = questionDeferred,
+            rawArgsJson = "{}"
+        )
+        assertTrue(accepted)
+        assertTrue(ChatSessionRegistry.firstWaitingQuestionSessionOrNull() === session)
+
+        val waiter = async(Dispatchers.Default) {
+            questionDeferred.await()
+        }
+        delay(20)
+
+        val expectedPayload = """{"answers":{"q1":"Compose"},"skipped":false}"""
+        assertTrue(session.resolvePendingQuestion(expectedPayload))
+
+        val delivered = withTimeout(1_000L) { waiter.await() }
+        assertEquals(expectedPayload, delivered)
+        assertFalse(questionDeferred.isCancelled)
+        assertNull(session.pendingApproval.value)
+        assertNull(session.activeQuestionBatch.value)
+        assertNull(session.pendingQuestionDeferred)
+        assertEquals(ChatRunStatus.RUNNING, session.runStatus.value)
+    }
 }

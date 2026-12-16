@@ -18,7 +18,7 @@ object LlmProviderResolver {
     var currentAppMode: AppMode = AppMode.BOTH
 
     fun assertNetworkAllowed() {
-        if (currentAppMode == AppMode.OFFLINE) {
+        if (com.bit.local.AppRuntimeModePolicy.isOfflineOnly(currentAppMode)) {
             throw IllegalStateException("Network disabled in Offline Mode. 0 bytes leave your phone.")
         }
     }

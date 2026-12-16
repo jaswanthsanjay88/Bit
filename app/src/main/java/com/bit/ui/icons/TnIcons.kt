@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -80,6 +81,32 @@ object TnIcons {
     val InfoCircle by lazy { tabler("M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0", "M12 9l.01 0", "M11 12l1 0l0 4l1 0") }
     val CircleCheck by lazy { tabler("M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0", "M9 12l2 2l4 -4") }
 
+    /** Filled 24x24 circle with transparent cutout check mark (per icon-design vector-construction). */
+    val CircleCheckCutout by lazy {
+        evenOddFilled(
+            "M12 2a10 10 0 1 0 0 20a10 10 0 0 0 0 -20Z" +
+                "M15.54 8.95a0.95 0.95 0 0 1 1.34 1.34l-5.66 5.66a0.95 0.95 0 0 1 -1.34 0l-2.76 -2.76a0.95 0.95 0 0 1 1.34 -1.34l2.09 2.09l4.99 -4.99Z"
+        )
+    }
+
+    /** Filled 24x24 circle with transparent cutout exclamation mark. */
+    val AlertCircleCutout by lazy {
+        evenOddFilled(
+            "M12 2a10 10 0 1 0 0 20a10 10 0 0 0 0 -20Z" +
+                "M12 6.8a1 1 0 0 1 1 1v5a1 1 0 1 1 -2 0v-5a1 1 0 0 1 1 -1Z" +
+                "M12 15.3a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 0 1 0 -2.2Z"
+        )
+    }
+
+    /** Filled 24x24 circle with transparent cutout info 'i' mark. */
+    val InfoCircleCutout by lazy {
+        evenOddFilled(
+            "M12 2a10 10 0 1 0 0 20a10 10 0 0 0 0 -20Z" +
+                "M12 6.6a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 0 1 0 -2.2Z" +
+                "M12 10.6a1 1 0 0 1 1 1v4.8a1 1 0 1 1 -2 0v-4.8a1 1 0 0 1 1 -1Z"
+        )
+    }
+
     // ── UI Controls ──
     val Settings by lazy { tabler("M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065", "M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0") }
     val Filter by lazy { tabler("M4 4h16v2.172a2 2 0 0 1 -.586 1.414l-4.414 4.414v7l-6 2v-8.5l-4.48 -4.928a2 2 0 0 1 -.52 -1.345v-2.227z") }
@@ -120,6 +147,7 @@ object TnIcons {
     // ── Security ──
     val Shield by lazy { tabler("M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3") }
     val ShieldLock by lazy { tabler("M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3", "M10 13a2 2 0 1 0 4 0a2 2 0 0 0 -4 0", "M11.5 11v-1a2.5 2.5 0 0 1 5 0v1") }
+    val ShieldExclamation by lazy { tabler("M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3", "M12 8v4", "M12 16l.01 0") }
 
     // ── Radio / Selection ──
     val CircleFilled by lazy { tabler("M7 3.34a10 10 0 1 1 -4.995 8.984l-.005 -.324l.005 -.324a10 10 0 0 1 4.995 -8.336z") }
@@ -142,6 +170,7 @@ object TnIcons {
     // ── Files & Folders ──
     val FileSearch by lazy { tabler("M14 3v4a1 1 0 0 0 1 1h4", "M12 21h-5a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v4.5", "M14 17.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0", "M18.5 19.5l2.5 2.5") }
     val FileText by lazy { tabler("M14 3v4a1 1 0 0 0 1 1h4", "M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2", "M9 9l1 0", "M9 13l6 0", "M9 17l6 0") }
+    val FilePencil by lazy { tabler("M14 3v4a1 1 0 0 0 1 1h4", "M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2", "M10 18l5 -5a1.414 1.414 0 0 0 -2 -2l-5 5v2h2z") }
     val Difference by lazy { tabler("M16 16v1a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2h1", "M8 4h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2z", "M12 9v6", "M9 12h6") }
     val File by lazy { tabler("M14 3v4a1 1 0 0 0 1 1h4", "M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2") }
     val Folder by lazy { tabler("M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2") }
@@ -183,6 +212,7 @@ object TnIcons {
     val CloudUpload by lazy { tabler("M7 18a4.6 4.4 0 0 1 0 -9a5 4.5 0 0 1 11 2h1a3.5 3.5 0 0 1 0 7h-1", "M9 15l3 -3l3 3", "M12 12l0 9") }
     val CloudDownload by lazy { tabler("M19 18a3.5 3.5 0 0 0 0 -7h-1a5 4.5 0 0 0 -11 -2a4.6 4.4 0 0 0 -2.1 8.4", "M12 13l0 9", "M9 19l3 3l3 -3") }
     val WifiOff by lazy { tabler("M12 18l.01 0", "M9.172 15.172a4 4 0 0 1 5.656 0", "M6.343 12.343a8 8 0 0 1 7.966 -2.022m2.684 2.675a7.967 7.967 0 0 1 -.644 -.649", "M3.515 9.515c2-1.96 4.58-2.98 7.17-3.065m4.634 .627a12 12 0 0 1 5.168 2.438", "M3 3l18 18") }
+    val CloudOff by lazy { tabler("M3 3l18 18", "M9.173 5.272a5.5 5.5 0 0 1 6.727 3.728h1a3.5 3.5 0 0 1 2.91 5.442", "M16 18h-9.343c-2.572 0 -4.657 -2.007 -4.657 -4.483c0 -2.073 1.464 -3.816 3.443 -4.324") }
 
     // ── Communication ──
     val MessageCircle by lazy { tabler("M3 20l1.3 -3.9c-2.324 -3.437 -1.426 -7.872 2.1 -10.374c3.526 -2.501 8.59 -2.296 11.845 .48c3.255 2.777 3.695 7.266 1.029 10.501c-2.666 3.235 -7.615 4.215 -11.574 2.293l-4.7 1") }
@@ -280,6 +310,24 @@ private fun tabler(vararg paths: String): ImageVector {
 
 /** Builds a Lucide-style stroke icon — same format as Tabler (24x24, stroke 2, round). */
 private fun lucide(vararg paths: String): ImageVector = tabler(*paths)
+
+/** Builds a filled monochrome vector icon with transparent compound cutouts (`PathFillType.EvenOdd`). */
+private fun evenOddFilled(vararg paths: String): ImageVector {
+    return ImageVector.Builder(
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        paths.forEach { svgPath ->
+            addPath(
+                pathData = PathParser().parsePathString(svgPath).toNodes(),
+                pathFillType = PathFillType.EvenOdd,
+                fill = SolidColor(Color.Black)
+            )
+        }
+    }.build()
+}
 
 /** Builds a filled monochrome vector icon. */
 private fun filled(vararg paths: String): ImageVector {

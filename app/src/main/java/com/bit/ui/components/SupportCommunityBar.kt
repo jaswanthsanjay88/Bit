@@ -205,9 +205,9 @@ fun DonateBottomSheet(
                 isSavingQr = true
                 try {
                     UpiDonation.saveQrToGallery(context)
-                    Toast.makeText(context, "UPI QR saved to Pictures/BIT", Toast.LENGTH_SHORT).show()
+                    BitToastManager.showSuccess("Saved to Photos")
                 } catch (_: Exception) {
-                    Toast.makeText(context, "Failed to save QR image", Toast.LENGTH_SHORT).show()
+                    BitToastManager.showError("Failed to save QR image")
                 } finally {
                     isSavingQr = false
                 }

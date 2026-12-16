@@ -137,6 +137,8 @@ fun HomeDrawerScreen(
     onVaultManagerClick: () -> Unit,
     onStoreClick: () -> Unit,
     onWorkspaceClick: () -> Unit = {},
+    onOpenFilesClick: () -> Unit = onWorkspaceClick,
+    onOpenTerminalClick: () -> Unit = onWorkspaceClick,
     onAutomationsClick: () -> Unit = {},
     onNewChatClick: () -> Unit = {},
     searchFocusRequestTick: Int = 0,
@@ -496,6 +498,14 @@ fun HomeDrawerScreen(
             haptics.pop()
             onWorkspaceClick()
         },
+        onOpenFilesClick = {
+            haptics.pop()
+            onOpenFilesClick()
+        },
+        onOpenTerminalClick = {
+            haptics.pop()
+            onOpenTerminalClick()
+        },
         onVaultManagerClick = {
             haptics.pop()
             onVaultManagerClick()
@@ -557,6 +567,8 @@ internal fun HomeDrawerContent(
     onClearError: () -> Unit = {},
     onAutomationsClick: () -> Unit = {},
     onWorkspaceClick: () -> Unit = {},
+    onOpenFilesClick: () -> Unit = onWorkspaceClick,
+    onOpenTerminalClick: () -> Unit = onWorkspaceClick,
     onVaultManagerClick: () -> Unit = {},
     onStoreClick: () -> Unit = {},
     onSettingsClick: () -> Unit = {},
@@ -849,15 +861,21 @@ internal fun HomeDrawerContent(
                 ) {
                     if (appMode != AppMode.OFFLINE) {
                         DrawerToolButton(
-                            label = "Automations",
-                            icon = TnIcons.Clock,
-                            onClick = onAutomationsClick,
+                            label = "Files",
+                            icon = TnIcons.Folder,
+                            onClick = onOpenFilesClick,
                             modifier = Modifier.weight(1f)
                         )
                         DrawerToolButton(
-                            label = "Workspace",
+                            label = "Terminal",
                             icon = TnIcons.Terminal,
-                            onClick = onWorkspaceClick,
+                            onClick = onOpenTerminalClick,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DrawerToolButton(
+                            label = "Automations",
+                            icon = TnIcons.Clock,
+                            onClick = onAutomationsClick,
                             modifier = Modifier.weight(1f)
                         )
                     }

@@ -385,6 +385,14 @@ internal fun AssistantStreamingBubble(
         val parsedMessage = remember(cleanDisplayed) { parseThinkingTags(cleanDisplayed) }
         val streamingState = remember { com.bit.ui.components.markdown.StreamingMarkdownRenderState() }
 
+        LaunchedEffect(parsedMessage.actualContent.isNotEmpty()) {
+            if (parsedMessage.actualContent.isNotEmpty()) {
+                android.util.Log.w(
+                    "BIT_PERF",
+                    "PERF_UI_STREAMING_BUBBLE_SHOWN len=${parsedMessage.actualContent.length} preview='${parsedMessage.actualContent.take(24)}'"
+                )
+            }
+        }
         LaunchedEffect(parsedMessage.actualContent) {
             streamingState.offer(parsedMessage.actualContent, isStreaming = true)
         }

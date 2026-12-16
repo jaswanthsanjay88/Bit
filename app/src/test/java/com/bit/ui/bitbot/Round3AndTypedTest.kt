@@ -79,15 +79,14 @@ class Round3AndTypedTest {
         assertEquals("", AvatarStateMapper.truncateReadable("""{"query":"test"}""", 40))
 
         val initial = AvatarStateMapper.map(stream = null, isGenerating = true)
-        assertEquals(BitExpression.Waking, initial.expression)
-        assertEquals("Thinking…", initial.label)
+        assertEquals(BitExpression.Thinking, initial.expression)
+        assertEquals("Thinking", initial.label)
 
-        val streamStalled = AvatarStateMapper.map(
+        val streamActive = AvatarStateMapper.map(
             stream = MappedRunStream(persistentListOf(), null, null, null),
-            isGenerating = true,
-            stalledAfterSec = 15L
+            isGenerating = true
         )
-        assertEquals(AgentRunPhase.STALLED, streamStalled.phase)
-        assertEquals(BitExpression.Stalled, streamStalled.expression)
+        assertEquals(AgentRunPhase.THINKING, streamActive.phase)
+        assertEquals(BitExpression.Thinking, streamActive.expression)
     }
 }

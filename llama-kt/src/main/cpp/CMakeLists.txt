@@ -39,6 +39,11 @@ add_compile_options(
     -fomit-frame-pointer
     -ffunction-sections
     -fdata-sections
+    # Release-grade optimization for every configuration (including Debug):
+    # debug llama.cpp is unusable on-device. add_compile_options() wins over
+    # the NDK toolchain's per-config flag manipulation.
+    -O3
+    -DNDEBUG
 )
 add_compile_options($<$<NOT:$<CONFIG:Debug>>:-flto=thin>)
 
@@ -55,12 +60,12 @@ set(LLAMA_BUILD_TOOLS    OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_SERVER   OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_COMMON   ON  CACHE BOOL "" FORCE)
 set(LLAMA_OPENSSL        OFF CACHE BOOL "" FORCE)
-set(GGML_OPENMP          ON  CACHE BOOL "" FORCE)
+set(GGML_OPENMP          OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS    ON  CACHE BOOL "" FORCE)
 set(LLAMA_MULTIMODAL     ON  CACHE BOOL "" FORCE)
 set(GGML_CPU             ON  CACHE BOOL "" FORCE)
 set(GGML_LTO             OFF CACHE BOOL "" FORCE)
-set(GGML_CPU_REPACK      OFF CACHE BOOL "" FORCE)
+set(GGML_CPU_REPACK      ON  CACHE BOOL "" FORCE)
 
 # GPU backend — Vulkan only.
 # Headers and libvulkan.so are bundled in the NDK sysroot, so it builds
@@ -83,7 +88,9 @@ set(GGML_VULKAN          OFF CACHE BOOL "" FORCE)
 if(ANDROID_ABI STREQUAL "arm64-v8a")
     # KleidiAI dispatches dotprod/i8mm/SVE per-device at runtime.
     set(GGML_CPU_KLEIDIAI ON CACHE BOOL "" FORCE)
-    set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
+    # NOTE: GGML_CPU_ARM_ARCH must stay unset — it is a fatal error combined
+    # with GGML_CPU_ALL_VARIANTS=ON. The android_armv8.0_1..armv9.2_2 variants
+    # pick dotprod / MATMUL_INT8 (i8mm) / SVE at runtime via getauxval instead.
 else()
     set(GGML_CPU_KLEIDIAI OFF CACHE BOOL "" FORCE)
 endif()
@@ -195,6 +202,12 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${RAG_INGEST_DIR}
     ${TEXT_DIGEST_DIR}
 )
+
+# Tell gguf_lib.cpp that CPU backends are dynamic (.so variants) and must be
+# discovered with ggml_backend_load_all_from_path() at init time.
+if(GGML_BACKEND_DL)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE GGUF_BACKEND_DL=1)
+endif()
 
 # -Wno-cast-qual silences vendored stb_image / miniaudio warnings used by VLM.
 # -Wno-format silences the size_t/int64_t printf warnings in clip.cpp.

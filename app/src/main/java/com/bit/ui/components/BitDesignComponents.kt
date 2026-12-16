@@ -32,8 +32,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.bit.ui.icons.TnIcons
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -600,7 +604,10 @@ fun BitSearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     placeholder: String = "Search",
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    onFocusChanged: ((Boolean) -> Unit)? = null,
+    onClear: (() -> Unit)? = null
 ) {
     val scheme = MaterialTheme.colorScheme
     val isGlass = LocalDesignStyle.current == DesignStyle.LIQUID_GLASS
@@ -631,14 +638,34 @@ fun BitSearchField(
                         color = scheme.onSurfaceVariant
                     )
                 }
+                val fieldModifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                    .then(if (onFocusChanged != null) Modifier.onFocusChanged { onFocusChanged(it.isFocused) } else Modifier)
                 BasicTextField(
                     value = query,
                     onValueChange = onQueryChange,
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface),
                     cursorBrush = SolidColor(scheme.primary),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = fieldModifier
                 )
+            }
+            if (query.isNotEmpty() && onClear != null) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onClear),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = TnIcons.X,
+                        contentDescription = "Clear search",
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
             }
         }
     }

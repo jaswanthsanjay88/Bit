@@ -46,7 +46,7 @@ class PermissionModePolicyTest {
         val turboItemText = "Permission · ${ApprovalMode.TURBO.shortLabel}"
 
         assertEquals("Permission · Review", reviewItemText)
-        assertEquals("Permission · Default", defaultItemText)
+        assertEquals("Permission · Balanced", defaultItemText)
         assertEquals("Permission · Auto", autoItemText)
         assertEquals("Permission · Turbo", turboItemText)
     }

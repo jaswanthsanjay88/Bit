@@ -2,24 +2,29 @@ package com.bit.github
 
 import android.content.Context
 import android.util.Log
+import com.bit.workspace.JGitWorkspaceClient
 import com.bit.workspace.ProjectPaths
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.IOException
 import java.util.UUID
 
 /**
  * Manages cloning GitHub repositories into isolated project workspaces.
  *
  * Security Invariants:
- * 1. Storage check: Refuses clone if available space is less than 50MB.
- * 2. URL Sanitization: Clean origin URL (https://github.com/owner/repo.git), no tokens in URL or config.
- * 3. Transport Restrictions: Strictly blocks ext:: and file:: protocols.
- * 4. Transient Credential Helper: Injects token via temporary GIT_ASKPASS script, deleted immediately.
- * 5. Leak Prevention: Verifies .git/config contains no tokens or credentials.
- * 6. Cancellation Cleanup: Partial folders are completely deleted on cancellation or error.
+ * 1. Serialized clones via [cloneMutex] to prevent overlapping directory collisions.
+ * 2. Storage check: Refuses clone if available space is less than 50MB.
+ * 3. URL Sanitization: Clean origin URL (https://github.com/owner/repo.git), no tokens in CLI args or .git/config.
+ * 4. Transport Restrictions: Strictly blocks ext:: and file:: protocols.
+ * 5. Transient Credential Helper: Injects token via temporary 0700 GIT_ASKPASS script (deleted in finally).
+ * 6. Leak Prevention: Verifies .git/config contains no tokens or credentials.
+ * 7. Rootfs Fallback: Uses [JGitWorkspaceClient.cloneRepo] automatically when PRoot rootfs isn't installed.
+ * 8. Cancellation Cleanup: Partial folders are completely deleted in NonCancellable on cancellation or error.
  */
 class GitHubCloneManager(
     private val context: Context,
@@ -28,6 +33,7 @@ class GitHubCloneManager(
     companion object {
         private const val TAG = "GitHubCloneManager"
         const val MIN_FREE_DISK_BYTES = 50L * 1024L * 1024L // 50MB
+        private val cloneMutex = Mutex()
     }
 
     sealed class CloneResult {
@@ -42,14 +48,13 @@ class GitHubCloneManager(
         branch: String? = null,
         tokenOverride: String? = null,
         onProgress: (String) -> Unit = {}
-    ): CloneResult = withContext(Dispatchers.IO) {
+    ): CloneResult = cloneMutex.withLock { withContext(Dispatchers.IO) {
         val cleanUrl = try {
             parseGitHubRepoUrl(repoUrl)
         } catch (e: Exception) {
             return@withContext CloneResult.Error(e.message ?: "Invalid repository URL")
         }
 
-        // Validate folder name
         val existingNames = workspaceRoot.listFiles()
             ?.filter { it.isDirectory && !it.name.startsWith(".") }
             ?.map { it.name }
@@ -65,7 +70,6 @@ class GitHubCloneManager(
             return@withContext CloneResult.Error("Project folder '${folderName.trim()}' already exists")
         }
 
-        // Pre-flight storage check
         val freeBytes = workspaceRoot.freeSpace
         if (freeBytes < MIN_FREE_DISK_BYTES) {
             val freeMb = freeBytes / (1024 * 1024)
@@ -74,88 +78,107 @@ class GitHubCloneManager(
 
         onProgress("Preparing secure clone environment…")
 
-        // Retrieve valid access token if authenticated
         val token = tokenOverride ?: authManager.getValidAccessToken()
-        var askPassScript: File? = null
+        var askPassHostFile: File? = null
 
         val app = context.applicationContext as? com.bit.NVApplication
         val wsRepo = app?.workspaceRepository
         val rootName = workspaceRoot.parentFile?.name ?: "default"
         val wsManager = wsRepo?.manager
-
-        if (wsManager == null || !wsManager.hasRootfs(rootName)) {
-            return@withContext CloneResult.Error("Linux rootfs is not installed for this workspace. Open Linux Workspace and install the environment first to use git clone.")
-        }
+        var succeeded = false
 
         try {
+            if (wsManager == null || !wsManager.hasRootfs(rootName)) {
+                // Fallback to built-in JGit client so cloning works before Linux Workspace setup
+                onProgress("Cloning repository directly with JGit…")
+                val jgitRes = JGitWorkspaceClient.cloneRepo(cleanUrl, targetDir, token)
+                if (jgitRes.isFailure) {
+                    val err = jgitRes.exceptionOrNull()?.message ?: "JGit clone failed"
+                    return@withContext CloneResult.Error(redactGitHubSecrets(err))
+                }
+                succeeded = true
+                onProgress("Repository ready.")
+                return@withContext CloneResult.Success(targetDir, folderName.trim(), cleanUrl)
+            }
+
             onProgress("Cloning repository inside Linux Workspace…")
 
-            val gitUrlWithAuth = if (!token.isNullOrBlank()) {
-                cleanUrl.replace("https://", "https://x-access-token:$token@")
-            } else {
-                cleanUrl
+            // Write transient GIT_ASKPASS inside workspace temp folder so tokens never appear in CLI args
+            val askPassRel = ".bit_askpass_${UUID.randomUUID().toString().take(8)}.sh"
+            val askPassProotPath = "/workspace/$askPassRel"
+            val envPrefix = buildString {
+                append("GIT_TERMINAL_PROMPT=0 ")
+                if (!token.isNullOrBlank()) {
+                    askPassHostFile = File(workspaceRoot, askPassRel).apply {
+                        writeText(
+                            "#!/bin/sh\n" +
+                                "case \"\$1\" in\n" +
+                                "  *Username*) echo 'x-access-token' ;;\n" +
+                                "  *) printf '%s\\n' '${token.replace("'", "'\"'\"'")}' ;;\n" +
+                                "esac\n"
+                        )
+                        setExecutable(true, true)
+                    }
+                    append("GIT_ASKPASS='${askPassProotPath}' ")
+                }
             }
-            val branchArg = if (!branch.isNullOrBlank()) "-b ${branch.trim()}" else ""
-            val cloneCmd = "git -c protocol.ext.allow=never -c protocol.file.allow=never clone --depth 1 $branchArg '$gitUrlWithAuth' '${targetDir.name}'"
+            val branchArg = if (!branch.isNullOrBlank()) "-b '${branch.trim().replace("'", "'\"'\"'")}'" else ""
+            val cloneCmd = "${envPrefix}git -c protocol.ext.allow=never -c protocol.file.allow=never -c safe.directory='*' -c gc.auto=0 -c maintenance.auto=false clone --depth 1 $branchArg '${cleanUrl}' '${targetDir.name}'"
 
             val result = wsManager.executeCommand(
                 root = rootName,
                 command = cloneCmd,
                 cwd = "",
-                timeoutMillis = 180_000L
+                timeoutMillis = 300_000L
             )
 
-            // Immediately sanitize origin URL in git config so token is never persisted
-            if (result.exitCode == 0) {
-                val sanitizeCmd = "git -C '${targetDir.name}' remote set-url origin '$cleanUrl'"
-                wsManager.executeCommand(root = rootName, command = sanitizeCmd, cwd = "", timeoutMillis = 10_000L)
-            }
-
             if (result.exitCode != 0) {
-                targetDir.deleteRecursively()
                 val safeErr = redactGitHubSecrets(result.stderr.ifBlank { result.stdout }.trim())
                 return@withContext CloneResult.Error("Git clone failed (exit code ${result.exitCode}): $safeErr")
             }
 
-            // Post-clone verification: inspect .git/config
+            // Ensure clean origin URL & check .git/config has no leaked credentials
+            wsManager.executeCommand(
+                root = rootName,
+                command = "git -C '${targetDir.name}' -c safe.directory='*' remote set-url origin '$cleanUrl'",
+                cwd = "",
+                timeoutMillis = 10_000L
+            )
             val gitConfig = File(targetDir, ".git/config")
             if (gitConfig.exists()) {
                 val configText = gitConfig.readText()
                 if (configText.contains("ghp_") || configText.contains("ghu_") || configText.contains("ghr_") || configText.contains("@github.com")) {
-                    targetDir.deleteRecursively()
                     return@withContext CloneResult.Error("Security violation: Token was detected in .git/config. Clone aborted and removed.")
                 }
             }
 
-            // Set safe default author if authenticated
             val login = authManager.state.value.login
             if (!login.isNullOrBlank()) {
                 val noreplyEmail = "$login@users.noreply.github.com"
                 wsManager.executeCommand(
                     root = rootName,
-                    command = "git -C '${targetDir.name}' config user.name '$login' && git -C '${targetDir.name}' config user.email '$noreplyEmail'",
+                    command = "git -C '${targetDir.name}' -c safe.directory='*' config user.name '$login' && git -C '${targetDir.name}' -c safe.directory='*' config user.email '$noreplyEmail'",
                     cwd = "",
                     timeoutMillis = 5_000L
                 )
             }
 
+            succeeded = true
             onProgress("Repository ready.")
             CloneResult.Success(targetDir, folderName.trim(), cleanUrl)
 
         } catch (e: CancellationException) {
-            targetDir.deleteRecursively()
             throw e
         } catch (e: Exception) {
-            targetDir.deleteRecursively()
             Log.e(TAG, "Clone error: ${e.message}", e)
             CloneResult.Error(redactGitHubSecrets(e.message ?: "Failed to clone repository"))
         } finally {
-            // Guarantee removal of transient askpass credential script
-            askPassScript?.let { script ->
-                try {
-                    if (script.exists()) script.delete()
-                } catch (_: Exception) {}
+            withContext(NonCancellable) {
+                askPassHostFile?.let { script -> runCatching { if (script.exists()) script.delete() } }
+                if (!succeeded && targetDir.exists()) {
+                    runCatching { targetDir.deleteRecursively() }
+                }
             }
         }
-    }
+    } }
 }

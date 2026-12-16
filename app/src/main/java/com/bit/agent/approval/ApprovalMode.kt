@@ -9,24 +9,24 @@ enum class ApprovalMode(
     val description: String
 ) {
     REQUEST_REVIEW(
-        title = "Review Every Action",
+        title = "Request Review",
         shortLabel = "Review",
-        description = "Require explicit approval for every tool call, including file reads."
+        description = "Ask before editing files, running commands, or touching sensitive actions."
     ),
     DEFAULT(
-        title = "Standard Safety",
-        shortLabel = "Default",
-        description = "Reads run automatically. File writes and shell commands ask for confirmation."
+        title = "Ask on Edits & Commands",
+        shortLabel = "Balanced",
+        description = "Read files freely; ask first before editing files or running shell commands."
     ),
     AUTO(
-        title = "Automatic Execution",
+        title = "Auto",
         shortLabel = "Auto",
-        description = "Runs automatically unless blocked by safety rules. Package installs and deletes still ask."
+        description = "Handle routine steps automatically and ask only before risky changes or installs."
     ),
     TURBO(
-        title = "Turbo (No Approvals)",
+        title = "Turbo",
         shortLabel = "Turbo",
-        description = "No approvals and no sandbox restrictions. Requires fingerprint verification to enable."
+        description = "Run commands and edits right away without asking. Requires fingerprint to enable."
     );
 
     companion object {

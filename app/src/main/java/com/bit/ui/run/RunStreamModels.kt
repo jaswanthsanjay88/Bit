@@ -295,13 +295,6 @@ sealed interface RunStreamItem {
         val hasUndoSnapshot: Boolean = false
     ) : RunStreamItem
 
-    @Immutable
-    data class Stalled(
-        override val id: String,
-        val stepLabel: String,
-        val stalledForSec: Long
-    ) : RunStreamItem
-
     enum class ApprovalStatus { WAITING, ALLOWED, DENIED, EXPIRED }
 
     @Immutable
@@ -371,12 +364,6 @@ sealed interface LiveActivity {
     data class Waiting(
         val approvalId: String,
         val label: String = "Needs your approval ↑"
-    ) : LiveActivity
-
-    @Immutable
-    data class Stalled(
-        val stepLabel: String,
-        val stalledForSec: Long
     ) : LiveActivity
 
     @Immutable

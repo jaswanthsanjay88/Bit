@@ -1,10 +1,5 @@
 package com.bit.skills
 
-/**
- * Ported & unified from AndroidHarness: SlashCommands.
- * Pure slash-command dispatcher aligning built-in harness commands and Agent Skills,
- * plus composer menu query detection and tap-pick resolution.
- */
 object SlashCommandResolver {
 
     enum class Kind {
@@ -95,6 +90,9 @@ Create a detailed implementation plan before writing or modifying code:
     fun isSideQuestion(input: String): Boolean =
         input.trim().split(Regex("""\s+"""), limit = 2)[0].equals(SIDE_COMMAND, ignoreCase = true)
 
+    private val SLASH_COMMAND_TOKEN = Regex("""^/[A-Za-z0-9_:-]{1,40}$""")
+    private val SLASH_TYPING_CHARS = Regex("""^[A-Za-z0-9_:-]*$""")
+
     fun menuQuery(text: String, cursor: Int = text.length): MenuQuery? {
         if (text.isBlank()) return null
         val safeCursor = cursor.coerceIn(0, text.length)
@@ -103,6 +101,7 @@ Create a detailed implementation plan before writing or modifying code:
             val firstWs = trimmedStart.indexOfFirst { it.isWhitespace() }
             if (firstWs >= 0 && safeCursor > (text.length - trimmedStart.length + firstWs)) {
                 val cmd = trimmedStart.substring(0, firstWs).lowercase()
+                if (!SLASH_COMMAND_TOKEN.matches(cmd)) return null
                 val args = trimmedStart.substring(firstWs + 1).trim()
                 return MenuQuery.Arguments(cmd, args)
             }
@@ -112,7 +111,10 @@ Create a detailed implementation plan before writing or modifying code:
         if (lastSlash < 0) return null
         if (lastSlash > 0 && !beforeCursor[lastSlash - 1].isWhitespace()) return null
         val afterSlash = beforeCursor.substring(lastSlash + 1)
-        if (afterSlash.any { it.isWhitespace() }) return null
+        if (!SLASH_TYPING_CHARS.matches(afterSlash)) return null
+        if (safeCursor < text.length && !text[safeCursor].isWhitespace() && !SLASH_TYPING_CHARS.matches(text[safeCursor].toString())) {
+            return null
+        }
         return MenuQuery.Typing(
             query = afterSlash.lowercase(),
             start = lastSlash,

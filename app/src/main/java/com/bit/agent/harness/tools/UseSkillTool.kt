@@ -74,7 +74,8 @@ class UseSkillTool(
             val skillName = args.optString("name").trim().lowercase()
             if (skillName.isNotEmpty()) {
                 val manager = skillManager ?: context?.let { com.bit.skills.SkillManager.getInstance(it) }
-                val matched = manager?.findSkill(skillName)
+                val (projRoot, wsRoot) = resolveSkillWorkspaceRoots(context)
+                val matched = manager?.findSkill(skillName, projRoot, wsRoot)
                 if (matched?.isExecutable == true && !matched.scriptPath.isNullOrBlank()) {
                     return true
                 }
@@ -98,7 +99,8 @@ class UseSkillTool(
             }
 
             val manager = skillManager ?: context?.let { com.bit.skills.SkillManager.getInstance(it) }
-            val matchedSkill = manager?.findSkill(skillName)
+            val (projRoot, wsRoot) = resolveSkillWorkspaceRoots(context)
+            val matchedSkill = manager?.findSkill(skillName, projRoot, wsRoot)
 
             val command = args.optString("command", "").trim()
             val script = args.optString("script", "").trim().ifBlank {
@@ -206,11 +208,44 @@ class UseSkillTool(
                 }
             }
 
-            val rawName = args.optString("name").trim()
-            val cleanName = rawName.removePrefix("/").removePrefix("skills/")
-            val deviceSkillsDir = context?.filesDir?.resolve("skills")
+            val rawName = args.optString("name").trim().replace('\\', '/')
+            val cleanName = rawName.trimStart('/')
+                .removePrefix("root/.agent/skills/")
+                .removePrefix(".agent/skills/")
+                .removePrefix("skills/")
+                .removePrefix("ws-skill-")
+                .removePrefix("workspace-")
+                .removePrefix("skill-")
+                .trim('/')
+            val deviceSkillsDir = (WorkspaceToolContext.currentAppFilesDir() ?: context?.filesDir)?.resolve("skills")
 
             fun tryReadFromDisk(path: String): String? {
+                matchedSkill?.scriptPath?.takeIf { it.isNotBlank() }?.let { sp ->
+                    val base = File(sp)
+                    if (base.isDirectory) {
+                        val candidate = if (path == cleanName || path == "$cleanName/SKILL.md") {
+                            base.resolve("SKILL.md").takeIf { it.isFile } ?: base.resolve("skill.md")
+                        } else {
+                            base.resolve(path.removePrefix("$cleanName/"))
+                        }
+                        if (candidate.exists() && candidate.isFile) return runCatching { candidate.readText() }.getOrNull()
+                    }
+                }
+                mgrResolveDir(manager, cleanName, projRoot, wsRoot)?.let { dir ->
+                    val candidate = if (path == cleanName || path == "$cleanName/SKILL.md") {
+                        dir.resolve("SKILL.md").takeIf { it.isFile } ?: dir.resolve("skill.md")
+                    } else {
+                        dir.resolve(path.removePrefix("$cleanName/"))
+                    }
+                    if (candidate.exists() && candidate.isFile) return runCatching { candidate.readText() }.getOrNull()
+                }
+                val wsCandidates = listOf(".agent/skills", ".agents/skills", ".claude/skills", ".bit/skills", ".harness/skills")
+                for (root in listOfNotNull(projRoot, wsRoot)) {
+                    for (rel in wsCandidates) {
+                        val file = java.io.File(root, "$rel/$path")
+                        if (file.exists() && file.isFile) return runCatching { file.readText() }.getOrNull()
+                    }
+                }
                 if (deviceSkillsDir == null) return null
                 val file = deviceSkillsDir.resolve(path)
                 return if (file.exists() && file.isFile) file.readText() else null
@@ -294,6 +329,13 @@ class UseSkillTool(
             )
         }
     }
+
+    private fun mgrResolveDir(
+        manager: com.bit.skills.SkillManager?,
+        slug: String,
+        projRoot: File?,
+        wsRoot: File?
+    ): File? = manager?.resolveSkillDirectory(slug, projRoot, wsRoot)
 
     private fun formatScriptExecution(scriptPath: String, args: String): String {
         val cleanScript = scriptPath.trim()

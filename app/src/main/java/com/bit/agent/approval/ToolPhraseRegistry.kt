@@ -108,6 +108,52 @@ object ToolPhraseRegistry {
                     canAlwaysAllowProject = false
                 )
             }
+            norm == "reminder_set" -> {
+                val reminderText = extractArg(json, "text", "message", "title")
+                val whenStr = extractArg(json, "in_minutes").takeIf { it.isNotBlank() }?.let { "in ${it}m" }
+                    ?: listOfNotNull(extractArg(json, "day").takeIf { it.isNotBlank() }, extractArg(json, "time").takeIf { it.isNotBlank() }).joinToString(" at ")
+                ToolPhrase(
+                    question = "Set device reminder?",
+                    target = listOf(reminderText, whenStr).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { rawArgs.take(80) },
+                    riskTier = ApprovalRiskTier.LOW,
+                    destructiveVerb = "Set reminder",
+                    canAlwaysAllowProject = false
+                )
+            }
+            norm == "reminder_cancel" -> {
+                val id = extractArg(json, "id")
+                ToolPhrase(
+                    question = "Cancel reminder?",
+                    target = if (id.isNotBlank()) "ID: $id" else rawArgs.take(80),
+                    riskTier = ApprovalRiskTier.LOW,
+                    destructiveVerb = "Cancel reminder",
+                    canAlwaysAllowProject = false
+                )
+            }
+            norm == "alarm_set" -> {
+                val time = extractArg(json, "time")
+                val label = extractArg(json, "label")
+                ToolPhrase(
+                    question = "Set Clock alarm?",
+                    target = listOf(time, label).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { rawArgs.take(80) },
+                    riskTier = ApprovalRiskTier.LOW,
+                    destructiveVerb = "Set alarm",
+                    canAlwaysAllowProject = false
+                )
+            }
+            norm == "timer_set" -> {
+                val mins = json?.optInt("minutes", 0) ?: 0
+                val secs = json?.optInt("seconds", 0) ?: 0
+                val label = extractArg(json, "label")
+                val dur = listOfNotNull(mins.takeIf { it > 0 }?.let { "${it}m" }, secs.takeIf { it > 0 }?.let { "${it}s" }).joinToString(" ")
+                ToolPhrase(
+                    question = "Start Clock timer?",
+                    target = listOf(dur, label).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { rawArgs.take(80) },
+                    riskTier = ApprovalRiskTier.LOW,
+                    destructiveVerb = "Start timer",
+                    canAlwaysAllowProject = false
+                )
+            }
             norm.contains("read") || norm.contains("list") || norm.contains("grep") || norm.contains("glob") -> {
                 ToolPhrase(
                     question = if (shortPath.isNotBlank()) "Read $shortPath?" else "Read files in workspace?",

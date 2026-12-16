@@ -114,6 +114,10 @@ class WorkspaceRepository @Inject constructor(
                     me.rerere.workspace.WorkspaceBindMount(
                         source = skillsDir,
                         target = "/skills"
+                    ),
+                    me.rerere.workspace.WorkspaceBindMount(
+                        source = skillsDir,
+                        target = "/root/.agent/skills"
                     )
                 )
             )

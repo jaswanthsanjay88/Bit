@@ -82,7 +82,7 @@ class PromptArchitectureAndLifecycleTest {
         val skillViewTool = SkillViewTool()
 
         // 1. Size cap test
-        val longContent = "A".repeat(5000)
+        val longContent = "A".repeat(SkillViewTool.MAX_SKILL_VIEW_CHARS + 1000)
         val dummySkill = Skill(
             id = "test-long",
             name = "long-skill",
@@ -91,10 +91,10 @@ class PromptArchitectureAndLifecycleTest {
             skillType = SkillType.INSTRUCTIONAL
         )
         val cappedResult = if (dummySkill.instructions.length > SkillViewTool.MAX_SKILL_VIEW_CHARS) {
-            dummySkill.instructions.take(SkillViewTool.MAX_SKILL_VIEW_CHARS - 100) + "\n\n... [Content truncated at 4000 char limit]"
+            dummySkill.instructions.take(SkillViewTool.MAX_SKILL_VIEW_CHARS - 100) + "\n\n... [Content truncated at ${SkillViewTool.MAX_SKILL_VIEW_CHARS} char limit]"
         } else dummySkill.instructions
 
-        assertTrue("Skill view content must not exceed 4000 chars", cappedResult.length <= SkillViewTool.MAX_SKILL_VIEW_CHARS)
+        assertTrue("Skill view content must not exceed MAX_SKILL_VIEW_CHARS", cappedResult.length <= SkillViewTool.MAX_SKILL_VIEW_CHARS)
         assertTrue("Should include truncation notice", cappedResult.contains("Content truncated"))
 
         // 2. Escalation neutralization test

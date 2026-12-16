@@ -34,13 +34,19 @@ fun WorkspaceHostScreen(
     var isEditingWorkspaceFile by remember { mutableStateOf(false) }
 
     val context = androidx.compose.ui.platform.LocalContext.current
-    androidx.compose.runtime.LaunchedEffect(initialWorkspaceId, openTerminalDirectly) {
-        if (openTerminalDirectly && !initialWorkspaceId.isNullOrBlank()) {
-            val app = context.applicationContext as? com.bit.NVApplication
-            val ws = app?.workspaceRepository?.dao?.getById(initialWorkspaceId)
-            if (ws != null) {
-                terminalWorkspace = ws
-            }
+    androidx.compose.runtime.LaunchedEffect(initialWorkspaceId, initialTab, openTerminalDirectly) {
+        val app = context.applicationContext as? com.bit.NVApplication
+        val repo = app?.workspaceRepository ?: return@LaunchedEffect
+        val resolveTarget = suspend {
+            val all = repo.getAll()
+            (!initialWorkspaceId.isNullOrBlank()).let { hasId ->
+                if (hasId) repo.dao.getById(initialWorkspaceId!!) ?: all.firstOrNull() else all.firstOrNull()
+            } ?: repo.create("Main Workspace")
+        }
+        if (openTerminalDirectly) {
+            terminalWorkspace = resolveTarget()
+        } else if (detailWorkspaceId.isNullOrBlank() && initialTab != 0) {
+            detailWorkspaceId = resolveTarget().id
         }
     }
 

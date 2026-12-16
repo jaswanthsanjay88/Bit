@@ -128,7 +128,7 @@ internal fun TopBar(
 
     val approvalMode by (chatViewModel?.approvalMode ?: MutableStateFlow(com.bit.agent.approval.ApprovalMode.DEFAULT)).collectAsStateWithLifecycle()
     val appMode by (chatViewModel?.appMode ?: MutableStateFlow(com.bit.data.AppMode.BOTH)).collectAsStateWithLifecycle(com.bit.data.AppMode.BOTH)
-    val isOfflineOnly = appMode == com.bit.data.AppMode.OFFLINE
+    val isOfflineOnly = com.bit.local.AppRuntimeModePolicy.isOfflineOnly(appMode)
     val planMode by (chatViewModel?.planModeEnabled ?: MutableStateFlow(false)).collectAsStateWithLifecycle()
     val dualPlanning by (chatViewModel?.dualPlanningEnabled ?: MutableStateFlow(false)).collectAsStateWithLifecycle()
     val thinkingEnabled by (chatViewModel?.thinkingModeEnabled ?: MutableStateFlow(true)).collectAsStateWithLifecycle()
@@ -137,11 +137,13 @@ internal fun TopBar(
     val activeModelId by ActiveModelSession.currentModelId.collectAsStateWithLifecycle()
     val activeProviderType by ActiveModelSession.currentModelType.collectAsStateWithLifecycle()
     val isNetworkOnline = rememberOnlineConnectivity(context)
-    val isModelReady = when {
-        ggufLoaded -> true
-        activeProviderType == ProviderType.API -> !isOfflineOnly && isNetworkOnline && activeModelId.isNotBlank()
-        else -> !isOfflineOnly && activeModelId.isNotBlank()
-    }
+    val isModelReady = com.bit.local.AppRuntimeModePolicy.isModelReady(
+        mode = appMode,
+        isLocalModelLoaded = ggufLoaded,
+        providerType = activeProviderType,
+        isNetworkOnline = isNetworkOnline,
+        activeModelId = activeModelId
+    )
     val currentProjectId by (chatViewModel?.currentProjectId ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
     val currentWorkspaceId by (chatViewModel?.currentWorkspaceId ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
     val rawChatTitle by (chatViewModel?.currentChatTitle ?: MutableStateFlow<String?>(null)).collectAsStateWithLifecycle()
@@ -299,19 +301,7 @@ internal fun TopBar(
                             val hasOpenProject = !currentProjectId.isNullOrBlank() || !currentWorkspaceId.isNullOrBlank()
 
                             ExpressiveDropdownMenuItem(
-                                text = {
-                                    androidx.compose.foundation.layout.Column {
-                                        Text("Files")
-                                        if (!hasOpenProject) {
-                                            Text(
-                                                text = "Open a project first",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = scheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                },
-                                enabled = hasOpenProject,
+                                text = { Text("Files") },
                                 leadingIcon = {
                                     Icon(
                                         painterResource(R.drawable.ic_chat_folder),
@@ -327,19 +317,7 @@ internal fun TopBar(
                             )
 
                             ExpressiveDropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text("Terminal")
-                                        if (!hasOpenProject) {
-                                            Text(
-                                                text = "Open a project first",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                },
-                                enabled = hasOpenProject,
+                                text = { Text("Terminal") },
                                 leadingIcon = {
                                     Icon(Icons.Outlined.Terminal, contentDescription = null, modifier = Modifier.size(20.dp))
                                 },
@@ -504,34 +482,28 @@ private fun SessionTitleHeader(
                             }
                         )
                 ) {
-                    val headerPhase = bit?.phase ?: com.bit.ui.bitbot.AgentPhase.Idle
-                    val headerAvatarState = bit?.avatarState() ?: com.bit.ui.bitbot.AvatarState.Idle
-                    val headerExpression = bit?.expression() ?: headerPhase.mood.expression
-                    val isHeaderBusy = headerAvatarState != com.bit.ui.bitbot.AvatarState.Idle
+                    // Top mascot stays calm and grounded with cute idle blinks while the reply row carries live thinking/searching animations.
                     com.bit.ui.bitbot.CustomizableBitAvatar(
-                        expression = headerExpression,
-                        avatarState = headerAvatarState,
-                        staticBlinkOnly = !isHeaderBusy,
+                        expression = com.bit.ui.bitbot.BitExpression.Happy,
+                        avatarState = com.bit.ui.bitbot.AvatarState.Idle,
+                        staticBlinkOnly = true,
                         size = 28.dp,
                         contentDescription = "BIT avatar"
                     )
-                    // Round 3: do not draw presence dot over Thinking dots; keep fixed 28dp slot so title never shifts
-                    if (headerAvatarState != com.bit.ui.bitbot.AvatarState.Thinking) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(scheme.surface)
+                    ) {
                         Box(
-                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .size(12.dp)
+                                .size(8.dp)
                                 .clip(CircleShape)
-                                .background(scheme.surface)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isModelReady) ext.positive else scheme.outline)
-                            )
-                        }
+                                .background(if (isModelReady) ext.positive else scheme.outline)
+                        )
                     }
                 }
             }

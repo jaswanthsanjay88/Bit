@@ -89,8 +89,8 @@ object DeviceTuner {
         // ── Batch size ──
         val batchCap = when (mode) {
             PerformanceMode.PERFORMANCE -> 512
-            PerformanceMode.BALANCED -> 512
-            PerformanceMode.POWER_SAVING -> 256
+            PerformanceMode.BALANCED -> 256
+            PerformanceMode.POWER_SAVING -> 128
         }
         val rawBatch = (ramAfterModelMB / 4).coerceIn(64, batchCap)
         val batchSize = (rawBatch / 64) * 64
@@ -103,15 +103,15 @@ object DeviceTuner {
             else -> 9              // Q8_0
         }
 
-        // Never use mlock on Android: mmap provides instant loading (<100ms) and
-        // avoids forcing the kernel to fault in GBs of pages or freezing memory.
+        // With GGML_CPU_REPACK enabled on mobile, LLAMA_LOAD_MODE_NONE avoids synchronous
+        // 4KB mmap page-fault thrashing while repacking tensors into CPU_REPACK buffers.
         val useMlock = false
 
         return GgufLoadingParams(
             threads = threads,
             ctxSize = ctxSize,
             batchSize = batchSize,
-            useMmap = true,
+            useMmap = false,
             useMlock = useMlock,
             flashAttn = true,
             cacheTypeK = cacheType,

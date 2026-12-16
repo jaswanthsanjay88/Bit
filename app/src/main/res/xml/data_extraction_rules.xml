@@ -2,14 +2,21 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="file" path="datastore" />
         <exclude domain="file" path="vault" />
         <exclude domain="file" path="models" />
         <exclude domain="file" path="ums" />
-        <exclude domain="sharedpref" path="bit_github_keystore.xml" />
+        <exclude domain="file" path="workspaces" />
+        <exclude domain="file" path="mcp-servers" />
+        <exclude domain="file" path="skills" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="file" path="datastore" />
         <exclude domain="file" path="vault" />
-        <exclude domain="sharedpref" path="bit_github_keystore.xml" />
+        <exclude domain="file" path="workspaces" />
+        <exclude domain="file" path="mcp-servers" />
     </device-transfer>
 </data-extraction-rules>

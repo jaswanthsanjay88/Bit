@@ -28,76 +28,74 @@ import com.kyant.backdrop.shadow.Shadow
  */
 @Composable
 fun Modifier.bitLiquidGlass(
-    backdrop: Backdrop?,
+    backdrop: Backdrop? = LocalBackdrop.current,
     shape: CornerBasedShape,
     isDark: Boolean,
     surfaceColor: Color = MaterialTheme.colorScheme.surface,
     outlineColor: Color = MaterialTheme.colorScheme.onSurface,
     reduceMotion: Boolean = false,
     surfaceAlpha: Float? = null,
-    blurRadiusDp: Float = 18f,
-    refractionDp: Float = 10f,
+    blurRadiusDp: Float = 6f,
+    refractionDp: Float = 14f,
+    refractionAmountDp: Float = 28f,
     enableLens: Boolean = true
 ): Modifier {
     val isAmoled = LocalAmoledMode.current
     val effectiveMode = resolveEffectiveGlassMode()
-    val effectiveOff = backdrop == null || effectiveMode == GlassEffectMode.OFF || reduceMotion
+    val effectiveOff = backdrop == null ||
+        effectiveMode == GlassEffectMode.OFF ||
+        reduceMotion ||
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
 
-    if (effectiveOff || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+    if (effectiveOff) {
+        val fallbackAlpha = when {
+            isAmoled -> LiquidGlassTokens.FallbackAlphaAmoled
+            isDark -> LiquidGlassTokens.FallbackAlphaDark
+            else -> LiquidGlassTokens.FallbackAlphaLight
+        }
         val opaqueBg = if (isAmoled) {
-            MaterialTheme.colorScheme.surfaceContainerLow
+            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = fallbackAlpha)
         } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = fallbackAlpha)
         }
         return this
             .clip(shape)
             .background(opaqueBg, shape)
-            .border(1.dp, outlineColor.copy(alpha = 0.22f), shape)
+            .border(0.5.dp, outlineColor.copy(alpha = if (isDark) 0.14f else 0.09f), shape)
     }
 
     val resolvedAlpha = surfaceAlpha ?: when {
-        effectiveMode == GlassEffectMode.REDUCED && isAmoled -> 0.56f
-        effectiveMode == GlassEffectMode.REDUCED && isDark -> 0.64f
-        effectiveMode == GlassEffectMode.REDUCED -> 0.74f
+        effectiveMode == GlassEffectMode.REDUCED && isAmoled -> 0.28f
+        effectiveMode == GlassEffectMode.REDUCED && isDark -> 0.24f
+        effectiveMode == GlassEffectMode.REDUCED -> 0.56f
         isAmoled -> LiquidGlassTokens.TintAlphaAmoled
         isDark -> LiquidGlassTokens.TintAlphaDark
         else -> LiquidGlassTokens.TintAlphaLight
     }
 
-    val tint = surfaceColor.copy(alpha = resolvedAlpha)
-    val rimBrush = Brush.linearGradient(
-        colors = listOf(
-            outlineColor.copy(alpha = LiquidGlassTokens.RimHighlightAlphaStart),
-            outlineColor.copy(alpha = LiquidGlassTokens.RimHighlightAlphaEnd)
-        ),
-        start = Offset.Zero,
-        end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
-    )
-    val shouldUseLens = enableLens &&
-        effectiveMode == GlassEffectMode.ON &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val glassBase = if (isDark) Color.White else surfaceColor
+    val tint = glassBase.copy(alpha = resolvedAlpha)
+    val shouldUseLens = enableLens && effectiveMode == GlassEffectMode.ON
 
-    return this
-        .drawBackdrop(
-            backdrop = backdrop,
-            shape = { shape },
-            effects = {
-                vibrancy()
-                blur(blurRadiusDp.dp.toPx())
-                if (shouldUseLens) {
-                    lens(
-                        refractionHeight = refractionDp.dp.toPx(),
-                        refractionAmount = (refractionDp * 1.15f).dp.toPx(),
-                        depthEffect = true,
-                        chromaticAberration = true
-                    )
-                }
-            },
-            highlight = { Highlight.Default },
-            shadow = { if (isDark) null else Shadow.Default },
-            onDrawSurface = {
-                drawRect(color = tint, size = size)
+    return this.drawBackdrop(
+        backdrop = backdrop,
+        shape = { shape },
+        effects = {
+            vibrancy()
+            blur(blurRadiusDp.dp.toPx())
+            if (shouldUseLens) {
+                lens(
+                    refractionHeight = refractionDp.dp.toPx(),
+                    refractionAmount = refractionAmountDp.dp.toPx(),
+                    depthEffect = true,
+                    chromaticAberration = true
+                )
             }
-        )
-        .border(1.dp, rimBrush, shape)
+        },
+        highlight = { Highlight.Default },
+        shadow = { Shadow.Default },
+        onDrawSurface = {
+            drawRect(color = tint, size = size)
+        }
+    )
 }

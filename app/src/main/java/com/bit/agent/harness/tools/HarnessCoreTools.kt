@@ -20,12 +20,14 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.bit.agent.approval.ApprovalMode
+import com.bit.agent.approval.ShellSafetyPolicy
 import com.bit.agent.harness.coding.Diff
 import com.bit.agent.harness.coding.FileReadTracker
 import com.bit.agent.harness.coding.FuzzyEdit
 import com.bit.agent.harness.coding.SessionChangesTracker
 import com.bit.agent.harness.coding.ShadowGitManager
 import com.bit.agent.harness.model.ToolObservation
+import com.bit.agent.harness.util.NpmOnSharedStorage
 import com.bit.api.ToolDefinition
 import com.bit.api.ToolFunction
 import com.bit.api.ToolParameters
@@ -105,7 +107,7 @@ class ReadFileTool(
             val wsRoot = rootOverride ?: getActiveWorkspaceRoot(context)
                 ?: return ToolObservation.error("Workspace unavailable", "Workspace directory could not be resolved.")
 
-            val target = safeResolveWorkspacePath(wsRoot, path)
+            val target = resolveReadOnlyWorkspaceOrSkillPath(context, wsRoot, path)
             if (!target.exists() || !target.isFile) {
                 return ToolObservation.error("File not found: $path", "Verify path with list_dir.")
             }
@@ -874,14 +876,14 @@ class ListDirTool(
             val wsRoot = rootOverride ?: getActiveWorkspaceRoot(context)
                 ?: return ToolObservation.error("Workspace unavailable", "Workspace directory could not be resolved.")
 
-            val targetDir = if (relPath.isBlank()) wsRoot else safeResolveWorkspacePath(wsRoot, relPath)
+            val targetDir = if (relPath.isBlank()) wsRoot else resolveReadOnlyWorkspaceOrSkillPath(context, wsRoot, relPath)
             if (!targetDir.exists() || !targetDir.isDirectory) {
                 return ToolObservation.error("Directory not found: $relPath", "Verify path with list_dir on root.")
             }
 
             val items = mutableListOf<String>()
             targetDir.walkTopDown().maxDepth(depth).filter { f ->
-                val p = f.relativeTo(wsRoot).path.replace('\\', '/')
+                val p = f.relativeTo(targetDir).path.replace('\\', '/')
                 !p.startsWith(".git") &&
                 !p.startsWith(".bit") &&
                 !p.contains("node_modules") &&
@@ -967,7 +969,7 @@ class SearchFilesTool(
             val wsRoot = rootOverride ?: getActiveWorkspaceRoot(context)
                 ?: return ToolObservation.error("Workspace unavailable", "Workspace directory could not be resolved.")
 
-            val searchBase = if (subPath.isBlank()) wsRoot else safeResolveWorkspacePath(wsRoot, subPath)
+            val searchBase = if (subPath.isBlank()) wsRoot else resolveReadOnlyWorkspaceOrSkillPath(context, wsRoot, subPath)
             if (!searchBase.exists()) return ToolObservation.error("Directory not found: $subPath", "Verify search base.")
 
             val rgOutcome = WorkspaceRipgrep.glob(
@@ -992,9 +994,10 @@ class SearchFilesTool(
 
             val matcher = FileSystems.getDefault().getPathMatcher("glob:$pattern")
             val matches = mutableListOf<String>()
+            val relBase = if (searchBase.canonicalPath.startsWith(wsRoot.canonicalPath)) wsRoot else searchBase
 
             searchBase.walkTopDown().filter { f ->
-                val p = f.relativeTo(wsRoot).path.replace('\\', '/')
+                val p = f.relativeTo(relBase).path.replace('\\', '/')
                 f.isFile &&
                 !p.startsWith(".git") &&
                 !p.startsWith(".bit") &&
@@ -1003,9 +1006,9 @@ class SearchFilesTool(
                 !p.contains("/.gradle/")
             }.forEach { file ->
                 if (matches.size >= 60) return@forEach
-                val relPath = file.relativeTo(wsRoot).toPath()
+                val relPath = file.relativeTo(relBase).toPath()
                 if (matcher.matches(relPath) || matcher.matches(file.toPath().fileName)) {
-                    matches.add(file.relativeTo(wsRoot).path.replace('\\', '/'))
+                    matches.add(file.relativeTo(relBase).path.replace('\\', '/'))
                 }
             }
 
@@ -1086,7 +1089,7 @@ class GrepTool(
             val wsRoot = rootOverride ?: getActiveWorkspaceRoot(context)
                 ?: return ToolObservation.error("Workspace unavailable", "Workspace directory could not be resolved.")
 
-            val searchBase = if (subPath.isBlank()) wsRoot else safeResolveWorkspacePath(wsRoot, subPath)
+            val searchBase = if (subPath.isBlank()) wsRoot else resolveReadOnlyWorkspaceOrSkillPath(context, wsRoot, subPath)
             if (!searchBase.exists()) return ToolObservation.error("Directory not found: $subPath", "Verify search base.")
 
             val rgOutcome = WorkspaceRipgrep.grep(
@@ -1114,9 +1117,10 @@ class GrepTool(
 
             val regex = if (caseSensitive) Regex(query) else Regex(query, RegexOption.IGNORE_CASE)
             val matches = mutableListOf<String>()
+            val relBase = if (searchBase.canonicalPath.startsWith(wsRoot.canonicalPath)) wsRoot else searchBase
 
             searchBase.walkTopDown().filter { f ->
-                val p = f.relativeTo(wsRoot).path.replace('\\', '/')
+                val p = f.relativeTo(relBase).path.replace('\\', '/')
                 f.isFile &&
                 (filePat.isBlank() || f.extension.lowercase() == filePat || f.name.contains(filePat)) &&
                 !p.startsWith(".git") &&
@@ -1126,7 +1130,7 @@ class GrepTool(
                 !p.contains("/.gradle/")
             }.forEach { file ->
                 if (matches.size >= maxResults) return@forEach
-                val rel = file.relativeTo(wsRoot).path.replace('\\', '/')
+                val rel = file.relativeTo(relBase).path.replace('\\', '/')
                 file.useLines { lines ->
                     lines.forEachIndexed { idx, line ->
                         if (matches.size >= maxResults) return@useLines
@@ -1384,10 +1388,12 @@ class ShellTool(
         type = "function",
         function = ToolFunction(
             name = NAME,
-            description = "Execute a shell command inside the workspace environment (Linux PRoot or host). Requires authorization.",
+            description = "Execute a shell command inside the workspace environment (Linux PRoot or host). Supports optional relative cwd and timeout_seconds (1..600, default 120).",
             parameters = ToolParameters(
                 properties = mapOf(
-                    "command" to ToolProperty(type = "string", description = "The shell command line string to execute")
+                    "command" to ToolProperty(type = "string", description = "The shell command line string to execute"),
+                    "cwd" to ToolProperty(type = "string", description = "Optional working directory relative to workspace/project root"),
+                    "timeout_seconds" to ToolProperty(type = "integer", description = "Timeout in seconds (1..600, default 120)")
                 ),
                 required = listOf("command")
             )
@@ -1401,12 +1407,39 @@ class ShellTool(
             description = "Execute shell command in environment",
             parameters = ToolParameters(
                 properties = mapOf(
-                    "command" to ToolProperty(type = "string", description = "Command line to run")
+                    "command" to ToolProperty(type = "string", description = "Command line to run"),
+                    "cwd" to ToolProperty(type = "string", description = "Relative working dir"),
+                    "timeout_seconds" to ToolProperty(type = "integer", description = "Timeout seconds (default 120)")
                 ),
                 required = listOf("command")
             )
         )
     )
+
+    private fun resolveSubdir(baseDir: File, cwdArg: String): File {
+        if (cwdArg.isBlank() || cwdArg == ".") return baseDir
+        val candidate = if (File(cwdArg).isAbsolute) File(cwdArg) else File(baseDir, cwdArg)
+        val canonicalBase = baseDir.canonicalFile
+        val canonicalTarget = candidate.canonicalFile
+        val basePath = canonicalBase.path
+        val targetPath = canonicalTarget.path
+        if (targetPath != basePath && !targetPath.startsWith(basePath + File.separator)) {
+            throw SecurityException("Blocked: cwd '$cwdArg' resolves outside workspace root ($basePath).")
+        }
+        return canonicalTarget
+    }
+
+    private fun cleanupBrokenSymlinkArtifact(rawCommand: String, cwd: File) {
+        if (!rawCommand.contains("ln ") || (!rawCommand.contains("-s") && !rawCommand.contains("--symbolic"))) return
+        val tokens = rawCommand.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val lastToken = tokens.lastOrNull()?.trim()?.trim('"', '\'')
+        if (!lastToken.isNullOrEmpty() && !lastToken.startsWith("-")) {
+            val destFile = if (lastToken.startsWith("/")) File(lastToken) else File(cwd, lastToken)
+            if (destFile.exists() && destFile.isFile && destFile.length() == 0L) {
+                runCatching { destFile.delete() }
+            }
+        }
+    }
 
     override suspend fun execute(argumentsJson: String): ToolObservation {
         val startTime = System.currentTimeMillis()
@@ -1414,14 +1447,17 @@ class ShellTool(
             val args = JSONObject(argumentsJson)
             val command = args.optString("command", "").trim()
             if (command.isEmpty()) return ToolObservation.error("Command cannot be empty", "Provide a valid shell command.")
+            val cwdArg = args.optString("cwd", "").trim()
+            val timeoutSec = args.optInt("timeout_seconds", 120).coerceIn(1, 600)
+            val timeoutMs = timeoutSec * 1000L
 
             val ctx = context
-            val adaptedCmd = if (ctx != null) {
+            val memAdapted = if (ctx != null) {
                 val memStatus = com.bit.agent.harness.coding.DeviceMemoryGate.checkMemory(ctx)
                 com.bit.agent.harness.coding.DeviceMemoryGate.adaptCommandForMemory(command, memStatus)
             } else command
 
-            if (workspaceRepository != null) {
+            if (workspaceRepository != null && rootOverride == null) {
                 val workspaces = workspaceRepository.getAll()
                 if (workspaces.isNotEmpty()) {
                     val targetId = WorkspaceToolContext.activeWorkspaceIdProvider?.invoke()
@@ -1440,19 +1476,29 @@ class ShellTool(
                     } else {
                         workspaces.maxByOrNull { it.updatedAt } ?: workspaces.first()
                     }
-                    var projectRel = WorkspaceToolContext.activeProjectRelativePathProvider?.invoke().orEmpty()
-                    if (projectRel.isBlank() && projRoot != null && ctx != null) {
-                        projectRel = runCatching {
-                            val wsRoot = com.bit.workspace.WorkspacePaths.root(ctx, activeWorkspace.id).canonicalFile
-                            val rel = projRoot.canonicalFile.relativeTo(wsRoot).path.replace('\\', '/')
-                            if (rel.startsWith("..")) "" else rel
-                        }.getOrDefault("")
+                    val wsFilesRoot = if (ctx != null) {
+                        com.bit.workspace.WorkspacePaths.root(ctx, activeWorkspace.id).canonicalFile
+                    } else {
+                        projRoot?.canonicalFile ?: File(activeWorkspace.root).canonicalFile
                     }
+                    val baseHostDir = projRoot?.takeIf { it.exists() }?.canonicalFile ?: wsFilesRoot
+                    val effectiveHostCwd = resolveSubdir(baseHostDir, cwdArg)
+                    val deny = ShellSafetyPolicy.checkHardDenylist(command, wsFilesRoot)
+                    if (deny != null) {
+                        return ToolObservation.error(deny, "Command violates safety denylist.", executionTimeMs = System.currentTimeMillis() - startTime)
+                    }
+
+                    val (adaptedCmd, npmNote) = NpmOnSharedStorage.prepare(memAdapted, effectiveHostCwd)
+                    val projectRel = runCatching {
+                        val rel = effectiveHostCwd.relativeTo(wsFilesRoot).path.replace('\\', '/')
+                        if (rel == "." || rel.startsWith("..")) "" else rel
+                    }.getOrDefault(WorkspaceToolContext.activeProjectRelativePathProvider?.invoke().orEmpty())
+
                     var result = workspaceRepository.executeCommand(
                         id = activeWorkspace.id,
                         command = adaptedCmd,
                         cwd = projectRel,
-                        timeoutMillis = 30000L
+                        timeoutMillis = timeoutMs
                     )
                     // Auto-provision toolchain if developer command (node, npm, git, python) is missing
                     val cmdTokens = adaptedCmd.trim().split(Regex("\\s+"))
@@ -1465,26 +1511,44 @@ class ShellTool(
                                 id = activeWorkspace.id,
                                 command = adaptedCmd,
                                 cwd = projectRel,
-                                timeoutMillis = 30000L
+                                timeoutMillis = timeoutMs
                             )
                         }
                     }
+
+                    val isSymlinkErr = result.exitCode != 0 && (
+                        result.stderr.contains("Operation not permitted", ignoreCase = true) ||
+                            result.stderr.contains("Permission denied", ignoreCase = true) ||
+                            result.stdout.contains("Operation not permitted", ignoreCase = true)
+                        )
+                    if (isSymlinkErr) cleanupBrokenSymlinkArtifact(command, effectiveHostCwd)
+
                     val structuredOutput = buildString {
+                        npmNote?.let { appendLine(it) }
+                        if (result.timedOut) appendLine("[Command timed out after ${timeoutSec}s]")
                         appendLine("exit_code: ${result.exitCode}")
                         if (result.stdout.isNotBlank()) {
                             appendLine("stdout:")
-                            appendLine(result.stdout.trim().take(4000))
+                            appendLine(SecretRedactor.redact(result.stdout.trim()).take(32_000))
                         }
                         if (result.stderr.isNotBlank()) {
                             appendLine("stderr:")
-                            appendLine(result.stderr.trim().take(4000))
+                            appendLine(SecretRedactor.redact(result.stderr.trim()).take(32_000))
+                        }
+                        if (isSymlinkErr && command.contains("ln ")) {
+                            appendLine("[note: symlink creation is restricted on Android shared storage; copy files instead if needed.]")
                         }
                     }.trim()
 
-                    return if (result.exitCode == 0) {
+                    return if (!result.timedOut && result.exitCode == 0) {
                         ToolObservation.success("Command '$adaptedCmd' completed (code 0)", structuredOutput, executionTimeMs = System.currentTimeMillis() - startTime)
                     } else {
-                        ToolObservation.warning("Command '$adaptedCmd' exited with code ${result.exitCode}", structuredOutput, recoveryHint = "Review stderr.", executionTimeMs = System.currentTimeMillis() - startTime)
+                        ToolObservation.warning(
+                            if (result.timedOut) "Command timed out after ${timeoutSec}s" else "Command '$adaptedCmd' exited with code ${result.exitCode}",
+                            structuredOutput,
+                            recoveryHint = "Review stderr.",
+                            executionTimeMs = System.currentTimeMillis() - startTime
+                        )
                     }
                 }
             }
@@ -1494,8 +1558,15 @@ class ShellTool(
                     "No workspace is bound to this session; shell execution is unavailable.",
                     "Attach a project folder to this chat first."
                 )
-            val pb = ProcessBuilder("sh", "-c", command)
-                .directory(wsRoot)
+            val deny = ShellSafetyPolicy.checkHardDenylist(command, wsRoot)
+            if (deny != null) {
+                return ToolObservation.error(deny, "Command violates safety denylist.", executionTimeMs = System.currentTimeMillis() - startTime)
+            }
+            val effectiveHostCwd = resolveSubdir(wsRoot, cwdArg).apply { if (!exists()) mkdirs() }
+            val (adaptedCmd, npmNote) = NpmOnSharedStorage.prepare(memAdapted, effectiveHostCwd)
+
+            val pb = ProcessBuilder("sh", "-c", adaptedCmd)
+                .directory(effectiveHostCwd)
                 .redirectErrorStream(true)
             pb.environment()["GIT_PAGER"] = "cat"
             pb.environment()["PAGER"] = "cat"
@@ -1503,22 +1574,37 @@ class ShellTool(
             val process = pb.start()
 
             val output = process.inputStream.bufferedReader().use { it.readText() }
-            val exitCode = process.waitFor()
+            val finished = process.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!finished) process.destroyForcibly()
+            val exitCode = if (finished) process.exitValue() else -1
+
+            val isSymlinkErr = exitCode != 0 && (
+                output.contains("Operation not permitted", ignoreCase = true) ||
+                    output.contains("Permission denied", ignoreCase = true)
+                )
+            if (isSymlinkErr) cleanupBrokenSymlinkArtifact(command, effectiveHostCwd)
 
             val structuredOutput = buildString {
+                npmNote?.let { appendLine(it) }
+                if (!finished) appendLine("[Command timed out after ${timeoutSec}s]")
                 appendLine("exit_code: $exitCode")
                 if (output.isNotBlank()) {
                     appendLine("output:")
-                    appendLine(output.trim().take(6000))
+                    appendLine(SecretRedactor.redact(output.trim()).take(32_000))
                 } else {
                     appendLine("(no output)")
                 }
             }.trim()
 
-            if (exitCode == 0) {
-                ToolObservation.success("Command '$command' completed with code 0", structuredOutput, executionTimeMs = System.currentTimeMillis() - startTime)
+            if (finished && exitCode == 0) {
+                ToolObservation.success("Command '$adaptedCmd' completed with code 0", structuredOutput, executionTimeMs = System.currentTimeMillis() - startTime)
             } else {
-                ToolObservation.warning("Command '$command' exited with code $exitCode", structuredOutput, recoveryHint = "Review output to resolve issues.", executionTimeMs = System.currentTimeMillis() - startTime)
+                ToolObservation.warning(
+                    if (!finished) "Command timed out after ${timeoutSec}s" else "Command '$adaptedCmd' exited with code $exitCode",
+                    structuredOutput,
+                    recoveryHint = "Review output to resolve issues.",
+                    executionTimeMs = System.currentTimeMillis() - startTime
+                )
             }
         } catch (e: Exception) {
             Log.e(TAG, "shell error: ${e.message}", e)
@@ -1658,6 +1744,7 @@ class AndroidSdkInstallTool(
  */
 class GitStatusTool(
     private val context: Context? = null,
+    private val workspaceRepository: com.bit.repo.WorkspaceRepository? = null,
     private val rootOverride: File? = null
 ) : AgentTool {
     companion object {
@@ -1666,6 +1753,7 @@ class GitStatusTool(
 
     override val group: String = "git/GitHub"
     override val isDefaultExposure: Boolean = true
+    override val isReadOnly: Boolean = true
 
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",
@@ -1691,10 +1779,18 @@ class GitStatusTool(
     )
 
     override suspend fun execute(argumentsJson: String): ToolObservation {
-        val wsRoot = rootOverride ?: getActiveWorkspaceRoot(context)
-            ?: return ToolObservation.error("Workspace unavailable", "Workspace directory could not be resolved.")
-
-        val out = runGit(wsRoot, "status", "--short")
+        val args = if (argumentsJson.isBlank()) JSONObject() else runCatching { JSONObject(argumentsJson) }.getOrDefault(JSONObject())
+        val path = args.optString("path", "").trim()
+        val gitArgs = mutableListOf("status", "--short", "--branch")
+        if (path.isNotBlank()) {
+            gitArgs.add("--")
+            gitArgs.add(path)
+        }
+        val res = WorkspaceGitExecutor(context, workspaceRepository, rootOverride).runGit(gitArgs)
+        if (!res.ok) {
+            return ToolObservation.error("Git status failed (code ${res.exitCode})", gitHubFailureHint(res.exitCode, res.combinedOutput))
+        }
+        val out = res.stdout.trim()
         return ToolObservation.success(
             summary = "Git status inspected",
             payload = if (out.isBlank()) "Working tree clean (no uncommitted changes)." else out
@@ -1707,6 +1803,7 @@ class GitStatusTool(
  */
 class GitDiffTool(
     private val context: Context? = null,
+    private val workspaceRepository: com.bit.repo.WorkspaceRepository? = null,
     private val rootOverride: File? = null
 ) : AgentTool {
     companion object {
@@ -1715,6 +1812,7 @@ class GitDiffTool(
 
     override val group: String = "git/GitHub"
     override val isDefaultExposure: Boolean = true
+    override val isReadOnly: Boolean = true
 
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",
@@ -1750,9 +1848,6 @@ class GitDiffTool(
         val path = args.optString("path", "").trim()
         val cached = args.optBoolean("cached", false)
 
-        val wsRoot = rootOverride ?: getActiveWorkspaceRoot(context)
-            ?: return ToolObservation.error("Workspace unavailable", "Workspace directory could not be resolved.")
-
         val gitArgs = mutableListOf("diff")
         if (cached) gitArgs.add("--cached")
         if (path.isNotBlank()) {
@@ -1760,12 +1855,21 @@ class GitDiffTool(
             gitArgs.add(path)
         }
 
-        val out = runGit(wsRoot, *gitArgs.toTypedArray())
-        val diffPayload = if (out.isNotBlank()) out else ShadowGitManager.getDiff(wsRoot)
+        val res = WorkspaceGitExecutor(context, workspaceRepository, rootOverride).runGit(gitArgs)
+        val out = res.stdout.trim()
+        val wsRoot = rootOverride ?: getActiveWorkspaceRoot(context)
+        val diffPayload = when {
+            res.ok && out.isNotBlank() -> out
+            !res.ok && wsRoot != null -> ShadowGitManager.getDiff(wsRoot).ifBlank { res.combinedOutput }
+            else -> if (res.ok) "No diffs." else res.combinedOutput
+        }
+        if (!res.ok && diffPayload.isBlank()) {
+            return ToolObservation.error("Git diff failed (code ${res.exitCode})", gitHubFailureHint(res.exitCode, res.combinedOutput))
+        }
 
         return ToolObservation.success(
             summary = "Inspected Git diff",
-            payload = diffPayload.take(6000)
+            payload = diffPayload.take(32_000)
         )
     }
 }
@@ -1775,6 +1879,7 @@ class GitDiffTool(
  */
 class GitLogTool(
     private val context: Context? = null,
+    private val workspaceRepository: com.bit.repo.WorkspaceRepository? = null,
     private val rootOverride: File? = null
 ) : AgentTool {
     companion object {
@@ -1783,6 +1888,7 @@ class GitLogTool(
 
     override val group: String = "git/GitHub"
     override val isDefaultExposure: Boolean = true
+    override val isReadOnly: Boolean = true
 
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",
@@ -1818,16 +1924,17 @@ class GitLogTool(
         val limit = args.optInt("limit", 10).coerceIn(1, 50)
         val path = args.optString("path", "").trim()
 
-        val wsRoot = rootOverride ?: getActiveWorkspaceRoot(context)
-            ?: return ToolObservation.error("Workspace unavailable", "Workspace directory could not be resolved.")
-
         val gitArgs = mutableListOf("log", "--oneline", "-n", limit.toString())
         if (path.isNotBlank()) {
             gitArgs.add("--")
             gitArgs.add(path)
         }
 
-        val out = runGit(wsRoot, *gitArgs.toTypedArray())
+        val res = WorkspaceGitExecutor(context, workspaceRepository, rootOverride).runGit(gitArgs)
+        if (!res.ok) {
+            return ToolObservation.error("Git log failed (code ${res.exitCode})", gitHubFailureHint(res.exitCode, res.combinedOutput))
+        }
+        val out = res.stdout.trim()
         return ToolObservation.success(
             summary = "Inspected git log",
             payload = if (out.isBlank()) "No commits found." else out
@@ -1840,6 +1947,7 @@ class GitLogTool(
  */
 class GitShowTool(
     private val context: Context? = null,
+    private val workspaceRepository: com.bit.repo.WorkspaceRepository? = null,
     private val rootOverride: File? = null
 ) : AgentTool {
     companion object {
@@ -1848,6 +1956,7 @@ class GitShowTool(
 
     override val group: String = "git/GitHub"
     override val isDefaultExposure: Boolean = false
+    override val isReadOnly: Boolean = true
 
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",
@@ -1870,17 +1979,17 @@ class GitShowTool(
         val path = args.optString("path", "").trim()
         if (commit.isEmpty()) return ToolObservation.error("commit ref required", "Specify commit hash or ref.")
 
-        val wsRoot = rootOverride ?: getActiveWorkspaceRoot(context)
-            ?: return ToolObservation.error("Workspace unavailable", "Workspace directory could not be resolved.")
-
         val gitArgs = mutableListOf("show", "--stat", "-p", commit)
         if (path.isNotBlank()) {
             gitArgs.add("--")
             gitArgs.add(path)
         }
 
-        val out = runGit(wsRoot, *gitArgs.toTypedArray())
-        return ToolObservation.success("Inspected commit $commit", out.take(6000))
+        val res = WorkspaceGitExecutor(context, workspaceRepository, rootOverride).runGit(gitArgs)
+        if (!res.ok) {
+            return ToolObservation.error("Git show failed (code ${res.exitCode})", gitHubFailureHint(res.exitCode, res.combinedOutput))
+        }
+        return ToolObservation.success("Inspected commit $commit", res.stdout.trim().take(32_000))
     }
 }
 
@@ -1889,6 +1998,7 @@ class GitShowTool(
  */
 class GitBranchTool(
     private val context: Context? = null,
+    private val workspaceRepository: com.bit.repo.WorkspaceRepository? = null,
     private val rootOverride: File? = null
 ) : AgentTool {
     companion object {
@@ -1897,6 +2007,7 @@ class GitBranchTool(
 
     override val group: String = "git/GitHub"
     override val isDefaultExposure: Boolean = false
+    override val isReadOnly: Boolean = true
 
     override val definition: ToolDefinition = ToolDefinition(
         type = "function",
@@ -1916,11 +2027,12 @@ class GitBranchTool(
         val args = JSONObject(if (argumentsJson.isBlank()) "{}" else argumentsJson)
         val all = args.optBoolean("all", false)
 
-        val wsRoot = rootOverride ?: getActiveWorkspaceRoot(context)
-            ?: return ToolObservation.error("Workspace unavailable", "Workspace directory could not be resolved.")
-
-        val gitArgs = if (all) arrayOf("branch", "-a") else arrayOf("branch")
-        val out = runGit(wsRoot, *gitArgs)
+        val gitArgs = if (all) listOf("branch", "-a") else listOf("branch")
+        val res = WorkspaceGitExecutor(context, workspaceRepository, rootOverride).runGit(gitArgs)
+        if (!res.ok) {
+            return ToolObservation.error("Git branch failed (code ${res.exitCode})", gitHubFailureHint(res.exitCode, res.combinedOutput))
+        }
+        val out = res.stdout.trim()
         return ToolObservation.success("Listed branches", if (out.isBlank()) "No branches found." else out)
     }
 }
@@ -1930,6 +2042,7 @@ class GitBranchTool(
  */
 class GitCommitTool(
     private val context: Context? = null,
+    private val workspaceRepository: com.bit.repo.WorkspaceRepository? = null,
     private val rootOverride: File? = null
 ) : AgentTool {
     companion object {
@@ -1962,23 +2075,68 @@ class GitCommitTool(
 
         if (message.isEmpty()) return ToolObservation.error("Missing commit message", "Provide a descriptive commit message.")
 
+        val executor = WorkspaceGitExecutor(context, workspaceRepository, rootOverride)
         val wsRoot = rootOverride ?: getActiveWorkspaceRoot(context)
-            ?: return ToolObservation.error("Workspace unavailable", "Workspace directory could not be resolved.")
-
-        ShadowGitManager.createSnapshot(wsRoot, "git_commit", "Before git commit: $message")
-
-        if (all) {
-            runGit(wsRoot, "add", "-A")
+        if (wsRoot != null) {
+            ShadowGitManager.createSnapshot(wsRoot, "git_commit", "Before git commit: $message")
         }
 
-        val out = runGit(wsRoot, "commit", "-m", message)
-        return ToolObservation.success("Committed changes: $message", out)
+        if (all) {
+            val addRes = executor.runGit(listOf("add", "-A"))
+            if (!addRes.ok) {
+                return ToolObservation.error("Git stage failed (code ${addRes.exitCode})", gitHubFailureHint(addRes.exitCode, addRes.combinedOutput))
+            }
+            // Exclude harness internal directories so metadata/bg logs never leak into commits.
+            executor.runGit(listOf("reset", "-q", "--", ".bit", ".harness"))
+        }
+
+        val res = executor.runGit(listOf("commit", "-m", message))
+        if (!res.ok) {
+            return ToolObservation.error("Git commit failed (code ${res.exitCode})", gitHubFailureHint(res.exitCode, res.combinedOutput))
+        }
+        return ToolObservation.success("Committed changes: $message", res.combinedOutput)
     }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 4. Internal Helpers & Safety Containment
 // ─────────────────────────────────────────────────────────────────────────────
+
+internal fun resolveReadOnlyWorkspaceOrSkillPath(context: Context?, wsRoot: File, path: String): File {
+    val norm = path.replace('\\', '/').trim()
+    val appFiles = WorkspaceToolContext.currentAppFilesDir() ?: context?.filesDir
+    val skillsRoot = appFiles?.resolve("skills")?.let { runCatching { it.canonicalFile }.getOrDefault(it) }
+    val projRoot = WorkspaceToolContext.currentProjectRoot()?.let { runCatching { it.canonicalFile }.getOrDefault(it) }
+
+    val primary = runCatching { safeResolveWorkspacePath(wsRoot, path) }.getOrNull()
+    if (primary != null && primary.exists()) return primary
+
+    if (skillsRoot != null && skillsRoot.exists()) {
+        val skillsAbs = skillsRoot.path.replace('\\', '/').trimEnd('/')
+        val skillRel = when {
+            norm == "/skills" || norm == "skills" -> ""
+            norm.startsWith("/skills/") -> norm.removePrefix("/skills/")
+            norm.startsWith("skills/") -> norm.removePrefix("skills/")
+            norm == "/root/.agent/skills" -> ""
+            norm.startsWith("/root/.agent/skills/") -> norm.removePrefix("/root/.agent/skills/")
+            norm.startsWith(".agent/skills/") -> norm.removePrefix(".agent/skills/")
+            norm == skillsAbs -> ""
+            norm.startsWith("$skillsAbs/") -> norm.removePrefix("$skillsAbs/")
+            else -> null
+        }
+        if (skillRel != null) {
+            val resolved = if (skillRel.isBlank()) skillsRoot else safeResolveWorkspacePath(skillsRoot, skillRel)
+            if (resolved.exists()) return resolved
+        }
+    }
+
+    if (projRoot != null && projRoot.exists()) {
+        val fromProj = runCatching { safeResolveWorkspacePath(projRoot, path) }.getOrNull()
+        if (fromProj != null && fromProj.exists()) return fromProj
+    }
+
+    return primary ?: safeResolveWorkspacePath(wsRoot, path)
+}
 
 internal fun getActiveWorkspaceRoot(context: Context?): File? {
     val projRoot = WorkspaceToolContext.activeProjectRootProvider?.invoke()
@@ -1999,23 +2157,6 @@ internal fun assertNotProtectedPath(path: String) {
     }
     if (norm == ".bit" || norm.startsWith(".bit/") || norm.contains("/.bit/") || norm.endsWith("/.bit")) {
         throw IllegalArgumentException("Access to internal .bit metadata directory is protected.")
-    }
-}
-
-private fun runGit(dir: File, vararg gitArgs: String): String {
-    return try {
-        val fullArgs = listOf("git") + gitArgs
-        val pb = ProcessBuilder(fullArgs)
-            .directory(dir)
-            .redirectErrorStream(true)
-        pb.environment()["GIT_PAGER"] = "cat"
-        pb.environment()["PAGER"] = "cat"
-        val process = pb.start()
-        val out = process.inputStream.bufferedReader().use { it.readText() }.trim()
-        process.waitFor()
-        out
-    } catch (e: Exception) {
-        "git command failed: ${e.message}"
     }
 }
 

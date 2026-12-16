@@ -125,6 +125,78 @@ object AppleTokens {
     val hairline: Dp = 1.dp
     const val hairlineAlpha: Float = 0.45f
 
+    // iOS Sheet, Segmented Control & Inset Grouped Card Tokens
+    val sheetSurface: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalDarkMode.current) {
+            Color(0xFF1C1C1E).copy(alpha = 0.98f)
+        } else {
+            Color(0xFFF2F2F7).copy(alpha = 0.98f)
+        }
+
+    val sheetTopHighlight: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalDarkMode.current) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.60f)
+
+    val sheetScrim: Color = Color.Black.copy(alpha = 0.42f)
+
+    val grabber: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalDarkMode.current) Color.White.copy(alpha = 0.30f) else Color.Black.copy(alpha = 0.22f)
+
+    val segmentedTrack: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalDarkMode.current) Color(0xFF2C2C2E) else Color(0xFFE5E5EA)
+
+    val segmentedThumb: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalDarkMode.current) Color(0xFF636366) else Color.White
+
+    val groupedCard: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalDarkMode.current) Color(0xFF2C2C2E) else Color.White
+
+    val sheetRaised: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalDarkMode.current) Color(0xFF636366) else Color.White
+
+    val sheetSeparator: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalDarkMode.current) Color(0xFF3A3A3C) else Color(0xFFD1D1D6)
+
+    val sheetSecondary: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalDarkMode.current) Color(0xFF98989F) else Color(0xFF6C6C70)
+
+    val sheetSwitchOn: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalDarkMode.current) Color(0xFF30D158) else Color(0xFF34C759)
+
+    val rowPress: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalDarkMode.current) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
+
+    val neutralTagFill: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalDarkMode.current) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+
+    val hairlineDivider: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalDarkMode.current) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.10f)
+
     // Shapes: 12dp radius tokens
     val cardShape = RoundedCornerShape(12.dp)
     val tileShape = RoundedCornerShape(8.dp)

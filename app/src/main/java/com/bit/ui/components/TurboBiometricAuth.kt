@@ -8,10 +8,6 @@ import android.os.Build
 import android.os.CancellationSignal
 import android.widget.Toast
 
-/**
- * Fingerprint / biometric + device credential confirmation helper modeled on AndroidHarness's
- * Full Access biometric gate. Used when enabling [com.bit.agent.approval.ApprovalMode.TURBO].
- */
 object TurboBiometricAuth {
 
     @Suppress("DEPRECATION")

@@ -168,7 +168,8 @@ internal fun EmptyMessagesState(
     val currentWsId = chatViewModel?.currentWorkspaceId?.collectAsStateWithLifecycle()?.value
     val appMode by (chatViewModel?.appMode ?: remember { MutableStateFlow(AppMode.BOTH) })
         .collectAsStateWithLifecycle(initialValue = AppMode.BOTH)
-    val isOfflineOnly = appMode == AppMode.OFFLINE
+    val runtimeCaps = com.bit.local.AppRuntimeModePolicy.capabilitiesFor(appMode)
+    val isOfflineOnly = runtimeCaps.offlineOnly
 
     var boundProjectName by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(currentProjId, currentWsId) {

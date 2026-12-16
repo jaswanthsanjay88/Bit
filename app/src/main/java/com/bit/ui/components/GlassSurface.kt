@@ -1,9 +1,14 @@
 package com.bit.ui.components
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -56,29 +61,37 @@ enum class GlassElevation(val shadowDp: Dp) {
 }
 
 object LiquidGlassTokens {
-    val SmallControlBlurRadius: Dp = 18.dp
-    val ComposerBlurRadius: Dp = 20.dp
-    val SheetBlurRadius: Dp = 32.dp
+    val SmallControlBlurRadius: Dp = 6.dp
+    val ComposerBlurRadius: Dp = 6.dp
+    val BarBlurRadius: Dp = 6.dp
+    val SheetBlurRadius: Dp = 24.dp
 
-    val SmallRefractionHeight: Dp = 10.dp
+    val SmallRefractionHeight: Dp = 14.dp
+    val SmallRefractionAmount: Dp = 28.dp
+    val BarRefractionHeight: Dp = 16.dp
+    val BarRefractionAmount: Dp = 32.dp
     val SheetRefractionHeight: Dp = 0.dp
 
-    const val TintAlphaLight = 0.48f
-    const val TintAlphaDark = 0.38f
-    const val TintAlphaAmoled = 0.25f
+    const val TintAlphaLight = 0.36f
+    const val TintAlphaDark = 0.08f
+    const val TintAlphaAmoled = 0.06f
 
-    const val SheetTintAlphaLight = 0.80f
-    const val SheetTintAlphaDark = 0.76f
-    const val SheetTintAlphaAmoled = 0.72f
+    const val FallbackAlphaLight = 0.90f
+    const val FallbackAlphaDark = 0.89f
+    const val FallbackAlphaAmoled = 0.92f
 
-    const val ReducedModeAlphaBoost = 0.28f
+    const val SheetTintAlphaLight = 0.98f
+    const val SheetTintAlphaDark = 0.97f
+    const val SheetTintAlphaAmoled = 0.98f
+
+    const val ReducedModeAlphaBoost = 0.24f
 
     const val RimHighlightAlphaStart = 0.18f
     const val RimHighlightAlphaEnd = 0.05f
-    const val RimPressedBoost = 0.14f
+    const val RimPressedBoost = 0.06f
 
-    const val PressScale = 1.06f
-    val PressSpring = spring<Float>(dampingRatio = 0.7f, stiffness = 440f)
+    const val PressScale = 1.04f
+    val PressSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 440f)
     const val SlowFrameBudgetMs = 26L
     const val AutoDegradeWindowMs = 2000L
 }
@@ -135,17 +148,45 @@ private fun Context.isSystemHighTextContrastEnabled(): Boolean {
 }
 
 @Composable
+internal fun rememberIsPowerSaveMode(): Boolean {
+    val context = LocalContext.current
+    val powerManager = remember(context) {
+        context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    }
+    var isPowerSave by remember(powerManager) {
+        mutableStateOf(runCatching { powerManager?.isPowerSaveMode == true }.getOrDefault(false))
+    }
+    DisposableEffect(context, powerManager) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                isPowerSave = runCatching { powerManager?.isPowerSaveMode == true }.getOrDefault(false)
+            }
+        }
+        val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        runCatching { context.registerReceiver(receiver, filter) }
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+    return isPowerSave
+}
+
+@Composable
 fun resolveEffectiveGlassMode(): GlassEffectMode {
     val preferred = LocalGlassEffectMode.current
     val autoDegraded = LocalGlassAutoDegraded.current
     val reduceMotion = LocalBitMotionPolicy.current.reduceMotion
+    val powerSave = rememberIsPowerSaveMode()
     val context = LocalContext.current
     val highContrast = remember(context) { context.isSystemHighTextContrastEnabled() }
     return when {
-        preferred == GlassEffectMode.OFF || highContrast || Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> {
+        preferred == GlassEffectMode.OFF ||
+            highContrast ||
+            powerSave ||
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> {
             GlassEffectMode.OFF
         }
-        autoDegraded || reduceMotion || preferred == GlassEffectMode.REDUCED || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> {
+        autoDegraded || reduceMotion || preferred == GlassEffectMode.REDUCED -> {
             GlassEffectMode.REDUCED
         }
         else -> GlassEffectMode.ON
@@ -153,8 +194,11 @@ fun resolveEffectiveGlassMode(): GlassEffectMode {
 }
 
 /**
- * Unified Liquid Glass surface built on Kyant0's shared [Backdrop], honoring [GlassEffectMode],
- * AMOLED opacity, interactive spring press feedback, and accessible rim borders.
+ * Unified Liquid Glass surface built on Kyant0's shared [Backdrop] (`io.github.kyant0:backdrop`).
+ * - Android 13+ (API 33+, AGSL supported): vibrancy + blur + lens refraction + Highlight + Shadow
+ *   over a light crystal surface glaze (`White ~6–10%` on dark, soft white frost on light).
+ * - Android 12 and below / Battery Saver / High Contrast / Reduced Transparency:
+ *   solid translucent surface (~88–92% alpha) with a thin 0.5dp highlight border.
  */
 @Composable
 fun GlassSurface(
@@ -168,6 +212,8 @@ fun GlassSurface(
     isSheet: Boolean = false,
     blurRadius: Dp = if (isSheet) LiquidGlassTokens.SheetBlurRadius else LiquidGlassTokens.SmallControlBlurRadius,
     refractionHeight: Dp = if (isSheet) LiquidGlassTokens.SheetRefractionHeight else LiquidGlassTokens.SmallRefractionHeight,
+    refractionAmount: Dp = if (isSheet) 0.dp else (refractionHeight * 2f).coerceIn(24.dp, 48.dp),
+    surfaceOverlay: Color? = null,
     surfaceAlphaOverride: Float? = null,
     rimStrokeColor: Color? = null,
     rimStrokeWidth: Dp = 0.5.dp,
@@ -201,6 +247,12 @@ fun GlassSurface(
         label = "glassPressBrighten"
     )
 
+    val glassBaseColor = when {
+        isSheet -> tint
+        isDark -> Color.White
+        else -> Color(0xFFFAFAFA)
+    }
+
     val baseAlpha = surfaceAlphaOverride?.let { (it + pressBrighten).coerceIn(0f, 1f) } ?: when {
         effectiveMode == GlassEffectMode.OFF || backdrop == null -> 1.0f
         isSheet && isAmoled -> LiquidGlassTokens.SheetTintAlphaAmoled
@@ -211,24 +263,26 @@ fun GlassSurface(
         else -> LiquidGlassTokens.TintAlphaLight
     }.let { alpha ->
         val modeAdj = if (effectiveMode == GlassEffectMode.REDUCED && backdrop != null) {
-            (alpha + LiquidGlassTokens.ReducedModeAlphaBoost).coerceAtMost(0.92f)
+            (alpha + LiquidGlassTokens.ReducedModeAlphaBoost).coerceAtMost(0.90f)
         } else alpha
         (modeAdj + pressBrighten).coerceIn(0f, 1f)
     }
 
     val onSurface = MaterialTheme.colorScheme.onSurface
-    val hasLiveBackdrop = effectiveMode != GlassEffectMode.OFF && backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val fallbackHairline = rimStrokeColor ?: onSurface.copy(alpha = if (isDark) 0.10f else 0.07f)
+    val hasLiveBackdrop = effectiveMode != GlassEffectMode.OFF &&
+        backdrop != null &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val fallbackHairline = rimStrokeColor ?: onSurface.copy(alpha = if (isDark) 0.14f else 0.09f)
 
     val surfaceMod = if (hasLiveBackdrop) {
-        val surfaceColor = tint.copy(alpha = baseAlpha)
-        val enableLens = effectiveMode == GlassEffectMode.ON &&
-            refractionHeight > 0.dp &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-        val strokeMod = if (!enableLens && rimStrokeColor != null) {
-            Modifier.border(rimStrokeWidth, rimStrokeColor, shape)
-        } else if (enableLens && rimStrokeColor != null) {
-            Modifier.border(rimStrokeWidth, rimStrokeColor.copy(alpha = rimStrokeColor.alpha * 0.7f), shape)
+        val surfaceColor = glassBaseColor.copy(alpha = baseAlpha)
+        val enableLens = effectiveMode == GlassEffectMode.ON && refractionHeight > 0.dp
+        val strokeMod = if (rimStrokeColor != null) {
+            Modifier.border(
+                rimStrokeWidth,
+                if (enableLens) rimStrokeColor.copy(alpha = rimStrokeColor.alpha * 0.7f) else rimStrokeColor,
+                shape
+            )
         } else Modifier
         Modifier
             .drawBackdrop(
@@ -240,24 +294,32 @@ fun GlassSurface(
                     if (enableLens) {
                         lens(
                             refractionHeight = refractionHeight.toPx(),
-                            refractionAmount = (refractionHeight.toPx() * 1.15f),
+                            refractionAmount = refractionAmount.toPx(),
                             depthEffect = true,
                             chromaticAberration = true
                         )
                     }
                 },
                 highlight = { Highlight.Default },
-                shadow = { if (elevation == GlassElevation.None || isDark) null else Shadow.Default },
+                shadow = { if (elevation == GlassElevation.None) null else Shadow.Default },
                 onDrawSurface = {
                     drawRect(color = surfaceColor, size = size)
+                    if (surfaceOverlay != null) {
+                        drawRect(color = surfaceOverlay, size = size)
+                    }
                 }
             )
             .then(strokeMod)
     } else {
+        val fallbackAlpha = when {
+            isAmoled -> LiquidGlassTokens.FallbackAlphaAmoled
+            isDark -> LiquidGlassTokens.FallbackAlphaDark
+            else -> LiquidGlassTokens.FallbackAlphaLight
+        }
         val opaqueSurface = opaqueFallbackColor ?: if (isSheet) {
-            MaterialTheme.colorScheme.surfaceContainerLow
+            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = fallbackAlpha)
         } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = fallbackAlpha)
         }
         Modifier
             .then(
@@ -266,6 +328,10 @@ fun GlassSurface(
             )
             .clip(shape)
             .background(opaqueSurface, shape)
+            .then(
+                if (surfaceOverlay != null) Modifier.background(surfaceOverlay, shape)
+                else Modifier
+            )
             .border(rimStrokeWidth, fallbackHairline, shape)
     }
 

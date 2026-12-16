@@ -341,6 +341,7 @@ fun SwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     showDivider: Boolean = false,
     enabled: Boolean = true
 ) {
@@ -349,6 +350,7 @@ fun SwitchRow(
         title = title,
         icon = icon,
         tone = tone,
+        subtitle = subtitle,
         onClick = { onCheckedChange(!checked) },
         showDivider = showDivider,
         enabled = enabled,

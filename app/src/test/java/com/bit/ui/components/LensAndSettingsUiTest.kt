@@ -141,11 +141,15 @@ class LensAndSettingsUiTest {
     }
 
     @Test
-    fun `web access setting is visible only in offline mode`() {
+    fun `web access and services unlock when offline model is present even outside offline mode`() {
         assertTrue(isCategoryVisibleInMode("web_access", AppMode.OFFLINE))
-        assertFalse(isCategoryVisibleInMode("web_access", AppMode.CLOUD))
-        assertFalse(isCategoryVisibleInMode("web_access", AppMode.BOTH))
+        assertFalse(isCategoryVisibleInMode("web_access", AppMode.CLOUD, hasOfflineModel = false))
+        assertFalse(isCategoryVisibleInMode("web_access", AppMode.BOTH, hasOfflineModel = false))
         assertTrue(isCategoryVisibleInMode("services", AppMode.OFFLINE))
-        assertFalse(isCategoryVisibleInMode("services", AppMode.BOTH))
+        assertFalse(isCategoryVisibleInMode("services", AppMode.BOTH, hasOfflineModel = false))
+
+        assertTrue(isCategoryVisibleInMode("web_access", AppMode.BOTH, hasOfflineModel = true))
+        assertTrue(isCategoryVisibleInMode("services", AppMode.BOTH, hasOfflineModel = true))
+        assertTrue(isCategoryVisibleInMode("hardware", AppMode.BOTH, hasOfflineModel = true))
     }
 }

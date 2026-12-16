@@ -1082,7 +1082,7 @@ private fun copyThoughtToClipboard(context: android.content.Context, text: Strin
         val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         val clip = android.content.ClipData.newPlainText("Thinking", text)
         clipboard.setPrimaryClip(clip)
-        android.widget.Toast.makeText(context, "Copied thinking", android.widget.Toast.LENGTH_SHORT).show()
+        com.bit.ui.components.BitToastManager.showSuccess("Copied thinking")
     } catch (_: Exception) {}
 }
 

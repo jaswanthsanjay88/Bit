@@ -74,6 +74,11 @@ class NVApplication : Application() {
 
         // Initialize app container first
         AppContainer.init(applicationContext, this)
+        com.bit.network.NetworkMonitor.init(applicationContext)
+        appScope.launch(Dispatchers.IO) {
+            runCatching { AppSettingsDataStore(applicationContext).applyProxy(applicationContext) }
+            runCatching { skillManager.syncBundledSkillsToDisk() }
+        }
 
         // Register plugins lazily in background so first frame is not blocked
         appScope.launch(Dispatchers.IO) {
@@ -95,6 +100,15 @@ class NVApplication : Application() {
             runCatching {
                 com.bit.api.free.FreeModelCatalog.init(applicationContext)
                 com.bit.api.free.FreeModelCatalog.syncRemoteFreeModels(applicationContext)
+            }
+        }
+
+        // Reschedule pending device reminders on cold start / app upgrade
+        appScope.launch(Dispatchers.IO) {
+            runCatching {
+                com.bit.reminders.ReminderManager.getInstance(applicationContext).rescheduleAll()
+            }.onFailure { e ->
+                Log.w(TAG, "Reminder reschedule failed: ${e.message}")
             }
         }
 

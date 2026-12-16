@@ -191,6 +191,16 @@ object NotificationChannels {
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "Completion alerts, errors, and other app notifications"
+            },
+
+            NotificationChannel(
+                com.bit.reminders.ReminderManager.CHANNEL,
+                "Reminders",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Scheduled agent reminders"
+                enableVibration(true)
+                setShowBadge(true)
             }
         )
 

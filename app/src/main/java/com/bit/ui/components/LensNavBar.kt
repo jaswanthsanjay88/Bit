@@ -3,6 +3,7 @@ package com.bit.ui.components
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -11,7 +12,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -32,16 +32,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,19 +53,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -72,21 +78,33 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.fastCoerceIn
+import androidx.compose.ui.util.fastRoundToInt
+import androidx.compose.ui.util.lerp
 import com.bit.ui.motion.LocalBitMotionPolicy
 import com.bit.ui.theme.GlassEffectMode
 import com.bit.ui.theme.LocalAmoledMode
 import com.bit.ui.theme.LocalBitHaptics
 import com.bit.ui.theme.LocalDarkMode
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.InnerShadow
+import com.kyant.backdrop.shadow.Shadow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 /**
  * Navigation destination rendered by [LensNavBar].
@@ -101,7 +119,7 @@ data class NavItem(
 )
 
 /**
- * Coordinates lens position, velocity-derived stretch, drag scrubbing, and release snapping.
+ * Coordinates fallback lens position when live backdrop shaders are disabled.
  */
 @Stable
 class LensState internal constructor(
@@ -121,7 +139,7 @@ fun rememberLensState(selectedIndex: Int): LensState {
 
 private val LensPositionSpring = spring<Float>(
     dampingRatio = 0.80f,
-    stiffness = 280f
+    stiffness = 300f
 )
 
 private val LensIconScaleSpring = spring<Float>(
@@ -134,14 +152,17 @@ private val LensIconLiftSpring = spring<Dp>(
     stiffness = 380f
 )
 
-private val DockCapsuleShape = RoundedCornerShape(percent = 50)
-
 /**
- * Floating Apple-grade liquid glass capsule bottom dock:
- * - Clamped width: 16 dp side margins on phones (<= 480 dp), max 480 dp (or 80% centered) on wider screens
- * - 64 dp capsule height, 8 dp bottom margin above navigation bar inset
- * - 56 dp tall moving glass lens pill with velocity stretch, API 33+ lens magnification, and spring tracking
- * - 26 dp icons (outlined unselected / filled selected) + 11 sp crisp medium labels
+ * Floating Apple-grade Liquid Glass capsule bottom navigation bar adapted from
+ * Kyant0's `AndroidLiquidGlass` (`LiquidBottomTabs`):
+ * - Full width minus 16 dp horizontal margins (clamped to 520 dp on wide tablets), 64 dp capsule height,
+ *   positioned above the system gesture bar via [WindowInsets.navigationBars].
+ * - Android 13+ (API 33+): draws outer translucent glass capsule with vibrancy + 6 dp blur + lens
+ *   refraction + Highlight + Shadow, and an independently animated, velocity-stretching liquid glass
+ *   lens thumb sampling `rememberCombinedBackdrop(backdrop, tabsBackdrop)` so icons & labels refract
+ *   beneath it as it slides or scrubs.
+ * - Android 12 and below / Battery Saver / Reduce Transparency / High Contrast: solid translucent
+ *   capsule (~89–90% alpha) with a 0.5 dp hairline highlight border and spring-sliding pill thumb.
  */
 @Composable
 fun LensNavBar(
@@ -163,101 +184,34 @@ fun LensNavBar(
     val effectiveGlass = resolveEffectiveGlassMode()
     val haptics = LocalBitHaptics.current
     val density = LocalDensity.current
+    val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val scope = rememberCoroutineScope()
 
     val safeSelectedIndex = selectedIndex.coerceIn(0, items.lastIndex)
-    var rowSize by remember { mutableStateOf(IntSize.Zero) }
-
-    val horizontalPadDp = 4.dp
-    val maxStretchDp = when {
-        reduceMotion -> 0.dp
-        effectiveGlass == GlassEffectMode.ON && backdrop != null -> 28.dp
-        else -> 12.dp
-    }
-    val maxStretchPx = with(density) { maxStretchDp.toPx() }
-    val innerWidthPx = rowSize.width.toFloat().coerceAtLeast(0f)
-    val itemWidthPx = if (innerWidthPx > 0f) innerWidthPx / items.size.toFloat() else 0f
-
-    val targetLensWidthPx = with(density) {
-        val raw = (itemWidthPx * 1.06f).coerceIn(
-            DesignTokens.DockLensMinWidth.toPx(),
-            DesignTokens.DockLensMaxWidth.toPx()
-        )
-        raw.coerceAtMost(innerWidthPx.coerceAtLeast(1f))
-    }
-
-    val lastIndex = items.lastIndex.coerceAtLeast(1)
-    val stepPx = if (lastIndex > 0 && innerWidthPx > targetLensWidthPx) {
-        (innerWidthPx - targetLensWidthPx) / lastIndex.toFloat()
-    } else 0f
-
-    // Sync lens offset when tab changes programmatically
-    LaunchedEffect(safeSelectedIndex, stepPx, reduceMotion) {
-        if (stepPx <= 0f || lensState.isDragging) return@LaunchedEffect
-        val targetPx = safeSelectedIndex * stepPx
-        val prevIndex = lensState.lastSettledIndex
-        val distance = abs(safeSelectedIndex - prevIndex)
-        lensState.lastSettledIndex = safeSelectedIndex
-
-        if (reduceMotion) {
-            lensState.offsetPx.snapTo(targetPx)
-            lensState.stretchFraction.snapTo(0f)
-        } else {
-            val stretchPeak = if (distance > 0) (0.45f * distance).coerceAtMost(1f) else 0f
-            if (stretchPeak > 0f) {
-                launch {
-                    lensState.stretchFraction.animateTo(stretchPeak, tween(90))
-                    lensState.stretchFraction.animateTo(0f, LensPositionSpring)
-                }
-            }
-            lensState.offsetPx.animateTo(
-                targetValue = targetPx,
-                animationSpec = LensPositionSpring
-            )
-        }
-    }
-
-    val currentStepPx by rememberUpdatedState(stepPx)
-    val currentLastIndex by rememberUpdatedState(lastIndex)
-    val currentSelectedIndex by rememberUpdatedState(safeSelectedIndex)
-    val currentOnSelect by rememberUpdatedState(onSelect)
-
-    val bottomFadeBrush = remember(scheme.background) {
-        Brush.verticalGradient(
-            0f to Color.Transparent,
-            0.38f to scheme.background.copy(alpha = 0.52f),
-            1f to scheme.background.copy(alpha = 0.94f)
-        )
-    }
-
     val insets = WindowInsets.navigationBars.union(WindowInsets(bottom = DesignTokens.DockBottomMargin))
 
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(bottomFadeBrush),
+    Box(
+        modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.BottomCenter
     ) {
-        val dockMetrics = remember(maxWidth, items.size) {
-            computeDockMetrics(maxWidth.value, items.size)
-        }
-        val dockWidthDp = dockMetrics.dockWidthDp.dp
-
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .windowInsetsPadding(insets)
-                .width(dockWidthDp)
+                .padding(horizontal = DesignTokens.DockSideMargin)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
         ) {
-            // Optional active download status pill perched above the floating dock
             if (!activeWorkLabel.isNullOrBlank()) {
                 GlassSurface(
-                    shape = DockCapsuleShape,
+                    shape = CircleShape,
                     backdrop = backdrop,
                     interactive = onActiveWorkClick != null,
                     onClick = onActiveWorkClick,
                     elevation = GlassElevation.Low,
-                    blurRadius = 22.dp,
+                    blurRadius = LiquidGlassTokens.BarBlurRadius,
+                    refractionHeight = 14.dp,
+                    refractionAmount = 28.dp,
                     modifier = Modifier.padding(bottom = DesignTokens.Space8)
                 ) {
                     Row(
@@ -278,7 +232,7 @@ fun LensNavBar(
                             Box(
                                 modifier = Modifier
                                     .size(7.dp)
-                                    .clip(DockCapsuleShape)
+                                    .clip(CircleShape)
                                     .background(scheme.primary)
                             )
                         }
@@ -296,228 +250,435 @@ fun LensNavBar(
                 }
             }
 
-            // Dock capsule container (24..28 dp blur + surface alpha 45% light / 35% dark / 25% AMOLED)
-            val dockAlpha = when {
-                effectiveGlass == GlassEffectMode.OFF || backdrop == null -> 1f
-                effectiveGlass == GlassEffectMode.REDUCED -> when {
-                    isAmoled -> 0.62f
-                    isDark -> 0.72f
-                    else -> 0.78f
-                }
-                isAmoled -> 0.25f
-                isDark -> 0.35f
-                else -> 0.45f
-            }
-            val outerRimColor = Brush.linearGradient(
-                colors = listOf(
-                    scheme.onSurface.copy(alpha = if (isDark) 0.22f else 0.16f),
-                    scheme.onSurface.copy(alpha = 0.05f)
-                ),
-                start = Offset.Zero,
-                end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
-            )
-            val dockContainerModifier = if (
-                effectiveGlass != GlassEffectMode.OFF &&
+            val useLiveLiquidGlass = effectiveGlass != GlassEffectMode.OFF &&
                 backdrop != null &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-            ) {
-                val fill = scheme.surface.copy(alpha = dockAlpha)
-                Modifier.drawBackdrop(
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+            if (useLiveLiquidGlass) {
+                LiveLiquidBottomTabsBar(
+                    items = items,
+                    selectedIndex = safeSelectedIndex,
+                    onSelect = onSelect,
                     backdrop = backdrop,
-                    shape = { DockCapsuleShape },
-                    effects = {
-                        vibrancy()
-                        blur(26.dp.toPx())
-                    },
-                    highlight = { Highlight.Default },
-                    shadow = { if (isDark) null else com.kyant.backdrop.shadow.Shadow.Default },
-                    onDrawSurface = { drawRect(color = fill, size = size) }
+                    useLens = effectiveGlass == GlassEffectMode.ON && !reduceMotion,
+                    reduceMotion = reduceMotion,
+                    isDark = isDark,
+                    isAmoled = isAmoled,
+                    isLtr = isLtr,
+                    modifier = Modifier.fillMaxWidth()
                 )
             } else {
-                Modifier
-                    .clip(DockCapsuleShape)
-                    .background(scheme.surfaceContainerHigh, DockCapsuleShape)
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(DesignTokens.DockHeight)
-                    .then(dockContainerModifier)
-                    .border(1.dp, outerRimColor, DockCapsuleShape)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = horizontalPadDp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    val isGlassActive = effectiveGlass == GlassEffectMode.ON && backdrop != null
-                    val stretchPx = if (reduceMotion) 0f else lensState.stretchFraction.value * maxStretchPx
-                    val activeOffsetPx = if (lensState.isDragging) lensState.dragRawOffsetPx else lensState.offsetPx.value
-
-                    if (targetLensWidthPx > 0f && rowSize.width > 0) {
-                        val extraShiftPx = -stretchPx * 0.5f
-                        val lensLeftPx = (activeOffsetPx + extraShiftPx)
-                            .coerceIn(0f, (rowSize.width - targetLensWidthPx - stretchPx).coerceAtLeast(0f))
-                        val currentLensWidthDp = with(density) { (targetLensWidthPx + stretchPx).toDp() }
-
-                        val lensFillBrush = if (effectiveGlass == GlassEffectMode.OFF || backdrop == null) {
-                            Brush.verticalGradient(
-                                colors = listOf(scheme.primaryContainer, scheme.primaryContainer)
-                            )
-                        } else if (isDark) {
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    scheme.onSurface.copy(alpha = 0.20f),
-                                    scheme.onSurface.copy(alpha = 0.11f)
-                                )
-                            )
-                        } else {
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    scheme.surface.copy(alpha = 0.78f),
-                                    scheme.surface.copy(alpha = 0.56f)
-                                )
-                            )
-                        }
-                        val lensRimBrush = Brush.linearGradient(
-                            colors = listOf(
-                                scheme.onSurface.copy(alpha = if (isGlassActive) 0.44f else 0.16f),
-                                scheme.onSurface.copy(alpha = 0.10f)
-                            ),
-                            start = Offset.Zero,
-                            end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(lensLeftPx.roundToInt(), 0) }
-                                .width(currentLensWidthDp)
-                                .height(DesignTokens.DockLensHeight)
-                                .clip(DockCapsuleShape)
-                                .background(lensFillBrush, DockCapsuleShape)
-                                .border(1.5.dp, lensRimBrush, DockCapsuleShape)
-                        )
-                    }
-
-                    // Foreground tab slots + drag-to-scrub gesture overlay
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .onSizeChanged { rowSize = it }
-                            .pointerInput(items.size, reduceMotion) {
-                                if (reduceMotion || items.size <= 1) return@pointerInput
-                                val velocityTracker = VelocityTracker()
-                                var startPx = 0f
-                                var dragAccumPx = 0f
-                                var lastHapticSlot = currentSelectedIndex
-
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        velocityTracker.resetTracking()
-                                        lensState.isDragging = true
-                                        startPx = currentSelectedIndex * currentStepPx
-                                        dragAccumPx = 0f
-                                        lensState.dragRawOffsetPx = startPx
-                                        lastHapticSlot = currentSelectedIndex
-                                    },
-                                    onDragCancel = {
-                                        lensState.isDragging = false
-                                        scope.launch {
-                                            lensState.stretchFraction.animateTo(0f, LensPositionSpring)
-                                            lensState.offsetPx.animateTo(
-                                                currentSelectedIndex * currentStepPx,
-                                                LensPositionSpring
-                                            )
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        val step = currentStepPx
-                                        val velocityX = velocityTracker.calculateVelocity().x
-                                        lensState.isDragging = false
-                                        if (step > 0f) {
-                                            val projectedPx = (lensState.dragRawOffsetPx + velocityX * 0.08f)
-                                                .coerceIn(0f, currentLastIndex * step)
-                                            val snappedIndex = (projectedPx / step)
-                                                .roundToInt()
-                                                .coerceIn(0, currentLastIndex)
-                                            scope.launch {
-                                                lensState.offsetPx.snapTo(lensState.dragRawOffsetPx)
-                                                lensState.stretchFraction.animateTo(0f, LensPositionSpring)
-                                            }
-                                            if (snappedIndex != currentSelectedIndex) {
-                                                haptics.selection()
-                                                currentOnSelect(snappedIndex)
-                                            } else {
-                                                scope.launch {
-                                                    lensState.offsetPx.animateTo(
-                                                        targetValue = snappedIndex * step,
-                                                        initialVelocity = velocityX,
-                                                        animationSpec = LensPositionSpring
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    },
-                                    onHorizontalDrag = { change, dragAmount ->
-                                        val step = currentStepPx
-                                        if (step <= 0f) return@detectHorizontalDragGestures
-                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                        dragAccumPx += dragAmount
-                                        val maxPx = currentLastIndex * step
-                                        val clampedPx = (startPx + dragAccumPx).coerceIn(0f, maxPx)
-                                        lensState.dragRawOffsetPx = clampedPx
-                                        val slot = (clampedPx / step).roundToInt().coerceIn(0, currentLastIndex)
-                                        if (slot != lastHapticSlot) {
-                                            haptics.selection()
-                                            lastHapticSlot = slot
-                                        }
-                                    }
-                                )
-                            },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        items.forEachIndexed { index, item ->
-                            val isSelected = index == safeSelectedIndex
-                            val tabAccessibilityLabel = buildString {
-                                append(item.label)
-                                append(", tab ")
-                                append(index + 1)
-                                append(" of ")
-                                append(items.size)
-                                if (isSelected) append(", selected")
-                            }
-                            LensNavBarItem(
-                                item = item,
-                                isSelected = isSelected,
-                                usesContainerLens = effectiveGlass == GlassEffectMode.OFF || backdrop == null,
-                                reduceMotion = reduceMotion,
-                                accessibilityDescription = tabAccessibilityLabel,
-                                onClick = {
-                                    if (!isSelected) {
-                                        haptics.selection()
-                                        onSelect(index)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minWidth = DesignTokens.MinTouchTarget)
-                                    .fillMaxHeight()
-                            )
-                        }
-                    }
-                }
+                FallbackBottomTabsBar(
+                    items = items,
+                    selectedIndex = safeSelectedIndex,
+                    onSelect = onSelect,
+                    lensState = lensState,
+                    reduceMotion = reduceMotion,
+                    isDark = isDark,
+                    isAmoled = isAmoled,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }
 }
 
 @Composable
+private fun LiveLiquidBottomTabsBar(
+    items: List<NavItem>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    backdrop: Backdrop,
+    useLens: Boolean,
+    reduceMotion: Boolean,
+    isDark: Boolean,
+    isAmoled: Boolean,
+    isLtr: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalBitHaptics.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val tabsCount = items.size.coerceAtLeast(1)
+
+    val pillTint = when {
+        !useLens && isDark -> Color(0xFF1C1C1E).copy(alpha = 0.62f)
+        !useLens -> Color(0xFFFAFAFA).copy(alpha = 0.72f)
+        isAmoled -> Color(0xFF0E0E10).copy(alpha = 0.52f)
+        isDark -> Color(0xFF141416).copy(alpha = 0.44f)
+        else -> Color(0xFFFAFAFA).copy(alpha = 0.50f)
+    }
+
+    val tabsBackdrop = rememberLayerBackdrop()
+    val combinedBackdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop)
+    val currentOnSelect by rememberUpdatedState(onSelect)
+    val currentSelectedIndex by rememberUpdatedState(selectedIndex)
+
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = Alignment.CenterStart
+    ) {
+        val tabWidthPx = remember(constraints.maxWidth, tabsCount, density) {
+            with(density) { ((constraints.maxWidth.toFloat() - 8.dp.toPx()) / tabsCount).coerceAtLeast(1f) }
+        }
+        val offsetAnimation = remember { Animatable(0f) }
+        val panelOffset by remember(constraints.maxWidth, density) {
+            derivedStateOf {
+                if (reduceMotion) 0f else {
+                    val maxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                    val fraction = (offsetAnimation.value / maxW).fastCoerceIn(-1f, 1f)
+                    with(density) {
+                        4.dp.toPx() * fraction.sign * EaseOut.transform(abs(fraction))
+                    }
+                }
+            }
+        }
+
+        val interactiveHighlight = remember(scope, tabWidthPx, isLtr) {
+            LiquidInteractiveHighlight(
+                animationScope = scope,
+                position = { size, offset -> offset }
+            )
+        }
+
+        var lastHapticSlot by remember { mutableIntStateOf(selectedIndex) }
+        val dampedDrag = remember(scope, tabsCount, tabWidthPx, isLtr) {
+            LiquidDampedDragAnimation(
+                animationScope = scope,
+                initialValue = selectedIndex.toFloat(),
+                valueRange = 0f..(tabsCount - 1).toFloat(),
+                visibilityThreshold = 0.001f,
+                initialScale = 1f,
+                pressedScale = if (reduceMotion) 1.04f else 1.18f,
+                onDragStarted = { pos ->
+                    lastHapticSlot = currentSelectedIndex
+                    interactiveHighlight.onPressStart(pos)
+                },
+                onDragStopped = {
+                    val snapped = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
+                    animateToValue(snapped.toFloat())
+                    interactiveHighlight.onPressEnd()
+                    scope.launch {
+                        offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f))
+                    }
+                    if (snapped != currentSelectedIndex) {
+                        haptics.selection()
+                        currentOnSelect(snapped)
+                    }
+                },
+                onDrag = { _, dragAmount ->
+                    val nextVal = (targetValue + (dragAmount.x / tabWidthPx) * if (isLtr) 1f else -1f)
+                        .fastCoerceIn(0f, (tabsCount - 1).toFloat())
+                    updateValue(nextVal)
+                    val slot = nextVal.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
+                    if (slot != lastHapticSlot) {
+                        lastHapticSlot = slot
+                        haptics.selection()
+                    }
+                    interactiveHighlight.onDragMove(
+                        Offset(
+                            x = (nextVal + 0.5f) * tabWidthPx,
+                            y = with(density) { 32.dp.toPx() }
+                        )
+                    )
+                    scope.launch {
+                        offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
+                    }
+                }
+            )
+        }
+
+        LaunchedEffect(dampedDrag) {
+            snapshotFlow { currentSelectedIndex }.collectLatest { idx ->
+                dampedDrag.animateToValue(idx.toFloat())
+            }
+        }
+
+        // Layer 1: Base glass capsule (8dp blur + vibrancy + gentle edge refraction; keeps labels sharp)
+        Row(
+            modifier = Modifier
+                .graphicsLayer { translationX = panelOffset }
+                .drawBackdrop(
+                    backdrop = backdrop,
+                    shape = { CircleShape },
+                    effects = {
+                        vibrancy()
+                        blur(8.dp.toPx())
+                        if (useLens) {
+                            lens(
+                                refractionHeight = 12.dp.toPx(),
+                                refractionAmount = 16.dp.toPx(),
+                                depthEffect = true,
+                                chromaticAberration = false
+                            )
+                        }
+                    },
+                    highlight = { Highlight.Default },
+                    shadow = { Shadow.Default },
+                    layerBlock = {
+                        if (!reduceMotion) {
+                            val progress = dampedDrag.pressProgress
+                            val scale = lerp(1f, 1f + 10.dp.toPx() / size.width.coerceAtLeast(1f), progress)
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                    },
+                    onDrawSurface = { drawRect(color = pillTint, size = size) }
+                )
+                .then(interactiveHighlight.modifier)
+                .then(dampedDrag.modifier)
+                .height(DesignTokens.DockHeight)
+                .fillMaxWidth()
+                .padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEachIndexed { index, item ->
+                val isSelected = index == selectedIndex
+                LensNavBarItem(
+                    item = item,
+                    isSelected = isSelected,
+                    tintColor = if (isSelected) scheme.primary else scheme.onSurfaceVariant,
+                    reduceMotion = reduceMotion,
+                    accessibilityDescription = buildTabA11y(item, index, items.size, isSelected),
+                    onClick = {
+                        if (!isSelected) {
+                            haptics.selection()
+                            onSelect(index)
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minWidth = DesignTokens.MinTouchTarget)
+                        .fillMaxHeight()
+                )
+            }
+        }
+
+        // Layer 2: Pixel-aligned offscreen copy recorded into tabsBackdrop for active drag refraction
+        Row(
+            modifier = Modifier
+                .clearAndSetSemantics {}
+                .alpha(0f)
+                .layerBackdrop(tabsBackdrop)
+                .graphicsLayer {
+                    translationX = panelOffset
+                    colorFilter = ColorFilter.tint(scheme.primary)
+                }
+                .height(DesignTokens.DockHeight)
+                .fillMaxWidth()
+                .padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEachIndexed { index, item ->
+                val tabScale = lerp(1f, 1.12f, dampedDrag.pressProgress)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            scaleX = tabScale
+                            scaleY = tabScale
+                        }
+                ) {
+                    Icon(
+                        imageVector = item.selectedIcon ?: item.icon,
+                        contentDescription = null,
+                        tint = scheme.primary,
+                        modifier = Modifier.size(DesignTokens.DockIconSize)
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = item.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = scheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // Layer 3: Liquid glass lens thumb (0dp warp at rest so tab text stays crisp; refracts on press/drag)
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 4.dp)
+                .graphicsLayer {
+                    translationX =
+                        if (isLtr) dampedDrag.value * tabWidthPx + panelOffset
+                        else size.width - (dampedDrag.value + 1f) * tabWidthPx + panelOffset
+                }
+                .drawBackdrop(
+                    backdrop = combinedBackdrop,
+                    shape = { CircleShape },
+                    effects = {
+                        val p = dampedDrag.pressProgress
+                        if (useLens && p > 0.01f) {
+                            lens(
+                                refractionHeight = 10.dp.toPx() * p,
+                                refractionAmount = 14.dp.toPx() * p,
+                                depthEffect = true,
+                                chromaticAberration = true
+                            )
+                        }
+                    },
+                    highlight = {
+                        val p = dampedDrag.pressProgress
+                        Highlight.Default.copy(alpha = 0.42f + 0.58f * p)
+                    },
+                    shadow = {
+                        val p = dampedDrag.pressProgress
+                        if (p > 0.01f) Shadow(alpha = p) else null
+                    },
+                    innerShadow = {
+                        val p = dampedDrag.pressProgress
+                        if (p > 0.01f) InnerShadow(radius = 8.dp * p, alpha = p) else null
+                    },
+                    layerBlock = {
+                        if (!reduceMotion) {
+                            scaleX = dampedDrag.scaleX
+                            scaleY = dampedDrag.scaleY
+                            val velocity = dampedDrag.velocity / 10f
+                            scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
+                            scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+                        }
+                    },
+                    onDrawSurface = {
+                        val p = dampedDrag.pressProgress
+                        drawRect(
+                            color = if (isDark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.08f),
+                            alpha = 1f - p
+                        )
+                        drawRect(Color.Black.copy(alpha = 0.03f * p))
+                    }
+                )
+                .height(DesignTokens.DockLensHeight)
+                .fillMaxWidth(1f / tabsCount)
+        )
+    }
+}
+
+@Composable
+private fun FallbackBottomTabsBar(
+    items: List<NavItem>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    lensState: LensState,
+    reduceMotion: Boolean,
+    isDark: Boolean,
+    isAmoled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalBitHaptics.current
+    val density = LocalDensity.current
+    val horizontalPadDp = 4.dp
+    var rowSize by remember { mutableStateOf(IntSize.Zero) }
+
+    val innerWidthPx = rowSize.width.toFloat().coerceAtLeast(0f)
+    val itemWidthPx = if (innerWidthPx > 0f) innerWidthPx / items.size.toFloat() else 0f
+    val targetLensWidthPx = itemWidthPx.coerceAtLeast(0f)
+
+    LaunchedEffect(selectedIndex, itemWidthPx, reduceMotion) {
+        if (itemWidthPx <= 0f) return@LaunchedEffect
+        val targetPx = selectedIndex * itemWidthPx
+        if (reduceMotion) {
+            lensState.offsetPx.snapTo(targetPx)
+        } else {
+            lensState.offsetPx.animateTo(targetPx, LensPositionSpring)
+        }
+    }
+
+    val containerAlpha = when {
+        isAmoled -> LiquidGlassTokens.FallbackAlphaAmoled
+        isDark -> LiquidGlassTokens.FallbackAlphaDark
+        else -> LiquidGlassTokens.FallbackAlphaLight
+    }
+    val containerColor = scheme.surfaceContainerHigh.copy(alpha = containerAlpha)
+    val hairlineBorder = scheme.onSurface.copy(alpha = if (isDark) 0.14f else 0.09f)
+
+    Box(
+        modifier = modifier
+            .height(DesignTokens.DockHeight)
+            .shadow(elevation = 6.dp, shape = CircleShape, clip = false)
+            .clip(CircleShape)
+            .background(containerColor, CircleShape)
+            .border(0.5.dp, hairlineBorder, CircleShape)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = horizontalPadDp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (targetLensWidthPx > 0f) {
+                val thumbWidthDp = with(density) { targetLensWidthPx.toDp() }
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(lensState.offsetPx.value.roundToInt(), 0) }
+                        .width(thumbWidthDp)
+                        .height(DesignTokens.DockLensHeight)
+                        .clip(CircleShape)
+                        .background(scheme.primary.copy(alpha = 0.14f), CircleShape)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { rowSize = it },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items.forEachIndexed { index, item ->
+                    val isSelected = index == selectedIndex
+                    LensNavBarItem(
+                        item = item,
+                        isSelected = isSelected,
+                        tintColor = if (isSelected) scheme.primary else scheme.onSurfaceVariant,
+                        reduceMotion = reduceMotion,
+                        accessibilityDescription = buildTabA11y(item, index, items.size, isSelected),
+                        onClick = {
+                            if (!isSelected) {
+                                haptics.selection()
+                                onSelect(index)
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minWidth = DesignTokens.MinTouchTarget)
+                            .fillMaxHeight()
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun buildTabA11y(
+    item: NavItem,
+    index: Int,
+    total: Int,
+    isSelected: Boolean
+): String = buildString {
+    append(item.label)
+    append(", tab ")
+    append(index + 1)
+    append(" of ")
+    append(total)
+    if (isSelected) append(", selected")
+}
+
+@Composable
 private fun LensNavBarItem(
     item: NavItem,
     isSelected: Boolean,
-    usesContainerLens: Boolean,
+    tintColor: Color,
     reduceMotion: Boolean,
     accessibilityDescription: String,
     onClick: () -> Unit,
@@ -530,7 +691,7 @@ private fun LensNavBarItem(
     val iconScale by animateFloatAsState(
         targetValue = when {
             isPressed && !reduceMotion -> 0.94f
-            isSelected -> 1.08f
+            isSelected -> 1.06f
             else -> 1f
         },
         animationSpec = if (reduceMotion) snap() else LensIconScaleSpring,
@@ -541,14 +702,8 @@ private fun LensNavBarItem(
         animationSpec = if (reduceMotion) snap() else LensIconLiftSpring,
         label = "lens_item_lift"
     )
-
-    val targetContentColor = when {
-        isSelected && usesContainerLens -> scheme.onPrimaryContainer
-        isSelected -> scheme.primary
-        else -> scheme.onSurfaceVariant
-    }
     val contentColor by animateColorAsState(
-        targetValue = targetContentColor,
+        targetValue = tintColor,
         animationSpec = tween(if (reduceMotion) 80 else 120),
         label = "lens_item_tint"
     )
@@ -557,7 +712,7 @@ private fun LensNavBarItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
-            .clip(DockCapsuleShape)
+            .clip(CircleShape)
             .semantics(mergeDescendants = true) {
                 selected = isSelected
                 role = Role.Tab
@@ -585,7 +740,7 @@ private fun LensNavBarItem(
             )
             if (item.badge > 0) {
                 Surface(
-                    shape = DockCapsuleShape,
+                    shape = CircleShape,
                     color = scheme.primary,
                     modifier = Modifier.offset(x = 8.dp, y = (-3).dp)
                 ) {

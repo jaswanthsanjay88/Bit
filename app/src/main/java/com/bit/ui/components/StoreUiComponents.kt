@@ -3,7 +3,12 @@ package com.bit.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -11,6 +16,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -473,7 +479,7 @@ fun GetButton(
             3 -> {
                 val clickMod = if (canCancelProcessing) {
                     Modifier
-                        .clip(CircleShape)
+                        .clip(DesignTokens.CapsuleShape)
                         .clickable {
                             haptics.action()
                             onCancel()
@@ -485,25 +491,77 @@ fun GetButton(
                 } else {
                     Modifier
                 }
+                val spinTransition = if (reduceMotion) null else rememberInfiniteTransition(label = "skill_install_spin")
+                val sweepAngle by (spinTransition?.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(tween(950, easing = LinearEasing), RepeatMode.Restart),
+                    label = "spin_angle"
+                ) ?: androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(0f) })
+                val pulseAlpha by (spinTransition?.animateFloat(
+                    initialValue = 0.68f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(750, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                    label = "pulse_alpha"
+                ) ?: androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(1f) })
+
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(DesignTokens.MinTouchTarget)
+                        .defaultMinSize(minWidth = DesignTokens.MinTouchTarget, minHeight = DesignTokens.MinTouchTarget)
                         .then(clickMod)
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(32.dp),
-                        strokeWidth = 2.6.dp,
-                        color = scheme.primary,
-                        trackColor = scheme.surfaceContainerHighest
-                    )
-                    if (canCancelProcessing) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(ContinuousRoundedShape(2.5.dp))
-                                .background(scheme.primary)
-                        )
+                    Surface(
+                        shape = DesignTokens.CapsuleShape,
+                        color = scheme.secondaryContainer.copy(alpha = 0.72f * pulseAlpha),
+                        border = BorderStroke(0.75.dp, scheme.primary.copy(alpha = 0.28f)),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.size(16.dp)
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val strokeW = 2.dp.toPx()
+                                    drawArc(
+                                        color = scheme.outlineVariant.copy(alpha = 0.35f),
+                                        startAngle = 0f,
+                                        sweepAngle = 360f,
+                                        useCenter = false,
+                                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                                    )
+                                    drawArc(
+                                        color = scheme.primary,
+                                        startAngle = sweepAngle - 90f,
+                                        sweepAngle = 115f,
+                                        useCenter = false,
+                                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                                    )
+                                }
+                                if (canCancelProcessing) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(5.dp)
+                                            .clip(ContinuousRoundedShape(1.5.dp))
+                                            .background(scheme.primary)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Installing",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    letterSpacing = (-0.1).sp
+                                ),
+                                color = scheme.onSecondaryContainer,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -511,10 +569,11 @@ fun GetButton(
             else -> {
                 Surface(
                     shape = DesignTokens.CapsuleShape,
-                    color = ext.positiveContainer,
+                    color = scheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                    border = BorderStroke(0.75.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
                     modifier = Modifier
                         .padding(vertical = 8.dp)
-                        .height(30.dp)
+                        .height(28.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -522,15 +581,19 @@ fun GetButton(
                         modifier = Modifier.padding(horizontal = 10.dp)
                     ) {
                         Icon(
-                            imageVector = TnIcons.Check,
+                            imageVector = TnIcons.CircleCheck,
                             contentDescription = "Installed",
                             tint = ext.positive,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = "Installed",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = ext.onPositiveContainer,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = (-0.1).sp
+                            ),
+                            color = scheme.onSurfaceVariant,
                             maxLines = 1
                         )
                     }

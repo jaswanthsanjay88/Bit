@@ -417,17 +417,8 @@ object RunStreamMapper {
             rawItems.add(
                 RunStreamItem.Starting(
                     id = "${runId}_starting",
-                    label = "Setting up environment"
-                )
-            )
-        }
-
-        if (isGenerating && activityState.showSwitchModel) {
-            rawItems.add(
-                RunStreamItem.Stalled(
-                    id = "${runId}_stalled",
-                    stepLabel = activityState.statusText.ifBlank { "Waiting for model response" },
-                    stalledForSec = activityState.elapsedSec
+                    label = activityState.statusText.takeIf { it.isNotBlank() && !it.equals("Thinking...", ignoreCase = true) }
+                        ?: "Setting up environment"
                 )
             )
         }
@@ -721,18 +712,6 @@ object RunStreamMapper {
             )
         }
 
-        val delayed = activityState.runStatus as? AgentRunStatus.Delayed
-        val isStalled = isGenerating && (activityState.showSwitchModel || (delayed != null && delayed.waitSec >= 18L))
-        if (isStalled) {
-            val stepLabel = turnUi?.steps?.lastOrNull { it.status == StepStatus.Running }?.let {
-                formatRawStep(it.id, it.tool, it.rawArgs, it.output, it.status, it.durationMs).humanSentence
-            } ?: normalizeCurrentStepText(turnUi?.currentStatusLabel(), currentStepText, activityState.statusText)
-            return LiveActivity.Stalled(
-                stepLabel = stepLabel,
-                stalledForSec = delayed?.waitSec ?: activityState.elapsedSec
-            )
-        }
-
         if (isGenerating) {
             val totalKnown = when {
                 todos.isNotEmpty() -> todos.size
@@ -959,6 +938,7 @@ object RunStreamMapper {
     }
 
     private fun isGroupableExploreAction(action: RunStreamItem.Action): Boolean {
+        if (action.kind == ActionKind.Skill) return false
         if (isGroupableReadOnlyKind(action.kind)) return true
         val norm = action.rawToolName.lowercase().trim()
         return norm.startsWith("mcp_") &&
@@ -1263,7 +1243,7 @@ object RunStreamMapper {
                         path.replace('\\', '/').substringBeforeLast('/').substringAfterLast('/')
                     else -> path.replace('\\', '/').substringAfterLast('/').removeSuffix(".md")
                 }.ifBlank { "skill" }
-                val verb = if (isRunning) "Reading skill" else "Read skill"
+                val verb = if (isRunning) "Reading skill" else "Loaded skill"
                 RunStepUi(
                     id = id,
                     tool = tool,
@@ -1282,6 +1262,33 @@ object RunStreamMapper {
             }
             norm.contains("read") || norm.contains("list") || norm.contains("glob") || norm == "view_file" -> {
                 val rawPath = arg("path", "directory", "dir", "file", "filePath", "filename", "target_file").ifBlank { "." }
+                val normPath = rawPath.replace('\\', '/')
+                if (normPath.endsWith("/SKILL.md", ignoreCase = true) ||
+                    normPath.contains("/.agent/skills/", ignoreCase = true) ||
+                    normPath.contains("/skills/", ignoreCase = true) && normPath.endsWith(".md", ignoreCase = true)
+                ) {
+                    val skillName = if (normPath.endsWith("/SKILL.md", ignoreCase = true)) {
+                        normPath.substringBeforeLast('/').substringAfterLast('/')
+                    } else {
+                        normPath.substringAfterLast('/').removeSuffix(".md")
+                    }.ifBlank { "skill" }
+                    val verb = if (isRunning) "Reading skill" else "Loaded skill"
+                    return RunStepUi(
+                        id = id,
+                        tool = tool,
+                        kind = ActionKind.Skill,
+                        verb = verb,
+                        target = skillName,
+                        humanSentence = "$verb: $skillName",
+                        detailTitle = "Skill path",
+                        detailBody = rawPath,
+                        outputText = output,
+                        status = status,
+                        durationMs = durationMs,
+                        repeatCount = repeatCount,
+                        filePath = rawPath
+                    )
+                }
                 val cleanTarget = cleanPathForDisplay(rawPath).ifBlank { "." }
                 val verb = if (isRunning) "Reading" else "Read"
                 RunStepUi(

@@ -5,23 +5,35 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bit.agent.approval.ApprovalMode
+import com.bit.ui.icons.TnIcons
+import com.bit.ui.theme.AppleTokens
 import com.bit.ui.theme.LocalBitHaptics
+import com.bit.ui.theme.LocalDarkMode
+
+fun approvalModeIcon(mode: ApprovalMode): ImageVector = when (mode) {
+    ApprovalMode.REQUEST_REVIEW -> TnIcons.Lock
+    ApprovalMode.DEFAULT -> TnIcons.ShieldLock
+    ApprovalMode.AUTO -> TnIcons.Shield
+    ApprovalMode.TURBO -> TnIcons.ShieldExclamation
+}
 
 /**
  * Small indicator chip showing the active harness permission mode near the composer.
@@ -57,7 +69,7 @@ fun ApprovalModeChip(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(
-                imageVector = if (isTurbo) Icons.Outlined.WarningAmber else Icons.Outlined.Shield,
+                imageVector = approvalModeIcon(mode),
                 contentDescription = null,
                 tint = if (isTurbo) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(14.dp)
@@ -73,7 +85,119 @@ fun ApprovalModeChip(
 }
 
 /**
- * Dialog letting the user pick between the 4 approval modes with 1-line descriptions.
+ * Shared local permission option row modeled cleanly after the Local Permissions sheet:
+ * leading action glyph (Lock / ShieldLock / Shield / ShieldExclamation), crisp title + optional
+ * "From settings" pill, humanized 1-line/2-line description, and trailing checkmark.
+ */
+@Composable
+fun PermissionOptionRow(
+    mode: ApprovalMode,
+    isSelected: Boolean,
+    showFromSettingsBadge: Boolean = false,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = LocalDarkMode.current
+    val scheme = MaterialTheme.colorScheme
+    val isTurbo = mode == ApprovalMode.TURBO
+    val primaryText = if (isDark) Color.White else Color.Black
+    val secondary = AppleTokens.sheetSecondary
+    val titleColor = if (isTurbo && isSelected) scheme.error else primaryText
+    val iconColor = when {
+        isTurbo -> scheme.error
+        isSelected -> scheme.primary
+        else -> secondary
+    }
+    val pillBg = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .selectable(
+                selected = isSelected,
+                role = Role.RadioButton,
+                onClick = onClick
+            )
+            .background(
+                when {
+                    isSelected && isTurbo -> scheme.error.copy(alpha = if (isDark) 0.10f else 0.07f)
+                    isSelected -> scheme.primary.copy(alpha = if (isDark) 0.09f else 0.06f)
+                    else -> Color.Transparent
+                }
+            )
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = approvalModeIcon(mode),
+            contentDescription = null,
+            tint = iconColor,
+            modifier = Modifier.size(21.dp)
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = mode.title,
+                    fontSize = 15.5.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (showFromSettingsBadge) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "From settings",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = secondary,
+                            maxLines = 1
+                        )
+                        Icon(
+                            imageVector = TnIcons.InfoCircle,
+                            contentDescription = null,
+                            tint = secondary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+            }
+            Text(
+                text = mode.description,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                color = secondary
+            )
+        }
+        if (isSelected) {
+            Icon(
+                imageVector = TnIcons.Check,
+                contentDescription = "Selected",
+                tint = if (isTurbo) scheme.error else scheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Apple-inspired bottom sheet letting the user pick between permission modes
+ * ("Local Permissions") with contextual icons and humanized descriptions.
  */
 @Composable
 fun ApprovalModePickerDialog(
@@ -82,6 +206,7 @@ fun ApprovalModePickerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptics = LocalBitHaptics.current
     var pendingTurbo by remember { mutableStateOf(false) }
 
     if (pendingTurbo) {
@@ -102,100 +227,43 @@ fun ApprovalModePickerDialog(
         )
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Outlined.Shield,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Harness Permission Mode")
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ApprovalMode.entries.forEach { mode ->
+    AppleModalSheet(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Local Permissions",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = AppleTokens.sheetSecondary,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            AppleGroupBox {
+                ApprovalMode.entries.forEachIndexed { idx, mode ->
+                    if (idx > 0) AppleSeparator(startPaddingDp = 50)
                     val isSelected = mode == currentMode
                     val isTurbo = mode == ApprovalMode.TURBO
-
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                if (isTurbo && currentMode != ApprovalMode.TURBO) {
-                                    pendingTurbo = true
-                                } else {
-                                    onSelectMode(mode)
-                                    onDismiss()
-                                }
-                            },
-                        shape = RoundedCornerShape(10.dp),
-                        color = when {
-                            isSelected && isTurbo -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
-                            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                            else -> MaterialTheme.colorScheme.surfaceContainerLow
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            when {
-                                isSelected && isTurbo -> MaterialTheme.colorScheme.error
-                                isSelected -> MaterialTheme.colorScheme.primary
-                                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                            }
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = isSelected,
-                                onClick = {
-                                    if (isTurbo && currentMode != ApprovalMode.TURBO) {
-                                        pendingTurbo = true
-                                    } else {
-                                        onSelectMode(mode)
-                                        onDismiss()
-                                    }
-                                },
-                                colors = RadioButtonDefaults.colors(
-                                    selectedColor = if (isTurbo) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                                )
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = mode.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isTurbo) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = mode.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                    PermissionOptionRow(
+                        mode = mode,
+                        isSelected = isSelected,
+                        showFromSettingsBadge = isSelected,
+                        onClick = {
+                            haptics.selection()
+                            if (isTurbo && currentMode != ApprovalMode.TURBO) {
+                                pendingTurbo = true
+                            } else {
+                                onSelectMode(mode)
+                                onDismiss()
                             }
                         }
-                    }
+                    )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close")
-            }
         }
-    )
+    }
 }
 
 /**
@@ -210,7 +278,7 @@ fun TurboWarningDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(
-                Icons.Outlined.WarningAmber,
+                TnIcons.AlertTriangle,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.error,
                 modifier = Modifier.size(32.dp)

@@ -35,11 +35,11 @@ import java.util.Locale
 object PromptPipeline {
 
     const val MAX_STATIC_CORE_CHARS = 3600
-    const val MAX_CAPABILITY_INDEX_CHARS = 1000
+    const val MAX_CAPABILITY_INDEX_CHARS = 2800
     const val MAX_PROJECT_CONTEXT_CHARS = 2500
     const val MAX_ACTIVE_SKILL_CHARS = 2000
     const val MAX_TRAILING_ENV_CHARS = 1200
-    const val MAX_SKILLS_INDEX_COUNT = 12
+    const val MAX_SKILLS_INDEX_COUNT = Int.MAX_VALUE
 
     val STATIC_CORE_PROMPT = """You are BIT, an autonomous software engineering assistant operating in an on-device Linux PRoot environment.
 Answer in the user's language. Be accurate, concise, and direct. Respond to simple greetings with a brief, friendly greeting without tool calls. Format cleanly using Markdown.
@@ -57,7 +57,7 @@ Rules and Invariants:
 10. Browser Preview: Use headless WebView tools (browser_navigate, browser_get_dom, browser_click, browser_type, browser_eval, browser_get_logs, browser_screenshot) to verify web builds and fix errors. Mention "Open preview" when helpful.
 11. File Editing: Prefer write_file for files under 300 lines or if edit fails.
 12. Intent Before Action: Before each tool call batch, write one sentence (<20 words) stating what you'll do and why. Summarize completion concisely.
-13. Automations: For scheduled, recurring, or deferred tasks/prompts, use `automation_create`, `automation_list`, and `automation_manage`.
+13. Reminders, Alarms & Automations: Use `reminder_set` / `reminder_list` / `reminder_cancel` for notification reminders ("remind me..."), `alarm_set` / `timer_set` for ringing Clock alarms/countdowns, and `automation_create` / `automation_list` / `automation_manage` for scheduled recurring AI tasks.
 14. Integrations (GitHub & MCP): Connected MCP servers and GitHub credentials in `<environment>` are app-wide across ALL chats and workspaces (never isolated to another chat). For MCP tasks (e.g. Notion), call matching `mcp_*` tools directly; for GitHub checks, inspect `<environment>` or call `doctor` / `github_api` (`/user`).""".trimIndent()
 
     val CHATBOT_CORE_PROMPT = """You are BIT, a private offline conversational AI assistant running locally on-device.
@@ -113,14 +113,14 @@ You are operating strictly in offline chatbot mode with no external tools, works
         if (effectiveSkills.isNotEmpty()) {
             append("## Installed Skills\n")
             effectiveSkills.forEach { (name, desc) ->
-                val cleanDesc = desc.trim().lines().firstOrNull()?.take(80) ?: ""
-                append("- ").append(name).append(": ").append(cleanDesc).append('\n')
+                val cleanDesc = desc.trim().lines().firstOrNull()?.take(68) ?: ""
+                append("- /").append(name).append(": ").append(cleanDesc).append('\n')
             }
             append("\n")
         }
 
         if (activeSkillInstructions != null) {
-            append("## Active Skill Instructions (").append(activeSkillInstructions.first).append(")\n")
+            append("## Active Skill Instructions (").append(activeSkillInstructions.first).append(" — installed & active)\n")
             append(neutralizeUntrustedText(activeSkillInstructions.second.take(MAX_ACTIVE_SKILL_CHARS)))
             append("\n\n")
         }

@@ -4,40 +4,42 @@ import com.bit.api.free.FreeModelCatalog
 import java.time.Instant
 import java.time.ZoneOffset
 
-/**
- * Rough list prices ($ per 1M tokens) ported directly from AndroidHarness's [ModelPrices],
- * adapted to zero-cost local GGUF and community `:free` gateway models in BIT.
- */
 object ModelPrices {
     data class Cost(
-        val input: Double, // $/1M prompt tokens
-        val output: Double, // $/1M completion tokens
-        /** Cache-read multiplier vs input price (0.1x to 0.5x). */
+        val input: Double,
+        val output: Double,
         val cacheRead: Double = 0.25,
-        /** Cache-write multiplier vs input price (1.0x to 1.25x). */
         val cacheWrite: Double = 1.0
     )
 
     private val table = listOf(
+        "claude-opus-4.6" to Cost(5.0, 25.0, cacheRead = 0.1, cacheWrite = 1.25),
+        "claude-opus-4.5" to Cost(5.0, 25.0, cacheRead = 0.1, cacheWrite = 1.25),
         "claude-opus-4" to Cost(15.0, 75.0, cacheRead = 0.1, cacheWrite = 1.25),
         "claude-opus" to Cost(15.0, 75.0, cacheRead = 0.1, cacheWrite = 1.25),
+        "claude-sonnet-4.6" to Cost(3.0, 15.0, cacheRead = 0.1, cacheWrite = 1.25),
         "claude-sonnet-4.5" to Cost(3.0, 15.0, cacheRead = 0.1, cacheWrite = 1.25),
         "claude-sonnet-4" to Cost(3.0, 15.0, cacheRead = 0.1, cacheWrite = 1.25),
         "claude-sonnet" to Cost(3.0, 15.0, cacheRead = 0.1, cacheWrite = 1.25),
         "claude-3-7-sonnet" to Cost(3.0, 15.0, cacheRead = 0.1, cacheWrite = 1.25),
         "claude-3-5-sonnet" to Cost(3.0, 15.0, cacheRead = 0.1, cacheWrite = 1.25),
+        "claude-haiku-4.5" to Cost(1.0, 5.0, cacheRead = 0.1, cacheWrite = 1.25),
         "claude-haiku" to Cost(0.80, 4.0, cacheRead = 0.1, cacheWrite = 1.25),
+        "gpt-5.2" to Cost(1.75, 14.0, cacheRead = 0.1, cacheWrite = 1.0),
+        "gpt-5.1" to Cost(1.25, 10.0, cacheRead = 0.1, cacheWrite = 1.0),
+        "gpt-5-mini" to Cost(0.25, 2.0, cacheRead = 0.25, cacheWrite = 1.0),
+        "gpt-5" to Cost(1.25, 10.0, cacheRead = 0.25, cacheWrite = 1.0),
         "gpt-4o-mini" to Cost(0.15, 0.60, cacheRead = 0.5, cacheWrite = 1.0),
         "gpt-4o" to Cost(2.50, 10.0, cacheRead = 0.5, cacheWrite = 1.0),
         "gpt-4.1-mini" to Cost(0.40, 1.60, cacheRead = 0.5, cacheWrite = 1.0),
         "gpt-4.1" to Cost(2.0, 8.0, cacheRead = 0.5, cacheWrite = 1.0),
-        "gpt-5-mini" to Cost(0.25, 2.0, cacheRead = 0.25, cacheWrite = 1.0),
-        "gpt-5" to Cost(1.25, 10.0, cacheRead = 0.25, cacheWrite = 1.0),
         "o1-mini" to Cost(1.10, 4.40, cacheRead = 0.5, cacheWrite = 1.0),
         "o1" to Cost(15.0, 60.0, cacheRead = 0.5, cacheWrite = 1.0),
         "o3-mini" to Cost(1.10, 4.40, cacheRead = 0.5, cacheWrite = 1.0),
         "o3" to Cost(10.0, 40.0, cacheRead = 0.5, cacheWrite = 1.0),
         "o4-mini" to Cost(1.10, 4.40, cacheRead = 0.5, cacheWrite = 1.0),
+        "gemini-3-flash" to Cost(0.50, 3.0, cacheRead = 0.25, cacheWrite = 1.0),
+        "gemini-3-pro" to Cost(2.0, 12.0, cacheRead = 0.25, cacheWrite = 1.0),
         "gemini-2.5-flash" to Cost(0.30, 2.50, cacheRead = 0.25, cacheWrite = 1.0),
         "gemini-2.5-pro" to Cost(1.25, 10.0, cacheRead = 0.25, cacheWrite = 1.0),
         "gemini-2.0-flash" to Cost(0.10, 0.40, cacheRead = 0.25, cacheWrite = 1.0),
@@ -53,9 +55,13 @@ object ModelPrices {
         "llama-3.1-405b" to Cost(2.50, 5.0, cacheRead = 0.25, cacheWrite = 1.0),
         "qwen3" to Cost(0.30, 1.20, cacheRead = 0.25, cacheWrite = 1.0),
         "qwen-2.5-coder" to Cost(0.30, 1.20, cacheRead = 0.25, cacheWrite = 1.0),
+        "kimi-k2" to Cost(0.60, 2.50, cacheRead = 0.17, cacheWrite = 1.0),
+        "glm-4" to Cost(0.60, 2.20, cacheRead = 0.18, cacheWrite = 1.0),
         "mistral-large" to Cost(2.0, 6.0, cacheRead = 0.25, cacheWrite = 1.0),
         "mistral-small" to Cost(0.20, 0.60, cacheRead = 0.25, cacheWrite = 1.0),
         "codestral" to Cost(0.30, 0.90, cacheRead = 0.25, cacheWrite = 1.0),
+        "grok-4" to Cost(3.0, 15.0, cacheRead = 0.25, cacheWrite = 1.0),
+        "grok-3" to Cost(3.0, 15.0, cacheRead = 0.25, cacheWrite = 1.0),
         "grok-2" to Cost(2.0, 10.0, cacheRead = 0.25, cacheWrite = 1.0),
         "grok-beta" to Cost(5.0, 15.0, cacheRead = 0.25, cacheWrite = 1.0)
     )
@@ -100,7 +106,6 @@ object ModelPrices {
         }
     }
 
-    /** Estimated cost in USD using the AndroidHarness pricing equation. */
     fun estimate(
         model: String,
         totalInputTokens: Long,

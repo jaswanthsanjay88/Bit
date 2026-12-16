@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.2.0
+
+Changes since `v2.2.0-beta.3`.
+
+### Skills, Chat & Navigation
+- Improved Agent Skill directory and file path resolution across workspace and app-private skill stores (`/skills`, `.agent/skills`, slug normalization, and reference files).
+- Fixed duplicate thinking animations during active agent and reasoning runs.
+- Enabled direct navigation to Workspace Files and Terminal from the top bar and drawer menus.
+- Added a quick `/` command button to the composer toolbar and fixed pasted file paths or URLs falsely opening the slash command menu.
+
+### Rich Math Rendering
+- Bundled offline KaTeX rendering in an isolated local WebView for display equations, matrices, align blocks, and complex inline math expressions.
+
+### Network Proxy, Privacy & Cost Usage
+- Added persistent global HTTP/SOCKS5 proxy configuration with Keystore-encrypted optional credentials and bypass host/CIDR rules.
+- Added Privacy & Security controls: biometric/PIN app lock with auto-lock timeout, screenshot blocking (`FLAG_SECURE`), hardened cloud backup exclusions, and an in-app Privacy Policy viewer.
+- Updated model pricing rates and redesigned the Usage & Statistics screen with clear token, cache, and cost formula breakdowns.
+
 ## 2.2.0-beta.3
 
 Changes since `v2.2.0-beta.2`.

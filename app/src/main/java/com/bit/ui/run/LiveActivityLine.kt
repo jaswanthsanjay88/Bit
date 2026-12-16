@@ -96,7 +96,6 @@ fun LiveActivityLine(
                     is LiveActivity.Idle -> "idle"
                     is LiveActivity.Running -> "running"
                     is LiveActivity.Waiting -> "waiting"
-                    is LiveActivity.Stalled -> "stalled"
                     is LiveActivity.Failed -> "failed"
                 }
 
@@ -209,56 +208,6 @@ fun LiveActivityLine(
                             }
                         }
 
-                        is LiveActivity.Stalled -> {
-                            FlowRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = Spacing.md, vertical = Spacing.xs)
-                                    .semantics {
-                                        liveRegion = LiveRegionMode.Polite
-                                        contentDescription = "Stalled, no progress for ${current.stalledForSec} seconds"
-                                    },
-                                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                                verticalArrangement = Arrangement.Center,
-                                itemVerticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                                    modifier = Modifier.padding(vertical = Spacing.sm)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(Spacing.smMd)
-                                            .clip(CircleShape)
-                                            .background(ext.warning)
-                                    )
-                                    Text(
-                                        text = "No progress for ${current.stalledForSec}s",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = ext.warning,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                TextButton(
-                                    onClick = onRetry,
-                                    modifier = Modifier.heightIn(min = Spacing.xxl),
-                                    contentPadding = PaddingValues(horizontal = Spacing.smMd)
-                                ) {
-                                    Text("Retry", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
-                                }
-                                TextButton(
-                                    onClick = onSkip,
-                                    modifier = Modifier.heightIn(min = Spacing.xxl),
-                                    contentPadding = PaddingValues(horizontal = Spacing.smMd)
-                                ) {
-                                    Text("Skip", style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-
                         is LiveActivity.Failed -> {
                             Row(
                                 modifier = Modifier
@@ -307,7 +256,6 @@ private fun LiveActivityPreviewStack() {
     Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
         LiveActivityLine(state = LiveActivity.Running("Writing index.html", 12, 3, 5))
         LiveActivityLine(state = LiveActivity.Waiting("a1", "Needs your approval ↑"))
-        LiveActivityLine(state = LiveActivity.Stalled("Running tests", 20))
         LiveActivityLine(state = LiveActivity.Failed("Provider hit a rate limit."))
     }
 }

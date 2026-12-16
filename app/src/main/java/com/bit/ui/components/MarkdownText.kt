@@ -387,7 +387,7 @@ internal fun parseMarkdown(text: String): List<MarkdownElement> {
         when {
             // Block math: \[...\]
             line.trimStart().startsWith("\\[") || line.trimStart().startsWith("\\\\[") -> {
-                val isDouble = line.contains("\\\\[")
+                val isDouble = line.trimStart().startsWith("\\\\[")
                 val startPat = if (isDouble) "\\\\[" else "\\["
                 val startCol = line.indexOf(startPat)
                 val after = line.substring(startCol + startPat.length)
@@ -398,18 +398,18 @@ internal fun parseMarkdown(text: String): List<MarkdownElement> {
                     else -> -1
                 }
                 if (sameEnd != -1) {
-                    elements.add(MarkdownElement.MathBlock(after.substring(0, sameEnd).trim().replace("\\\\", "\\"), false))
+                    elements.add(MarkdownElement.MathBlock(after.substring(0, sameEnd).trim(), false))
                 } else {
                     val mathLines = mutableListOf<String>()
-                    if (after.isNotBlank()) mathLines.add(after.replace("\\\\", "\\"))
+                    if (after.isNotBlank()) mathLines.add(after)
                     i++
                     while (i < lines.size && !lines[i].contains(endSingle) && !lines[i].contains(endDouble)) {
-                        mathLines.add(lines[i].replace("\\\\", "\\")); i++
+                        mathLines.add(lines[i]); i++
                     }
                     if (i < lines.size) {
                         val cl = lines[i]
                         val ci = if (cl.contains(endDouble)) cl.indexOf(endDouble) else cl.indexOf(endSingle)
-                        if (ci > 0) mathLines.add(cl.substring(0, ci).replace("\\\\", "\\"))
+                        if (ci > 0) mathLines.add(cl.substring(0, ci))
                     }
                     elements.add(MarkdownElement.MathBlock(mathLines.joinToString("\n").trim(), false))
                 }
@@ -417,17 +417,24 @@ internal fun parseMarkdown(text: String): List<MarkdownElement> {
 
             // LaTeX math environments
             LATEX_BEGIN_REGEX.containsMatchIn(line) -> {
-                val norm = line.replace("\\\\", "\\").replace(LATEX_NORM_FIX, "\\begin{")
+                val norm = line.replace(LATEX_NORM_FIX, "\\begin{")
                 val envMatch = LATEX_ENV_REGEX.find(norm)
                 val envName = envMatch?.groupValues?.get(1) ?: "equation"
                 val starred = envMatch?.groupValues?.get(2) ?: ""
                 val endRx = Regex("""\\{1,2}end\s*\{${Regex.escape(envName)}${Regex.escape(starred)}\}""")
-                val mathLines = mutableListOf<String>()
-                i++
-                while (i < lines.size && !endRx.containsMatchIn(lines[i])) {
-                    mathLines.add(lines[i].replace("\\\\", "\\")); i++
+                val expr = if (endRx.containsMatchIn(norm)) {
+                    norm.replace(Regex("""\\\\end\s*\{"""), "\\end{").trim()
+                } else {
+                    val mathLines = mutableListOf<String>(norm)
+                    i++
+                    while (i < lines.size && !endRx.containsMatchIn(lines[i])) {
+                        mathLines.add(lines[i]); i++
+                    }
+                    if (i < lines.size) {
+                        mathLines.add(lines[i].replace(Regex("""\\\\end\s*\{"""), "\\end{"))
+                    }
+                    mathLines.joinToString("\n").trim()
                 }
-                val expr = mathLines.joinToString("\n").trim()
                 if (expr.isNotBlank()) elements.add(MarkdownElement.MathBlock(expr, false))
             }
 
@@ -437,14 +444,14 @@ internal fun parseMarkdown(text: String): List<MarkdownElement> {
                 val after = line.substring(startCol + 2)
                 val sameEnd = after.indexOf("$$")
                 if (sameEnd != -1) {
-                    val expr = after.substring(0, sameEnd).trim().replace("\\\\", "\\")
+                    val expr = after.substring(0, sameEnd).trim()
                     elements.add(MarkdownElement.MathBlock(expr, expr.contains("#")))
                 } else {
                     val mathLines = mutableListOf<String>()
-                    if (after.isNotBlank()) mathLines.add(after.replace("\\\\", "\\"))
+                    if (after.isNotBlank()) mathLines.add(after)
                     i++
                     while (i < lines.size && !lines[i].contains("$$")) {
-                        mathLines.add(lines[i].replace("\\\\", "\\")); i++
+                        mathLines.add(lines[i]); i++
                     }
                     val expr = mathLines.joinToString("\n").trim()
                     elements.add(MarkdownElement.MathBlock(expr, expr.contains("#")))
@@ -604,11 +611,41 @@ private fun findStarClose(text: String, from: Int): Int {
 }
 
 /** Pure function — no @Composable, no MaterialTheme reads. */
+private fun isValidInlineMath(expr: String): Boolean {
+    if (expr.isBlank() || expr.contains('\n')) return false
+    if (expr.first().isWhitespace() || expr.last().isWhitespace()) return false
+    if (expr.all { it.isDigit() || it == '.' || it == ',' }) return false
+    if (expr.first().isDigit() && expr.contains(' ')) return false
+    return true
+}
+
+private fun needsKatexInline(expr: String): Boolean =
+    expr.contains("\\frac") ||
+        expr.contains("\\dfrac") ||
+        expr.contains("\\tfrac") ||
+        expr.contains("\\sqrt") ||
+        expr.contains("\\sum") ||
+        expr.contains("\\int") ||
+        expr.contains("\\prod") ||
+        expr.contains("\\lim") ||
+        expr.contains("\\binom") ||
+        expr.contains("\\begin") ||
+        expr.contains("\\vec") ||
+        expr.contains("\\hat") ||
+        expr.contains("\\bar") ||
+        expr.contains("\\overline") ||
+        expr.contains("\\mathbb") ||
+        expr.contains("\\mathcal") ||
+        expr.contains("\\left") ||
+        expr.contains("_{") ||
+        expr.contains("^{")
+
 internal fun buildInlineFormatted(
     text: String,
     colors: InlineColors,
     onCitationClick: ((Int) -> Unit)? = null,
-    validCitationIndices: Set<Int>? = null
+    validCitationIndices: Set<Int>? = null,
+    inlineMathCollector: MutableMap<String, String>? = null
 ): AnnotatedString = buildAnnotatedString {
     var i = 0
     val chars = text.toCharArray()
@@ -710,17 +747,31 @@ internal fun buildInlineFormatted(
             i + 1 < chars.size && chars[i] == '\\' && chars[i + 1] == '(' -> {
                 val endIdx = text.indexOf("\\)", i + 2)
                 if (endIdx != -1) {
-                    val rendered = renderMathToUnicode(text.substring(i + 2, endIdx))
-                    withStyle(SpanStyle(fontFamily = MapleMonoFontFamily, fontStyle = FontStyle.Italic, color = colors.mathColor)) { append(rendered) }
+                    val expr = text.substring(i + 2, endIdx)
+                    if (inlineMathCollector != null && isValidInlineMath(expr) && needsKatexInline(expr)) {
+                        val id = "math_${inlineMathCollector.size}"
+                        inlineMathCollector[id] = expr
+                        appendInlineContent(id, expr)
+                    } else {
+                        val rendered = renderMathToUnicode(expr)
+                        withStyle(SpanStyle(fontFamily = MapleMonoFontFamily, fontStyle = FontStyle.Italic, color = colors.mathColor)) { append(rendered) }
+                    }
                     i = endIdx + 2
                 } else { append(chars[i]); i++ }
             }
             // Inline math $...$
             chars[i] == '$' && (i + 1 >= chars.size || chars[i + 1] != '$') -> {
                 val end = text.indexOf('$', i + 1)
-                if (end != -1 && end > i + 1) {
-                    val rendered = renderMathToUnicode(text.substring(i + 1, end))
-                    withStyle(SpanStyle(fontFamily = MapleMonoFontFamily, fontStyle = FontStyle.Italic, color = colors.mathColor)) { append(rendered) }
+                val expr = if (end != -1 && end > i + 1) text.substring(i + 1, end) else null
+                if (expr != null && isValidInlineMath(expr)) {
+                    if (inlineMathCollector != null && needsKatexInline(expr)) {
+                        val id = "math_${inlineMathCollector.size}"
+                        inlineMathCollector[id] = expr
+                        appendInlineContent(id, expr)
+                    } else {
+                        val rendered = renderMathToUnicode(expr)
+                        withStyle(SpanStyle(fontFamily = MapleMonoFontFamily, fontStyle = FontStyle.Italic, color = colors.mathColor)) { append(rendered) }
+                    }
                     i = end + 1
                 } else { append(chars[i]); i++ }
             }
@@ -926,6 +977,72 @@ private fun MarkdownElementView(
 }
 
 @Composable
+private fun RichMarkdownText(
+    text: String,
+    colors: InlineColors,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    val hasMathTokens = remember(text) { text.contains('$') || text.contains("\\(") }
+    val baseCitations = rememberCitationInlineContent()
+    if (!hasMathTokens) {
+        Text(
+            text = cachedInlineFormatting(text, colors),
+            inlineContent = baseCitations,
+            style = style,
+            color = color,
+            modifier = modifier
+        )
+        return
+    }
+    val citationHandler = LocalCitationHandler.current
+    val validIndices = LocalValidCitationIndices.current
+    val mathSizes = remember(text) { androidx.compose.runtime.mutableStateMapOf<String, androidx.compose.ui.unit.IntSize>() }
+    val density = LocalDensity.current
+    val (annotated, collectedMath) = remember(text, colors, citationHandler, validIndices) {
+        val collector = linkedMapOf<String, String>()
+        val built = buildInlineFormatted(text, colors, citationHandler, validIndices, collector)
+        built to collector
+    }
+    val mergedInline = remember(baseCitations, collectedMath, mathSizes.toMap(), colors.mathColor, density) {
+        if (collectedMath.isEmpty()) {
+            baseCitations
+        } else {
+            val out = LinkedHashMap<String, InlineTextContent>(baseCitations.size + collectedMath.size)
+            out.putAll(baseCitations)
+            collectedMath.forEach { (id, tex) ->
+                val measured = mathSizes[tex]
+                val estWidth = (measured?.width?.plus(6) ?: (tex.length * 9).coerceIn(28, 240)).dp
+                val estHeight = (measured?.height?.plus(2) ?: 26).dp
+                out[id] = InlineTextContent(
+                    Placeholder(
+                        width = with(density) { estWidth.toSp() },
+                        height = with(density) { estHeight.toSp() },
+                        placeholderVerticalAlign = PlaceholderVerticalAlign.Center
+                    )
+                ) {
+                    KaTeXInlineMath(tex, colors.mathColor) { w, h ->
+                        if (w > 0 && h > 0) {
+                            val next = androidx.compose.ui.unit.IntSize(w, h)
+                            if (mathSizes[tex] != next) mathSizes[tex] = next
+                        }
+                    }
+                }
+            }
+            out
+        }
+    }
+    Text(
+        text = annotated,
+        inlineContent = mergedInline,
+        style = style,
+        color = color,
+        modifier = modifier
+    )
+}
+
+@Composable
 private fun HeadingText(
     text: String,
     colors: InlineColors,
@@ -933,9 +1050,9 @@ private fun HeadingText(
     verticalPad: androidx.compose.ui.unit.Dp,
     alpha: Float = 1f
 ) {
-    Text(
-        text = cachedInlineFormatting(text, colors),
-        inlineContent = rememberCitationInlineContent(),
+    RichMarkdownText(
+        text = text,
+        colors = colors,
         style = style,
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
         modifier = Modifier.padding(vertical = verticalPad)
@@ -946,9 +1063,9 @@ private fun HeadingText(
 private fun BodyText(text: String, colors: InlineColors, bodyColor: Color) {
     val lineSpacing = com.bit.ui.theme.LocalChatLayoutPrefs.current.lineSpacingMultiplier
     val baseStyle = MaterialTheme.typography.bodyLarge
-    Text(
-        text = cachedInlineFormatting(text, colors),
-        inlineContent = rememberCitationInlineContent(),
+    RichMarkdownText(
+        text = text,
+        colors = colors,
         style = baseStyle.copy(lineHeight = (baseStyle.fontSize.value * lineSpacing).sp),
         color = bodyColor
     )
@@ -1005,9 +1122,9 @@ private fun BulletPointView(text: String, level: Int, colors: InlineColors, body
             color = MaterialTheme.colorScheme.tertiary,
             modifier = Modifier.padding(top = 1.dp)
         )
-        Text(
-            text = cachedInlineFormatting(text, colors),
-            inlineContent = rememberCitationInlineContent(),
+        RichMarkdownText(
+            text = text,
+            colors = colors,
             style = textStyle,
             color = bodyColor,
             modifier = Modifier.weight(1f)
@@ -1031,9 +1148,9 @@ private fun NumberedPointView(text: String, number: String, colors: InlineColors
             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.90f),
             modifier = Modifier.padding(top = 1.dp)
         )
-        Text(
-            text = cachedInlineFormatting(text, colors),
-            inlineContent = rememberCitationInlineContent(),
+        RichMarkdownText(
+            text = text,
+            colors = colors,
             style = textStyle,
             color = bodyColor,
             modifier = Modifier.weight(1f)
@@ -1058,8 +1175,9 @@ private fun BlockQuoteView(text: String, level: Int, colors: InlineColors) {
                 .height(18.dp)
                 .background(MaterialTheme.colorScheme.primary)
         )
-        Text(
-            text = cachedInlineFormatting(text, colors),
+        RichMarkdownText(
+            text = text,
+            colors = colors,
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.98f),
             modifier = Modifier.weight(1f)
@@ -1265,7 +1383,7 @@ private fun CodeBlockView(code: String, language: String) {
                         .clickable {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText(language, code))
-                            Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                            BitToastManager.showSuccess("Copied to clipboard")
                         }
                         .semantics { contentDescription = "Copy code" },
                     contentAlignment = Alignment.Center
@@ -1753,57 +1871,52 @@ private fun tableCellTextStyle(
 
 @Composable
 private fun MathBlockView(expression: String, isTypst: Boolean) {
-    val renderedMath = remember(expression) { renderMathToUnicode(expression) }
-    val mathColor = MaterialTheme.colorScheme.primary
-    val bgColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-
+    val bgColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.small)
+            .clip(RoundedCornerShape(14.dp))
             .background(bgColor)
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(text = "\u2211", fontFamily = MapleMonoFontFamily, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = mathColor)
-            Text(
-                text = if (isTypst) "TYPST" else "MATH",
-                fontFamily = MapleMonoFontFamily, fontSize = 10.sp, fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-            )
-        }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-        Box(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(10.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = renderedMath,
-                fontFamily = MapleMonoFontFamily, fontSize = 16.sp,
-                fontStyle = FontStyle.Italic,
-                color = MaterialTheme.colorScheme.onSurface, lineHeight = 24.sp
-            )
+        if (!isTypst) {
+            KaTeXMathBlock(tex = expression, modifier = Modifier.fillMaxWidth())
+        } else {
+            val renderedMath = remember(expression) { renderMathToUnicode(expression) }
+            Box(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = renderedMath,
+                    fontFamily = MapleMonoFontFamily,
+                    fontSize = 16.sp,
+                    fontStyle = FontStyle.Italic,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 24.sp
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun InlineMathView(expression: String) {
-    val renderedMath = remember(expression) { renderMathToUnicode(expression) }
-    Text(
-        text = renderedMath,
-        fontFamily = MapleMonoFontFamily,
-        fontSize = 14.sp,
-        fontStyle = FontStyle.Italic,
-        color = MaterialTheme.colorScheme.primary,
+    val color = MaterialTheme.colorScheme.primary
+    var widthDp by remember(expression) { mutableIntStateOf((expression.length * 9).coerceIn(28, 260)) }
+    var heightDp by remember(expression) { mutableIntStateOf(26) }
+    Box(
         modifier = Modifier
-            .clip(MaterialTheme.shapes.extraSmall)
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
-            .padding(horizontal = 5.dp, vertical = 1.dp)
-    )
+            .width(widthDp.dp)
+            .height(heightDp.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        KaTeXInlineMath(tex = expression, color = color) { w, h ->
+            if (w > 0) widthDp = (w + 6).coerceIn(20, 320)
+            if (h > 0) heightDp = (h + 2).coerceIn(20, 140)
+        }
+    }
 }
 
 // ── Util ──

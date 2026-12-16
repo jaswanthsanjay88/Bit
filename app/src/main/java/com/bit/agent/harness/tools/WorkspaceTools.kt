@@ -1032,7 +1032,7 @@ class TodoWriteTool(
 
     override val promptOrder: Int = 105
     override val systemPromptContribution: String = """
-        Use 'todo_write' to record and update multi-step plans. Send the full list each time to reflect current progress.
+        Use 'todo_write' proactively for complex multi-step tasks (3+ distinct steps or user-supplied task lists); skip it for trivial single-step or purely conversational queries. Keep at most one task 'in_progress' at a time, mark tasks 'completed' immediately when finished, and send the full list on each call.
     """.trimIndent()
 
     override val definition: ToolDefinition = ToolDefinition(
@@ -1131,11 +1131,19 @@ class TodoWriteTool(
 
             onSaveTodos?.invoke(items)
 
-            val summary = "Updated todo list: $pendingCount pending, $inProgressCount in progress, $completedCount completed."
+            val allCompletedWithoutVerify = items.size >= 3 &&
+                items.all { it.status == "completed" } &&
+                items.none { it.content.contains(Regex("""\b(verif|test|tests|build|lint|check)\b""", RegexOption.IGNORE_CASE)) }
+            val verifyNudge = if (allCompletedWithoutVerify) {
+                " NOTE: All 3+ tasks are completed without a verification step — verify build/tests/output before your final summary."
+            } else ""
+
+            val summary = "Updated todo list: $pendingCount pending, $inProgressCount in progress, $completedCount completed.$verifyNudge"
             val payload = JSONObject().apply {
                 put("pending", pendingCount)
                 put("in_progress", inProgressCount)
                 put("completed", completedCount)
+                if (verifyNudge.isNotEmpty()) put("verification_nudge", verifyNudge.trim())
                 put("todos", org.json.JSONArray(items.map { todo ->
                     JSONObject().apply {
                         put("id", todo.id)

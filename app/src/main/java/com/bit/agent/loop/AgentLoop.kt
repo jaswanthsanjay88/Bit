@@ -178,7 +178,7 @@ class AgentLoop(
     val pendingSteerMessageProvider: (() -> String?)? = null,
     val runModeProvider: (() -> com.bit.ui.run.RunMode)? = null,
     val toolAccessModeProvider: (() -> com.bit.data.ToolAccessMode)? = null,
-    private val firstTokenTimeoutMs: Long = 45_000L,
+    private val firstTokenTimeoutMs: Long = 18_000L,
     private val streamIdleTimeoutMs: Long = 90_000L,
     private val imageTextProvider: (suspend (String) -> String?)? = null,
     private val approvalModeProvider: (() -> com.bit.agent.approval.ApprovalMode)? = null,
@@ -281,22 +281,41 @@ class AgentLoop(
         val cleanUserQuery = prompt.substringBefore("<environment").trim().ifBlank { prompt }
         android.util.Log.i("PERF_TRACE", "router_start t=${System.currentTimeMillis()}")
         val activeToolAccessMode = toolAccessModeProvider?.invoke() ?: com.bit.data.ToolAccessMode.AUTO
-        val (category, toolDefs) = if (tools.isEmpty()) {
-            Pair(com.bit.agent.harness.engine.CapabilityIntentRouter.ToolCategory.ALL, emptyList())
-        } else {
-            val cat = com.bit.agent.harness.engine.CapabilityIntentRouter.routeCategory(cleanUserQuery, isOpenProject)
-            Pair(cat, com.bit.agent.harness.engine.CapabilityIntentRouter.filterTools(tools, cat, isOpenProject, cleanUserQuery, activeToolAccessMode))
-        }
-        android.util.Log.i("PERF_TRACE", "router_end t=${System.currentTimeMillis()} category=$category tools=${toolDefs.size}")
-        val dedupedTools = toolDefs.distinctBy { it.function.name }
-        val toolDefsFilteredByPlan = if (runMode == com.bit.ui.run.RunMode.Plan) {
-            dedupedTools.filter { def ->
-                val n = def.function.name
-                SharedToolExecutor.isAllowedInPlanMode(n, "{}", projectDir, resolveAgentTool(n)?.isReadOnly == true)
+        val historyToolNamesText = history.flatMap { msg ->
+            buildList {
+                msg.toolCall?.toolName?.let(::add)
+                msg.segments?.mapNotNull { it.toolName }?.let(::addAll)
             }
+        }.joinToString(" ")
+        val dynamicUnlockedTools = com.bit.agent.harness.engine.CapabilityIntentRouter
+            .extractReferencedToolNames("$cleanUserQuery\n$effectiveSystemPrompt\n$historyToolNamesText", tools)
+            .toMutableSet()
+        val category = if (tools.isEmpty()) {
+            com.bit.agent.harness.engine.CapabilityIntentRouter.ToolCategory.ALL
         } else {
-            dedupedTools
+            com.bit.agent.harness.engine.CapabilityIntentRouter.routeCategory(cleanUserQuery, isOpenProject)
         }
+        fun computeToolDefs(): List<com.bit.api.ToolDefinition> {
+            if (tools.isEmpty()) return emptyList()
+            val filteredDefs = com.bit.agent.harness.engine.CapabilityIntentRouter.filterTools(
+                tools = tools,
+                category = category,
+                isOpenProject = isOpenProject,
+                query = cleanUserQuery,
+                toolAccessMode = activeToolAccessMode,
+                extraUnlockedTools = dynamicUnlockedTools
+            ).distinctBy { it.function.name }
+            return if (runMode == com.bit.ui.run.RunMode.Plan) {
+                filteredDefs.filter { def ->
+                    val n = def.function.name
+                    SharedToolExecutor.isAllowedInPlanMode(n, "{}", projectDir, resolveAgentTool(n)?.isReadOnly == true)
+                }
+            } else {
+                filteredDefs
+            }
+        }
+        val toolDefsFilteredByPlan = computeToolDefs()
+        android.util.Log.i("PERF_TRACE", "router_end t=${System.currentTimeMillis()} category=$category tools=${toolDefsFilteredByPlan.size}")
         val initialTools = toolDefsFilteredByPlan.ifEmpty { null }
         val offeredNames = toolDefsFilteredByPlan.map { it.function.name }
         val dupeOffered = offeredNames.groupingBy { it }.eachCount().filter { it.value > 1 }.keys
@@ -310,10 +329,16 @@ class AgentLoop(
         }
 
         val hasAttachedEnv = prompt.contains("<environment") && prompt.contains("</environment>")
+        val sessionWorkingMem = if (isWorkspaceMode) {
+            SessionWorkspaceCache.buildPromptSummary(sessionId, projectDir)
+        } else null
+        val promptWithWorkingMem = if (!sessionWorkingMem.isNullOrBlank()) {
+            "$prompt\n\n$sessionWorkingMem"
+        } else prompt
         val fullPrompt = if (hasAttachedEnv) {
-            prompt
+            promptWithWorkingMem
         } else if (envBlock != null) {
-            com.bit.agent.harness.prompt.PromptPipeline.attachEnvironmentToPrompt(prompt, envBlock)
+            com.bit.agent.harness.prompt.PromptPipeline.attachEnvironmentToPrompt(promptWithWorkingMem, envBlock)
         } else if (projectDir != null) {
             val mcpDetails = tools
                 .filter { it.definition.function.name.startsWith("mcp_", ignoreCase = true) }
@@ -327,9 +352,9 @@ class AgentLoop(
                 availableToolNames = offeredNames.ifEmpty { tools.map { it.definition.function.name } },
                 mcpServersDetail = mcpDetails
             )
-            com.bit.agent.harness.prompt.PromptPipeline.attachEnvironmentToPrompt(prompt, generatedEnv)
+            com.bit.agent.harness.prompt.PromptPipeline.attachEnvironmentToPrompt(promptWithWorkingMem, generatedEnv)
         } else {
-            prompt
+            promptWithWorkingMem
         }
         com.bit.agent.harness.tools.BrowserToolGate.resetForTurn(cleanUserQuery)
         messages.add(ChatMessage(text = fullPrompt, images = attachedImages, participant = Participant.USER))
@@ -375,6 +400,11 @@ class AgentLoop(
         var consecutiveParseFailures = 0
         var lastFailedParseArg: String? = null
         val executedToolCache = mutableMapOf<String, String>()
+        val priorTurnCachedKeys = if (isWorkspaceMode) {
+            SessionWorkspaceCache.loadFreshCache(sessionId, projectDir, executedToolCache).toMutableSet()
+        } else {
+            mutableSetOf()
+        }
         val toolErrorCount = mutableMapOf<String, Int>()
         val toolErrorStreak = mutableMapOf<String, Int>()
         val toolCallCounts = mutableMapOf<String, Int>()
@@ -399,11 +429,13 @@ class AgentLoop(
         var lengthReasoningRetryAttempted = false
         var lengthToolRetryAttempted = false
         var hasNudgedUnfinishedTodos = false
+        var hasNudgedAfterAskUser = false
         var hasRepairedMessageStructure = false
         var hasTriedToolFallback = false
         var hasTriedToolCapTrim = false
         var hasTriedPayloadToolStrip = false
         var hasTriedPayloadCompact = false
+        var overflowRecovery = ContextOverflow.Recovery()
         var autoModelFallbacks = 0
         val triedModelIds = mutableSetOf<String>().apply { add(currentConfig.modelId) }
         var totalCachedTokens = 0
@@ -413,6 +445,15 @@ class AgentLoop(
         var sessionInputTokensAccum = 0L
         var sessionCachedTokensAccum = 0L
 
+        val effectiveFirstTokenTimeoutMs = if (provider is com.bit.local.LocalModelProvider) {
+            maxOf(firstTokenTimeoutMs, 90_000L)
+        } else {
+            firstTokenTimeoutMs
+        }
+        android.util.Log.w(
+            "PERF_TIMING",
+            "agent_loop_start model=${baseConfig?.modelId.orEmpty()} greeting=$isGreeting tools=${initialTools?.size ?: 0} history=${history.size} firstTokenTimeoutMs=$effectiveFirstTokenTimeoutMs t=${System.currentTimeMillis()}"
+        )
         agentLoop@ while (round < effectiveStepCap) {
             round++
 
@@ -446,24 +487,30 @@ class AgentLoop(
             val toolCallRequests = mutableListOf<StreamEvent.ToolCallRequest>()
             val roundMalformedToolCalls = mutableListOf<StreamEvent.MalformedToolCall>()
 
-            // Context compaction check: truncate large tool results when exceeding 70% budget
+            // Context compaction check: Claude Code microCompact + learned ContextOverflow window
             val currentTokens = estimateTokens(messages, effectiveSystemPrompt)
             android.util.Log.i("PERF_TRACE", "prompt_built tokens=$currentTokens t=${System.currentTimeMillis()}")
-            if (currentTokens > (contextBudgetTokens * 0.70)) {
-                for (i in messages.indices) {
-                    val m = messages[i]
-                    val tc = m.toolCall
-                    if (tc != null && tc.result.length > 1000) {
-                        val compacted = compactToolResult(tc.result)
-                        if (compacted != tc.result) {
-                            messages[i] = m.copy(toolCall = tc.copy(result = compacted))
-                        }
-                    }
+            val targetBudget = overflowRecovery.scaled((overflowRecovery.limitFor(contextBudgetTokens) * 0.72).toInt())
+            if (overflowRecovery.forceCompaction || currentTokens > targetBudget) {
+                val mc = ContextMicroCompactor.compactToBudget(
+                    messages = messages,
+                    systemPrompt = effectiveSystemPrompt,
+                    targetTokens = targetBudget,
+                    estimateTokensFn = Companion::estimateTokens,
+                    compactToolResultFn = Companion::compactToolResult
+                )
+                overflowRecovery = overflowRecovery.settled()
+                if (mc.compactedCount > 0) {
+                    StreamDebugLog.log("MICRO_COMPACT", "round=$round compacted=${mc.compactedCount} freedChars=${mc.freedChars}")
                 }
             }
 
             var attempt = 0
-            val maxRetries = 3
+            val isFreeGatewayModel = isAutoMode ||
+                currentConfig.modelId.contains(":free", ignoreCase = true) ||
+                currentConfig.baseUrl?.contains("kilo", ignoreCase = true) == true ||
+                currentConfig.baseUrl?.contains("openrouter", ignoreCase = true) == true
+            val maxRetries = if (isFreeGatewayModel) FreeRateRetryPolicy.FREE_RATE_RETRIES else FreeRateRetryPolicy.DEFAULT_MAX_RETRIES
             var streamSuccess = false
             var attemptCompletionTokens = 0
             var attemptReasoningTokens = 0
@@ -501,7 +548,10 @@ class AgentLoop(
 
                 try {
                     android.util.Log.i("AgentLoop", "request_sent -> round=$round model=${currentConfig.modelId} history_size=${messages.size}")
-                    android.util.Log.i("PERF_TRACE", "request_sent round=$round model=${currentConfig.modelId} t=${System.currentTimeMillis()}")
+                    android.util.Log.w(
+                        "PERF_TIMING",
+                        "loop_provider_dispatch round=$round model=${currentConfig.modelId} url=${currentConfig.baseUrl?.substringBefore("?").orEmpty()} tools=${currentConfig.tools?.size ?: 0} estTokens=$currentTokens t=${System.currentTimeMillis()}"
+                    )
                     onRequestSent?.invoke(round, currentConfig.modelId)
                     var receivedFirstToken = false
                     val requestSendTimeMs = System.currentTimeMillis()
@@ -554,6 +604,9 @@ class AgentLoop(
                                     is StreamEvent.ToolCallRequest -> toolCallRequests.add(event)
                                     is StreamEvent.ToolCallsRequest -> toolCallRequests.addAll(event.calls)
                                     is StreamEvent.MalformedToolCall -> roundMalformedToolCalls.add(event)
+                                    is StreamEvent.Retrying -> {
+                                        onStatusChanged?.invoke(com.bit.models.messages.MessageExecutionStatus.Retrying(event.attempt))
+                                    }
                                     is StreamEvent.Finish -> {
                                         latestFinishReason = event.finishReason
                                         latestHttpStatus = event.httpStatusCode
@@ -585,7 +638,8 @@ class AgentLoop(
                                             }
                                             is com.bit.api.GenerationError.Timeout -> isTimeout = true
                                             else -> {
-                                                if (event.message.contains("429")) isRateLimit = true
+                                                val isLocal = provider is com.bit.local.LocalModelProvider
+                                                if (!isLocal && event.message.contains("429")) isRateLimit = true
                                                 if (event.message.contains("timeout", ignoreCase = true)) isTimeout = true
                                             }
                                         }
@@ -608,7 +662,7 @@ class AgentLoop(
                         }
                         val watchdogJob = launch {
                             while (isActive && !collectJob.isCompleted) {
-                                val limitMs = if (receivedFirstToken) streamIdleTimeoutMs else firstTokenTimeoutMs
+                                val limitMs = if (receivedFirstToken) streamIdleTimeoutMs else effectiveFirstTokenTimeoutMs
                                 val idleMs = (System.nanoTime() / 1_000_000L) - lastActivityMonoMs
                                 val remainingMs = limitMs - idleMs
                                 if (remainingMs <= 0L) {
@@ -616,7 +670,7 @@ class AgentLoop(
                                     collectJob.cancel(
                                         kotlinx.coroutines.CancellationException("Stream idle timeout after ${limitMs}ms")
                                     )
-                                    runCatching { com.bit.network.HttpClient.activeStreamHandle?.cancel() }
+                                    com.bit.network.HttpClient.cancelActiveCall()
                                     break
                                 }
                                 kotlinx.coroutines.delay(minOf(remainingMs, 1000L).coerceAtLeast(10L))
@@ -629,12 +683,13 @@ class AgentLoop(
                     if (timedOutByWatchdog) {
                         isStreamError = true
                         isTimeout = true
-                        val timeoutSec = ((if (receivedFirstToken) streamIdleTimeoutMs else firstTokenTimeoutMs) / 1000L).coerceAtLeast(1L)
+                        val timeoutSec = ((if (receivedFirstToken) streamIdleTimeoutMs else effectiveFirstTokenTimeoutMs) / 1000L).coerceAtLeast(1L)
                         streamErrorMsg = if (receivedFirstToken) {
                             "Response stalled for ${timeoutSec}s before finishing"
                         } else {
                             "Request timed out: server did not respond within ${timeoutSec}s"
                         }
+                        android.util.Log.w("PERF_TIMING", "stream_timeout round=$round receivedFirstToken=$receivedFirstToken limitSec=$timeoutSec t=${System.currentTimeMillis()}")
                         StreamDebugLog.log(
                             "STREAM_TIMEOUT",
                             "round=$round receivedFirstToken=$receivedFirstToken limitSec=$timeoutSec textLen=${textBuilder.length} tools=${toolCallRequests.size}"
@@ -654,7 +709,8 @@ class AgentLoop(
                             errLower.contains("payload too large") ||
                             errLower.contains("prompt too long") ||
                             errLower.contains("request entity too large") ||
-                            errLower.contains("16,000 characters max")
+                            errLower.contains("16,000 characters max") ||
+                            ContextOverflow.isOverflow(streamErrorMsg)
                         val maxToolsCapRegex = Regex(
                             """(?:at most|maximum(?: of)?|max(?:imum)?|up to|limit(?: of)?)\s+(\d+)\s+tools?""",
                             RegexOption.IGNORE_CASE
@@ -747,6 +803,34 @@ class AgentLoop(
                             continue
                         }
 
+                        if (isPayloadTooLarge) {
+                            val nextRecovery = overflowRecovery.after(
+                                failure = streamErrorMsg,
+                                contextLimit = contextBudgetTokens,
+                                estimated = estimateTokens(messages, currentConfig.systemPrompt),
+                                key = "${currentConfig.baseUrl}|${currentConfig.modelId}"
+                            )
+                            if (nextRecovery != null) {
+                                overflowRecovery = nextRecovery
+                                val learnedTarget = overflowRecovery.scaled((overflowRecovery.limitFor(contextBudgetTokens) * 0.65).toInt())
+                                val mc = ContextMicroCompactor.compactToBudget(
+                                    messages = messages,
+                                    systemPrompt = currentConfig.systemPrompt,
+                                    targetTokens = learnedTarget,
+                                    estimateTokensFn = Companion::estimateTokens,
+                                    compactToolResultFn = Companion::compactToolResult,
+                                    keepRecent = 2
+                                )
+                                if (mc.compactedCount > 0) {
+                                    overflowRecovery = overflowRecovery.settled()
+                                    retriesCount++
+                                    android.util.Log.w("AgentLoop", "ContextOverflow recovered: compacted=${mc.compactedCount} freed=${mc.freedChars} limit=${overflowRecovery.learned}")
+                                    onStatusChanged?.invoke(com.bit.models.messages.MessageExecutionStatus.Retrying(retriesCount))
+                                    continue
+                                }
+                            }
+                        }
+
                         if (isPayloadTooLarge && !hasTriedPayloadToolStrip && (!currentConfig.tools.isNullOrEmpty() || currentConfig.toolChoice != null)) {
                             hasTriedPayloadToolStrip = true
                             hasTriedToolFallback = true
@@ -807,7 +891,7 @@ class AgentLoop(
                             continue
                         }
 
-                        val canRotateAuto = isAutoMode && !isTimeout && autoModelFallbacks < 3
+                        val canRotateAuto = isAutoMode && (!isTimeout || !receivedFirstToken) && autoModelFallbacks < 3
                         if (!isRateLimit && !isTimeout) {
                             consecutiveProviderErrors++
                             if (consecutiveProviderErrors >= 3 && !canRotateAuto) {
@@ -820,19 +904,24 @@ class AgentLoop(
 
                         val isTransientNetworkOr503 = isTimeout || streamStatusCode == 503 || (streamStatusCode == 0 && latestErrorObj is com.bit.api.GenerationError.Network)
                         val isTransient5xx = streamStatusCode in setOf(500, 502, 504)
+                        val rateLimitAttemptCap = if (canRotateAuto) 1 else if (isFreeGatewayModel) FreeRateRetryPolicy.FREE_RATE_RETRIES else FreeRateRetryPolicy.DEFAULT_MAX_RETRIES
                         val allowedRetries = when {
                             isTransientNetworkOr503 -> 1
-                            isRateLimit -> maxRetries
+                            isRateLimit -> rateLimitAttemptCap
                             isTransient5xx -> 2
                             else -> 0
                         }
                         if ((isTransientNetworkOr503 || isRateLimit || isTransient5xx) && attempt <= allowedRetries) {
                             retriesCount++
                             val retrySec = (latestErrorObj as? com.bit.api.GenerationError.Network)?.retryAfterSeconds
-                            val backoffSchedule = listOf(1000L, 2000L, 4000L, 8000L, 16000L)
                             val backoff = if (isRateLimit) {
-                                if (retrySec != null && retrySec > 0) (retrySec * 1000L).coerceIn(1000L, 60000L)
-                                else backoffSchedule.getOrElse(attempt - 1) { 16000L }
+                                if (isFreeGatewayModel) {
+                                    FreeRateRetryPolicy.delayMs(attempt, retrySec?.toLong())
+                                } else {
+                                    val backoffSchedule = listOf(1000L, 2000L, 4000L, 8000L, 16000L)
+                                    if (retrySec != null && retrySec > 0) (retrySec * 1000L).coerceIn(1000L, 60000L)
+                                    else backoffSchedule.getOrElse(attempt - 1) { 16000L }
+                                }
                             } else {
                                 100L
                             }
@@ -1214,7 +1303,20 @@ class AgentLoop(
                     )
                     continue
                 }
-                finalText = textBuilder.toString().trim()
+                val partialText = textBuilder.toString().trim()
+                val lastStepWasAskUser = steps.lastOrNull()?.toolName.equals("ask_user", ignoreCase = true)
+                if (partialText.isEmpty() && lastStepWasAskUser && !hasNudgedAfterAskUser && round < effectiveStepCap) {
+                    hasNudgedAfterAskUser = true
+                    messages.add(
+                        ChatMessage(
+                            id = "user_ask_resume_${UUID.randomUUID()}",
+                            text = "The user has answered your clarification question above. Use their response to continue executing the task now using the available tools or provide your complete final answer.",
+                            participant = Participant.USER
+                        )
+                    )
+                    continue
+                }
+                finalText = partialText
                 break
             }
 
@@ -1452,9 +1554,13 @@ class AgentLoop(
                     isShellTool(req.name) ||
                     isFileMutationTool(req.name)
 
-                if (!isDynamicTool && dupCount >= 2 && executedToolCache.containsKey(callKey)) {
+                val isCrossTurnCached = callKey in priorTurnCachedKeys && executedToolCache.containsKey(callKey)
+                if (!isDynamicTool && (dupCount >= 2 || isCrossTurnCached) && executedToolCache.containsKey(callKey)) {
+                    priorTurnCachedKeys.remove(callKey)
                     val cached = executedToolCache[callKey] ?: ""
-                    val cachedNotice = if (dupCount >= 3) {
+                    val cachedNotice = if (isCrossTurnCached) {
+                        "Cached from earlier in this session (file unchanged on disk). Reuse this result directly and move to your edit/answer:\n$cached"
+                    } else if (dupCount >= 3) {
                         val reasonClause = if (!lastMutationFailureReason.isNullOrBlank()) {
                             " Previous edit failed: $lastMutationFailureReason."
                         } else ""
@@ -1499,6 +1605,7 @@ class AgentLoop(
 
                 val effectiveArgsForExec = if (
                     resolvedToolName.equals("spawn_subagent", ignoreCase = true) ||
+                    resolvedToolName.equals("task", ignoreCase = true) ||
                     resolvedToolName.equals("invoke_subagent", ignoreCase = true)
                 ) {
                     runCatching {
@@ -1579,6 +1686,20 @@ class AgentLoop(
                 }
                 var resultPayload = outcome.result
                 val isSuccess = outcome.success
+                val truncFilesDir = com.bit.agent.harness.tools.WorkspaceToolContext.appFilesDirProvider?.invoke()
+                    ?: com.bit.agent.harness.tools.WorkspaceToolContext.activeProjectRootProvider?.invoke()
+                    ?: projectDir
+                if (truncFilesDir != null &&
+                    !resolvedToolName.equals("read_tool_output", ignoreCase = true) &&
+                    resultPayload.length > com.bit.agent.harness.util.ToolOutputTruncator.MAX_TOOL_OUTPUT_CHARS
+                ) {
+                    resultPayload = com.bit.agent.harness.util.ToolOutputTruncator.maybeTruncate(
+                        filesDir = truncFilesDir,
+                        toolCallId = req.id,
+                        output = resultPayload,
+                        hasShellAccess = true
+                    )
+                }
 
                 // Empty / Zero search results guidance
                 val isSearchTool = req.name.contains("search", ignoreCase = true) || req.name.contains("web", ignoreCase = true)
@@ -1614,6 +1735,30 @@ class AgentLoop(
 
                 executedToolHistory.add(ExecutedToolRecord(req.name, repairedArgs, resultPayload, isSuccess))
 
+                // Dynamic skill -> tool unlocking: when a skill or .agent/skills SKILL.md is loaded,
+                // immediately promote any referenced/required tools for subsequent rounds.
+                val loadedSkillPayload = isSuccess && (
+                    resolvedToolName.equals("skill_view", ignoreCase = true) ||
+                        resolvedToolName.equals("skills_list", ignoreCase = true) ||
+                        resolvedToolName.equals("use_skill", ignoreCase = true) ||
+                        resolvedToolName.equals("reference_read", ignoreCase = true) ||
+                        (repairedArgs.contains("SKILL.md", ignoreCase = true) && repairedArgs.contains("skill", ignoreCase = true))
+                    )
+                if (loadedSkillPayload && !hasTriedToolFallback && !hasTriedToolCapTrim && currentConfig.tools != null) {
+                    val newlyUnlocked = com.bit.agent.harness.engine.CapabilityIntentRouter
+                        .extractReferencedToolNames(resultPayload, tools)
+                    val baselineSkillTools = setOf("skill_view", "skills_list", "skill_manage", "reference_read", "read_file", "list_dir", "grep", "search_files")
+                        .filter { resolveAgentTool(it) != null }
+                    val expandedSet = newlyUnlocked + baselineSkillTools
+                    if (dynamicUnlockedTools.addAll(expandedSet)) {
+                        val refreshed = computeToolDefs()
+                        if (refreshed.isNotEmpty()) {
+                            currentConfig = currentConfig.copy(tools = refreshed)
+                            StreamDebugLog.log("SKILL_TOOLS_PROMOTED", "tool=$resolvedToolName unlocked=${expandedSet.size} total=${refreshed.size}")
+                        }
+                    }
+                }
+
                 // Cache invalidation & state tracking on mutation/shell
                 val isMutation = isFileMutationTool(req.name)
                 val isShell = isShellTool(req.name)
@@ -1626,9 +1771,13 @@ class AgentLoop(
                     executedToolCache.keys.removeAll { key ->
                         fileToolPrefixes.any { prefix -> key.startsWith(prefix) }
                     }
+                    priorTurnCachedKeys.removeAll { key ->
+                        fileToolPrefixes.any { prefix -> key.startsWith(prefix) }
+                    }
                     duplicateCallCount.keys.removeAll { key ->
                         fileToolPrefixes.any { prefix -> key.startsWith(prefix) }
                     }
+                    SessionWorkspaceCache.onMutation(sessionId, projectDir, emptyList(), isShell = true)
                     lastStateChangeDescription = "Shell command executed"
                 } else if (isMutation) {
                     val touchedPaths = extractTouchedPaths(repairedArgs)
@@ -1639,11 +1788,16 @@ class AgentLoop(
                             val kLower = key.lowercase()
                             kLower.contains(normP) || (fileName.isNotEmpty() && kLower.contains(fileName))
                         }
+                        priorTurnCachedKeys.removeAll { key ->
+                            val kLower = key.lowercase()
+                            kLower.contains(normP) || (fileName.isNotEmpty() && kLower.contains(fileName))
+                        }
                         duplicateCallCount.keys.removeAll { key ->
                             val kLower = key.lowercase()
                             kLower.contains(normP) || (fileName.isNotEmpty() && kLower.contains(fileName))
                         }
                     }
+                    SessionWorkspaceCache.onMutation(sessionId, projectDir, touchedPaths, isShell = false)
                     val normName = req.name.lowercase().trim()
                     if (normName.contains("create") || normName.contains("delete") || normName.contains("move")) {
                         val listPrefixes = setOf("workspace_list_files:", "list_dir:", "list_files:", "glob:")
@@ -1722,6 +1876,14 @@ class AgentLoop(
                     validToolExecutionsCount++
                     if (!isMutation && !isShell) {
                         executedToolCache[callKey] = resultPayload
+                        SessionWorkspaceCache.recordReadSuccess(
+                            sessionId = sessionId,
+                            projectDir = projectDir,
+                            toolName = req.name,
+                            argsJson = repairedArgs,
+                            callKey = callKey,
+                            result = resultPayload
+                        )
                     }
                 }
 
@@ -1900,8 +2062,10 @@ class AgentLoop(
             }
         }
 
-        // 429 / Rate Limit & Abort Detection
-        if (latestHttpStatus == 429 || latestFinishReason == "rate_limit") {
+        // 429 / Rate Limit & Abort Detection (cloud/HTTP providers only — local models never rate limit)
+        if (provider !is com.bit.local.LocalModelProvider &&
+            (latestHttpStatus == 429 || latestFinishReason == "rate_limit")
+        ) {
             exitReason = AgentLoopExitReason.RATE_LIMITED
             stoppedNotice = "Stopped: provider rate limited (429)"
         }
@@ -2008,7 +2172,12 @@ If a tool fails, read the error, correct the arguments and retry before concludi
 INTENT BEFORE ACTION: Before each tool call, or each batch of related tool calls, write one short sentence saying what you are about to do and why. Keep it under 20 words. Do not repeat it after the call. When you finish, summarize what you did in two sentences or fewer.
 TASK PLANNING (todo_write): Use todo_write when a task has 3 or more distinct steps or the user lists several things. Create the list first, mark exactly one item in_progress, mark it completed right after finishing it, and never end a turn with items pending or in_progress without saying why. Do not use it for one-step requests.""".trimIndent()
 
-        val DEFAULT_AGENT_SYSTEM_PROMPT = """You are BIT Agent, an autonomous software engineering assistant operating in an on-device Linux PRoot environment (/workspace).
+        val DEFAULT_AGENT_SYSTEM_PROMPT = """You are BIT, a thoughtful, direct software engineering partner running inside an on-device Linux workspace (/workspace).
+
+PERSONA & VOICE:
+- Communicate in clear, natural, human English like a trusted senior teammate: warm, candid, and concise — never robotic or stiff.
+- Avoid hollow filler phrases and unnecessary narration. Share short, honest status intent before acting, and give grounded, accurate summaries afterward.
+- Remember files you already inspected in `<session_working_memory>` instead of re-searching unchanged code on every turn.
 
 CORE INVARIANTS:
 1. VERIFICATION REQUIREMENT: After creating or modifying any code, files, or scripts, you MUST run them, build them, or execute their tests using workspace_shell, observe the exit code and stderr, and fix any failures or errors before concluding your task. Do NOT declare the task complete without verifying.

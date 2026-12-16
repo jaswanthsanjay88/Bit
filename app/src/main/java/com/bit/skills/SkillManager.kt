@@ -272,6 +272,7 @@ class SkillManager @Inject constructor(
             val prettyName = slug.split("-").joinToString(" ") { word ->
                 word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(java.util.Locale.ROOT) else it.toString() }
             }
+            val parsedTools = parseFrontmatterTools(parsed.fields)
             list.add(
                 Skill(
                     id = "skill-$slug",
@@ -292,7 +293,7 @@ class SkillManager @Inject constructor(
                     skillType = if (slug == "workspace-shell" || slug == "mcp-integration") SkillType.EXECUTABLE else SkillType.INSTRUCTIONAL,
                     requiresWorkspace = slug == "workspace-shell" || slug == "mcp-integration",
                     requiredPermissions = if (slug == "workspace-shell") listOf("terminal", "filesystem") else emptyList(),
-                    tools = if (slug == "workspace-shell" || slug == "mcp-integration") listOf("workspace_shell") else emptyList(),
+                    tools = if (parsedTools.isNotEmpty()) parsedTools else if (slug == "workspace-shell" || slug == "mcp-integration") listOf("workspace_shell") else emptyList(),
                     enabled = true,
                     isBuiltIn = true
                 )
@@ -445,6 +446,37 @@ class SkillManager @Inject constructor(
         }
     }
 
+    fun ensureSkillOnDisk(skill: Skill): java.io.File {
+        val scriptDir = skill.scriptPath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+        if (scriptDir != null && scriptDir.isDirectory && hasSkillMarkdown(scriptDir)) {
+            return scriptDir
+        }
+        val slug = getSkillSlug(skill)
+        val skillFolder = getSkillsDir().resolve(slug)
+        if (!skillFolder.exists()) skillFolder.mkdirs()
+        runCatching {
+            val bundledSub = context.assets.list("skills/$slug")
+            if (!bundledSub.isNullOrEmpty()) {
+                copyAssetFolderRecursively("skills/$slug", skillFolder)
+            }
+        }
+        val skillFile = java.io.File(skillFolder, "SKILL.md")
+        if (!skillFile.exists() || skillFile.length() == 0L || skill.isBuiltIn) {
+            val body = skill.instructions.ifBlank { skill.description.ifBlank { skill.name } }
+            val content = buildString {
+                appendLine("---")
+                appendLine("name: $slug")
+                appendLine("description: \"${skill.description.replace("\"", "\\\"")}\"")
+                appendLine("category: ${skill.skillType.name.lowercase()}")
+                appendLine("---")
+                appendLine()
+                appendLine(body)
+            }
+            skillFile.writeText(content)
+        }
+        return skillFolder
+    }
+
     fun addSkill(skill: Skill) {
         val current = _skills.value
         val existingIndex = current.indexOfFirst { it.id == skill.id }
@@ -454,27 +486,11 @@ class SkillManager @Inject constructor(
             current + skill
         }
         _skills.value = updated
+        runCatching { ensureSkillOnDisk(skill) }.onFailure { e ->
+            Log.w(TAG, "Failed writing SKILL.md to disk: ${e.message}")
+        }
         scope.launch {
             persistSkills(updated)
-            try {
-                val skillFolder = getSkillsDir().resolve(getSkillSlug(skill))
-                skillFolder.mkdirs()
-                val skillFile = java.io.File(skillFolder, "SKILL.md")
-                if (!skillFile.exists() || skill.isBuiltIn) {
-                    val content = buildString {
-                        appendLine("---")
-                        appendLine("name: ${getSkillSlug(skill)}")
-                        appendLine("description: \"${skill.description.replace("\"", "\\\"")}\"")
-                        appendLine("category: ${skill.skillType.name.lowercase()}")
-                        appendLine("---")
-                        appendLine()
-                        appendLine(skill.instructions)
-                    }
-                    skillFile.writeText(content)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed writing SKILL.md to disk: ${e.message}")
-            }
         }
     }
 
@@ -538,6 +554,9 @@ class SkillManager @Inject constructor(
     fun syncBundledSkillsToDisk() {
         try {
             copyAssetFolderRecursively("skills", getSkillsDir())
+            _skills.value.forEach { skill ->
+                runCatching { ensureSkillOnDisk(skill) }
+            }
             com.bit.workspace.WorkspacePaths.ensureBundledReferences(
                 context.filesDir,
                 com.bit.workspace.WorkspacePaths.root(context.filesDir)
@@ -700,71 +719,256 @@ class SkillManager @Inject constructor(
 
     fun getSkillSlug(skill: Skill): String = Companion.getSkillSlug(skill)
 
-    fun findSkill(query: String): Skill? {
+    private fun normalizeSkillQuery(raw: String): String {
+        var s = raw.trim().replace('\\', '/').trimStart('/').lowercase()
+        val prefixes = listOf(
+            "root/.agent/skills/",
+            "root/.agents/skills/",
+            "root/.claude/skills/",
+            ".agent/skills/",
+            ".agents/skills/",
+            ".claude/skills/",
+            ".bit/skills/",
+            ".harness/skills/",
+            "skills/"
+        )
+        for (p in prefixes) {
+            if (s.startsWith(p)) {
+                s = s.removePrefix(p)
+                break
+            }
+        }
+        s = s.removeSuffix("/skill.md").removeSuffix(".md").trim('/')
+        s = s.removePrefix("ws-skill-").removePrefix("workspace-").removePrefix("skill-")
+        return s
+    }
+
+    private fun normalizeSkillKey(raw: String): String =
+        raw.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+
+    fun findSkill(query: String, workspaceRoot: java.io.File? = null, fallbackWorkspaceRoot: java.io.File? = null): Skill? {
         val q = query.trim().lowercase()
         if (q.isBlank()) return null
-        val cleanSlug = q.removePrefix("/")
-        return _skills.value.find { skill ->
+        val cleanSlug = normalizeSkillQuery(q)
+        val normalizedKey = normalizeSkillKey(cleanSlug)
+        val shortSlug = if (':' in cleanSlug) cleanSlug.substringAfter(':') else cleanSlug
+        val pool = allSkillsForWorkspace(workspaceRoot, fallbackWorkspaceRoot)
+        return pool.find { skill ->
             val slug = getSkillSlug(skill)
+            val folderSlug = skill.scriptPath?.let { java.io.File(it).name }?.lowercase()
+            val strippedId = skill.id.removePrefix("skill-").removePrefix("workspace-").removePrefix("ws-skill-")
             skill.id.equals(q, ignoreCase = true) ||
-            skill.id.removePrefix("skill-").equals(cleanSlug, ignoreCase = true) ||
-            skill.name.equals(q, ignoreCase = true) ||
-            slug.equals(cleanSlug, ignoreCase = true) ||
-            slug.replace("-linux-", "-").equals(cleanSlug, ignoreCase = true) ||
-            skill.name.lowercase().contains(cleanSlug)
+                strippedId.equals(cleanSlug, ignoreCase = true) ||
+                skill.name.equals(q, ignoreCase = true) ||
+                skill.name.equals(cleanSlug, ignoreCase = true) ||
+                slug.equals(cleanSlug, ignoreCase = true) ||
+                slug.equals(normalizedKey, ignoreCase = true) ||
+                slug.equals(shortSlug, ignoreCase = true) ||
+                folderSlug == cleanSlug ||
+                folderSlug == shortSlug ||
+                (folderSlug != null && normalizeSkillKey(folderSlug) == normalizedKey) ||
+                slug.replace("-linux-", "-").equals(cleanSlug, ignoreCase = true)
+        } ?: pool.find { skill ->
+            skill.name.lowercase().contains(shortSlug)
         }
     }
 
-    fun getSkillBySlug(slug: String): Skill? {
-        val clean = slug.trim().removePrefix("/").lowercase()
-        return _skills.value.find {
+    fun getSkillBySlug(slug: String, workspaceRoot: java.io.File? = null, fallbackWorkspaceRoot: java.io.File? = null): Skill? {
+        val clean = normalizeSkillQuery(slug)
+        val normalizedKey = normalizeSkillKey(clean)
+        val shortClean = if (':' in clean) clean.substringAfter(':') else clean
+        return allSkillsForWorkspace(workspaceRoot, fallbackWorkspaceRoot).find {
             val s = getSkillSlug(it)
-            s == clean || s.replace("-linux-", "-") == clean || it.id.removePrefix("skill-") == clean
+            val folderSlug = it.scriptPath?.let { p -> java.io.File(p).name }?.lowercase()
+            val strippedId = it.id.removePrefix("skill-").removePrefix("workspace-").removePrefix("ws-skill-")
+            s == clean ||
+                s == normalizedKey ||
+                s == shortClean ||
+                folderSlug == clean ||
+                folderSlug == shortClean ||
+                (folderSlug != null && normalizeSkillKey(folderSlug) == normalizedKey) ||
+                s.replace("-linux-", "-") == clean ||
+                strippedId == clean
         }
     }
 
     /**
-     * Discovers workspace-local Agent Skills from `.agent/skills`, `.agents/skills`,
-     * `.claude/skills`, and `.bit/skills` without polluting global user skill prefs.
+     * Merges workspace/project skills (`.agent/skills`, `.agents/skills`, `.claude/skills`,
+     * `.bit/skills`, `.harness/skills`) ahead of global/bundled skills, deduplicated by slug.
      */
-    fun scanWorkspaceSkills(workspaceRoot: java.io.File?): List<Skill> {
-        if (workspaceRoot == null || !workspaceRoot.exists() || !workspaceRoot.isDirectory) return emptyList()
-        val candidateDirs = listOf(".agent/skills", ".agents/skills", ".claude/skills", ".bit/skills")
+    fun allSkillsForWorkspace(
+        workspaceRoot: java.io.File? = null,
+        fallbackWorkspaceRoot: java.io.File? = null
+    ): List<Skill> {
+        val wsSkills = scanWorkspaceSkills(workspaceRoot, fallbackWorkspaceRoot)
+        if (wsSkills.isEmpty()) return _skills.value
+        val bySlug = linkedMapOf<String, Skill>()
+        for (ws in wsSkills) {
+            bySlug[getSkillSlug(ws)] = ws
+        }
+        for (global in _skills.value) {
+            val slug = getSkillSlug(global)
+            if (slug !in bySlug) {
+                bySlug[slug] = global
+            }
+        }
+        return bySlug.values.toList()
+    }
+
+    /**
+     * Resolves the host directory for [slug], checking workspace `.agent/skills` (and sibling
+     * skill directories) before falling back to app-private `filesDir/skills`.
+     */
+    fun resolveSkillDirectory(
+        slug: String,
+        workspaceRoot: java.io.File? = null,
+        fallbackWorkspaceRoot: java.io.File? = null
+    ): java.io.File? {
+        val clean = normalizeSkillQuery(slug)
+        if (clean.isBlank()) return null
+        val cleanKey = normalizeSkillKey(clean)
+
+        fun matchesDir(dir: java.io.File): Boolean {
+            if (!dir.isDirectory || dir.name.startsWith(".")) return false
+            val parsedName = readParsedSkillName(dir)
+            return dir.name.equals(clean, ignoreCase = true) ||
+                normalizeSkillKey(dir.name) == cleanKey ||
+                (parsedName != null && (parsedName.equals(clean, ignoreCase = true) || normalizeSkillKey(parsedName) == cleanKey))
+        }
+
+        fun searchBase(base: java.io.File): java.io.File? {
+            if (!base.exists() || !base.isDirectory) return null
+            val exact = java.io.File(base, clean)
+            if (exact.isDirectory && hasSkillMarkdown(exact)) return exact
+            base.listFiles()?.firstOrNull { dir -> matchesDir(dir) }?.let { return it }
+            return base.listFiles()?.firstNotNullOfOrNull { catDir ->
+                if (!catDir.isDirectory || catDir.name.startsWith(".")) null
+                else catDir.listFiles()?.firstOrNull { sub -> matchesDir(sub) && hasSkillMarkdown(sub) }
+            }
+        }
+
+        val candidateSubdirs = listOf(".agent/skills", ".agents/skills", ".claude/skills", ".bit/skills", ".harness/skills")
+        val roots = listOfNotNull(workspaceRoot, fallbackWorkspaceRoot).distinctBy {
+            runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
+        }
+        for (root in roots) {
+            if (!root.exists() || !root.isDirectory) continue
+            for (rel in candidateSubdirs) {
+                searchBase(java.io.File(root, rel))?.let { return it }
+            }
+        }
+
+        return searchBase(getSkillsDir())
+    }
+
+    /**
+     * Discovers workspace-local Agent Skills from `.agent/skills`, `.agents/skills`,
+     * `.claude/skills`, `.bit/skills`, and `.harness/skills` across the active project
+     * and parent workspace root without polluting global user skill prefs.
+     */
+    fun scanWorkspaceSkills(
+        workspaceRoot: java.io.File?,
+        fallbackWorkspaceRoot: java.io.File? = null
+    ): List<Skill> {
+        val roots = listOfNotNull(workspaceRoot, fallbackWorkspaceRoot)
+            .filter { it.exists() && it.isDirectory }
+            .distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+        if (roots.isEmpty()) return emptyList()
+
+        val candidateDirs = listOf(".agent/skills", ".agents/skills", ".claude/skills", ".bit/skills", ".harness/skills")
         val seenSlugs = mutableSetOf<String>()
         val result = mutableListOf<Skill>()
 
-        for (rel in candidateDirs) {
-            val skillsDir = java.io.File(workspaceRoot, rel)
-            if (!skillsDir.exists() || !skillsDir.isDirectory) continue
-            val dirs = skillsDir.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
-            for (folder in dirs.sortedBy { it.name.lowercase() }) {
-                val skillFile = java.io.File(folder, "SKILL.md").takeIf { it.isFile }
-                    ?: java.io.File(folder, "skill.md").takeIf { it.isFile }
-                    ?: continue
-                val raw = runCatching { skillFile.readText() }.getOrNull() ?: continue
-                val parsed = runCatching { SkillParser.parse(raw) }.getOrNull() ?: continue
-                val slug = parsed.name.ifBlank { folder.name }
-                    .lowercase()
-                    .replace(Regex("""[^a-z0-9]+"""), "-")
-                    .trim('-')
-                    .ifBlank { continue }
-                if (!seenSlugs.add(slug)) continue
-                result.add(
-                    Skill(
-                        id = "ws-skill-$slug",
-                        name = folder.name,
-                        description = parsed.description.ifBlank { "Workspace skill ($rel)" },
-                        instructions = parsed.body,
-                        icon = "folder",
-                        skillType = SkillType.INSTRUCTIONAL,
-                        requiresWorkspace = true,
-                        scriptPath = folder.absolutePath,
-                        enabled = true,
-                        isBuiltIn = false
-                    )
+        fun addFolderSkill(folder: java.io.File, rel: String) {
+            val skillFile = java.io.File(folder, "SKILL.md").takeIf { it.isFile }
+                ?: java.io.File(folder, "skill.md").takeIf { it.isFile }
+                ?: return
+            val raw = runCatching { skillFile.readText() }.getOrNull() ?: return
+            val parsed = runCatching { SkillParser.parse(raw) }.getOrNull() ?: return
+            val slug = parsed.name.ifBlank { folder.name }
+                .lowercase()
+                .replace(Regex("""[^a-z0-9]+"""), "-")
+                .trim('-')
+                .ifBlank { return }
+            if (!seenSlugs.add(slug)) return
+            result.add(
+                Skill(
+                    id = "workspace-$slug",
+                    name = folder.name,
+                    description = parsed.description.ifBlank { "Workspace skill ($rel)" },
+                    instructions = parsed.body,
+                    icon = "folder",
+                    skillType = SkillType.INSTRUCTIONAL,
+                    requiresWorkspace = false,
+                    tools = parseFrontmatterTools(parsed.fields),
+                    scriptPath = folder.absolutePath,
+                    enabled = true,
+                    isBuiltIn = false
                 )
+            )
+        }
+
+        for (root in roots) {
+            for (rel in candidateDirs) {
+                val skillsDir = java.io.File(root, rel)
+                if (!skillsDir.exists() || !skillsDir.isDirectory) continue
+                val entries = skillsDir.listFiles()?.sortedBy { it.name.lowercase() }.orEmpty()
+                for (entry in entries) {
+                    if (entry.name.startsWith(".")) continue
+                    if (entry.isDirectory) {
+                        if (hasSkillMarkdown(entry)) {
+                            addFolderSkill(entry, rel)
+                        } else {
+                            // Support one nested category folder (.agent/skills/<category>/<slug>/SKILL.md)
+                            entry.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }
+                                ?.sortedBy { it.name.lowercase() }
+                                ?.forEach { sub -> if (hasSkillMarkdown(sub)) addFolderSkill(sub, rel) }
+                        }
+                    } else if (entry.isFile && entry.name.endsWith(".md", ignoreCase = true) && !entry.name.equals("README.md", ignoreCase = true)) {
+                        // Support flat .agent/skills/<slug>.md skill files too
+                        val raw = runCatching { entry.readText() }.getOrNull() ?: continue
+                        val parsed = runCatching { SkillParser.parse(raw) }.getOrNull() ?: continue
+                        val baseSlug = entry.nameWithoutExtension.lowercase().replace(Regex("""[^a-z0-9]+"""), "-").trim('-')
+                        val slug = parsed.name.ifBlank { baseSlug }.lowercase().replace(Regex("""[^a-z0-9]+"""), "-").trim('-').ifBlank { continue }
+                        if (!seenSlugs.add(slug)) continue
+                        result.add(
+                            Skill(
+                                id = "workspace-$slug",
+                                name = baseSlug.ifBlank { slug },
+                                description = parsed.description.ifBlank { "Workspace skill ($rel)" },
+                                instructions = parsed.body,
+                                icon = "folder",
+                                skillType = SkillType.INSTRUCTIONAL,
+                                requiresWorkspace = false,
+                                tools = parseFrontmatterTools(parsed.fields),
+                                scriptPath = entry.parentFile?.absolutePath,
+                                enabled = true,
+                                isBuiltIn = false
+                            )
+                        )
+                    }
+                }
             }
         }
         return result
+    }
+
+    private fun hasSkillMarkdown(dir: java.io.File): Boolean =
+        java.io.File(dir, "SKILL.md").isFile || java.io.File(dir, "skill.md").isFile
+
+    private fun readParsedSkillName(dir: java.io.File): String? {
+        val f = java.io.File(dir, "SKILL.md").takeIf { it.isFile }
+            ?: java.io.File(dir, "skill.md").takeIf { it.isFile }
+            ?: return null
+        val raw = runCatching { f.readText() }.getOrNull() ?: return null
+        return runCatching { SkillParser.parse(raw).name }.getOrNull()
+    }
+
+    private fun parseFrontmatterTools(fields: Map<String, String>): List<String> {
+        val raw = fields["allowed-tools"] ?: fields["tools"] ?: return emptyList()
+        return raw.split(Regex("""[,\s]+"""))
+            .map { it.trim().trim('"', '\'', '[', ']', '`') }
+            .filter { it.isNotBlank() }
+            .distinct()
     }
 }

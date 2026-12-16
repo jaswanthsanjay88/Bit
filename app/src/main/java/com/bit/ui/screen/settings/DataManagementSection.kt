@@ -43,11 +43,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -777,6 +779,22 @@ private fun LocalStorageSection(
 // ======================== DIALOGS ========================
 
 @Composable
+private fun SecureBackupDialogWindow() {
+    val context = LocalContext.current
+    val settings = remember(context) { com.bit.data.AppSettingsDataStore(context.applicationContext) }
+    val allowScreenshots by settings.allowScreenshots.collectAsStateWithLifecycle(initialValue = true)
+    DisposableEffect(context, allowScreenshots) {
+        val window = (context as? Activity)?.window
+        window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            if (allowScreenshots) {
+                window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+}
+
+@Composable
 private fun WebDavBackupPasswordDialog(
     backupPassword: String,
     onPasswordChange: (String) -> Unit,
@@ -787,6 +805,7 @@ private fun WebDavBackupPasswordDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
+    SecureBackupDialogWindow()
     val passwordsMatch = backupPassword.isNotEmpty() && backupPassword == backupPasswordConfirm
     val isPasswordStrong = backupPassword.length >= 6
 
@@ -850,6 +869,7 @@ private fun WebDavRestorePasswordDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
+    SecureBackupDialogWindow()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Restore Cloud Backup", fontWeight = FontWeight.Bold) },
@@ -903,6 +923,7 @@ private fun BackupDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
+    SecureBackupDialogWindow()
     val passwordsMatch = backupPassword.isNotEmpty() && backupPassword == backupPasswordConfirm
     val isPasswordStrong = backupPassword.length >= 6
 
@@ -973,6 +994,7 @@ private fun RestoreDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
+    SecureBackupDialogWindow()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Restore Local Backup", fontWeight = FontWeight.Bold) },

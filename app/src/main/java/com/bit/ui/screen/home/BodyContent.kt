@@ -171,11 +171,12 @@ fun GeneratingIndicator(
             tint = MaterialTheme.colorScheme.primary
         )
         Spacer(Modifier.width(8.dp))
-        Text(
-            text = if (thinkingEnabled) "Thinking" else "Generating",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.Medium
+        com.bit.ui.components.BitShimmerText(
+            text = if (thinkingEnabled) "Thinking" else "Working",
+            isLive = true,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            baseColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            highlightColor = MaterialTheme.colorScheme.onSurface
         )
         Spacer(Modifier.width(4.dp))
         Row(
@@ -645,12 +646,10 @@ fun BodyContent(
 
     val avatarPrefs = com.bit.ui.theme.LocalAvatarPrefs.current
     var runStartMs by remember(currentCid) { mutableLongStateOf(0L) }
-    var lastProgressMs by remember(currentCid) { mutableLongStateOf(0L) }
     LaunchedEffect(currentCid, chatState.isGenerating) {
         if (chatState.isGenerating) {
             val now = System.currentTimeMillis()
             if (runStartMs == 0L) runStartMs = now
-            lastProgressMs = now
         } else {
             runStartMs = 0L
         }
@@ -661,13 +660,7 @@ fun BodyContent(
         is LiveActivity.Idle -> "idle"
         is LiveActivity.Running -> "running"
         is LiveActivity.Waiting -> "waiting:${liveActivity.approvalId}"
-        is LiveActivity.Stalled -> "stalled"
         is LiveActivity.Failed -> "failed"
-    }
-    LaunchedEffect(liveStepSig, liveStreamLen, liveActivityKey) {
-        if (chatState.isGenerating) {
-            lastProgressMs = System.currentTimeMillis()
-        }
     }
     var lastLiveActivityKey by remember(currentCid) { mutableStateOf<String?>(null) }
     LaunchedEffect(liveActivityKey, avatarPrefs.phaseHapticsEnabled) {
@@ -677,7 +670,6 @@ fun BodyContent(
         if (!avatarPrefs.phaseHapticsEnabled) {
             when (liveActivity) {
                 is LiveActivity.Waiting -> haptics.reject()
-                is LiveActivity.Stalled -> haptics.thud()
                 is LiveActivity.Failed -> haptics.reject()
                 else -> Unit
             }
@@ -745,6 +737,7 @@ fun BodyContent(
     Box(
         modifier = Modifier.fillMaxSize()
     ) {
+        androidx.compose.runtime.CompositionLocalProvider(com.bit.ui.components.LocalBackdrop provides null) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -760,7 +753,16 @@ fun BodyContent(
             )
         } else {
             val lastAssistantMsgId = remember(deduped) { deduped.lastOrNull { it.role == Role.Assistant }?.msgId }
-            val promptNavItems = remember(deduped) {
+            val userKeyByMsgId = remember(groups) {
+                buildMap {
+                    for (g in groups) {
+                        g.userMessage?.let { um ->
+                            put(um.msgId, "user-${um.msgId.ifEmpty { g.id }}")
+                        }
+                    }
+                }
+            }
+            val promptNavItems = remember(deduped, userKeyByMsgId) {
                 deduped.mapIndexedNotNull { i, m ->
                     if (m.role == Role.User && !m.isInternal) {
                         val reply = deduped.getOrNull(i + 1)?.takeIf { it.role == Role.Assistant }?.content?.content
@@ -771,7 +773,8 @@ fun BodyContent(
                             listIndex = i,
                             prompt = m.content.content,
                             reply = reply,
-                            dateLabel = dateLabel
+                            dateLabel = dateLabel,
+                            targetKey = userKeyByMsgId[m.msgId]
                         )
                     } else null
                 }
@@ -908,14 +911,73 @@ fun BodyContent(
                 }
             }
 
+            val isImageToolRunningNav = liveStream?.bodyItems?.any {
+                it is com.bit.ui.run.RunStreamItem.Action && it.isImageGen && it.status == com.bit.ui.run.ActionStatus.Running
+            } == true
+            val isImageGenNav = (chatState.isGenerating && chatState.generationType == ModelType.IMAGE_GENERATION) ||
+                isImageToolRunningNav
+
+            fun resolvePromptLazyIndex(targetKey: String?): Int? {
+                if (targetKey.isNullOrBlank()) return null
+                var idx = 0
+                idx += 1 // bottom_spacer_$currentCid
+                if (!chatState.isGenerating && memorySuggestion != null) idx += 1
+                if (!chatState.isGenerating && showRememberedActivity && savedMemoryChanges.isNotEmpty()) idx += 1
+                if (completedQuestions.isNotEmpty()) idx += completedQuestions.size
+                if (activeQuestionBatch != null && isQuestionPanelCollapsed) idx += 1
+                if (isImageGenNav) idx += 1
+                if (chatState.isGenerating) {
+                    val chatScopedSubagents = runningSubagents.filter { it.parentChatId == null || it.parentChatId == currentCid }
+                    if (!isImageGenNav && groups.isNotEmpty() && liveStream == null && streaming.assistantMessage.isNotBlank()) idx += 1
+                    if (!isImageGenNav && liveStream == null && chatScopedSubagents.isNotEmpty()) idx += chatScopedSubagents.size
+                }
+                if (groups.isEmpty() && ((chatState.isGenerating && !isImageGenNav) || (!isImageGenNav && liveStream != null))) {
+                    if (liveStream?.changesCard != null) idx += 1
+                    idx += 1 // streaming-assistant-response-active
+                    if (liveStream != null && (isLiveRunActive || liveStream.summary == null)) {
+                        idx += liveStream.bodyItems.size
+                    } else if (liveStream?.summary != null) {
+                        idx += 1
+                    }
+                }
+                for (groupIdx in visibleGroups.indices.reversed()) {
+                    val group = visibleGroups[groupIdx]
+                    val (groupStream, _, _) = preMappedGroups[groupIdx]
+                    val isGroupStreaming = group.isLatestGroup && isLiveRunActive && liveStream != null
+                    if (activePlanUi?.id == group.id && !(group.isLatestGroup && chatState.isGenerating)) idx += 1
+                    if (groupStream.changesCard != null) idx += 1
+                    if (!isGroupStreaming) {
+                        idx += groupStream.bodyItems.count {
+                            it is com.bit.ui.run.RunStreamItem.Approval && it.state == com.bit.ui.run.RunStreamItem.ApprovalStatus.WAITING
+                        }
+                    }
+                    if (!isImageGenNav && group.isLatestGroup && (chatState.isGenerating || isLiveRunActive)) idx += 1
+                    idx += group.assistantMessages.size
+                    if (isGroupStreaming) {
+                        idx += groupStream.bodyItems.size
+                    } else if (groupStream.summary != null) {
+                        idx += 1
+                    }
+                    val um = group.userMessage
+                    if (um != null) {
+                        val k = "user-${um.msgId.ifEmpty { group.id }}"
+                        if (k == targetKey) return idx
+                        idx += 1
+                    }
+                }
+                return null
+            }
+
             com.bit.agent.ui.chat.PromptNavigatorHost(
                 items = promptNavItems,
                 onJump = { navItem ->
                     scope.launch {
                         val total = listState.layoutInfo.totalItemsCount
                         if (total > 0) {
-                            val reversedTarget = (total - 1 - navItem.listIndex).coerceIn(0, total - 1)
-                            listState.animateScrollToItem(reversedTarget)
+                            val exactIdx = resolvePromptLazyIndex(navItem.targetKey)
+                            val fallbackIdx = (total - 1 - navItem.listIndex).coerceIn(0, total - 1)
+                            val targetIdx = (exactIdx ?: fallbackIdx).coerceIn(0, total - 1)
+                            listState.animateScrollToItem(targetIdx)
                         }
                     }
                 },
@@ -1071,19 +1133,27 @@ fun BodyContent(
                         }
                     }
 
+                    val isImageToolRunning = liveStream?.bodyItems?.any {
+                        it is com.bit.ui.run.RunStreamItem.Action && it.isImageGen && it.status == com.bit.ui.run.ActionStatus.Running
+                    } == true
+                    val isImageGen = (chatState.isGenerating && chatState.generationType == ModelType.IMAGE_GENERATION) ||
+                        isImageToolRunning
+
+                    if (isImageGen) {
+                        item(key = "streaming-image-response") {
+                            ImageGenerationStreamingBubble(
+                                streamingImage = streaming.image,
+                                progress = streaming.imageProgress,
+                                step = streaming.imageStep.ifBlank { if (isImageToolRunning) "Creating image" else "" },
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
                     if (chatState.isGenerating) {
-                        val isImageGen = chatState.generationType == ModelType.IMAGE_GENERATION
                         val chatScopedSubagents = runningSubagents.filter { it.parentChatId == null || it.parentChatId == currentCid }
 
-                        if (isImageGen) {
-                            item(key = "streaming-image-response") {
-                                ImageGenerationStreamingBubble(
-                                    streamingImage = streaming.image,
-                                    progress = streaming.imageProgress,
-                                    step = streaming.imageStep
-                                )
-                            }
-                        } else if (groups.isNotEmpty() && liveStream == null && streaming.assistantMessage.isNotBlank()) {
+                        if (!isImageGen && groups.isNotEmpty() && liveStream == null && streaming.assistantMessage.isNotBlank()) {
                             item(key = "streaming-assistant-response") {
                                 AssistantStreamingBubble(
                                     text = streaming.assistantMessage,
@@ -1153,7 +1223,7 @@ fun BodyContent(
                         }
                     }
 
-                    if (groups.isEmpty() && (chatState.isGenerating || liveStream != null)) {
+                    if (groups.isEmpty() && ((chatState.isGenerating && !isImageGen) || (!isImageGen && liveStream != null))) {
                         val activeWebSources = RunStreamMapper.collectWebSources(liveStream?.bodyItems.orEmpty())
                         val activeValidCites = if (activeWebSources.isEmpty()) null else activeWebSources.map { it.index }.toSet()
                         val activePublishers = activeWebSources.associate { it.index to it.publisher }
@@ -1170,6 +1240,18 @@ fun BodyContent(
                             it.replace(Regex("<think>.*?(</think>|$)", RegexOption.DOT_MATCHES_ALL), "").isNotBlank()
                         }
                         item(key = "streaming-assistant-response-active", contentType = "streaming_markdown") {
+                            LaunchedEffect(chatState.isGenerating, activeRootReply != null, streaming.assistantMessage.isNotEmpty()) {
+                                if (chatState.isGenerating) {
+                                    android.util.Log.w(
+                                        "BIT_PERF",
+                                        "PERF_UI_ROOT_BRANCH gen=${chatState.isGenerating} activeReply=${activeRootReply?.length ?: -1} streamMsg=${streaming.assistantMessage.length} liveFinal=${liveStream?.finalReplyText?.length ?: -1}"
+                                    )
+                                }
+                            }
+                            val hasStreamingBodyIndicator = liveStream?.bodyItems.orEmpty().any {
+                                (it is com.bit.ui.run.RunStreamItem.Thinking && it.isStreaming) ||
+                                    it is com.bit.ui.run.RunStreamItem.Starting
+                            }
                             if (chatState.isGenerating && activeRootReply != null) {
                                 CompositionLocalProvider(
                                     LocalValidCitationIndices provides activeValidCites,
@@ -1185,13 +1267,12 @@ fun BodyContent(
                                         reasoningTokens = liveTurnUiState?.reasoningTokens ?: 0
                                     )
                                 }
-                            } else {
+                            } else if (!hasStreamingBodyIndicator || !chatState.error.isNullOrBlank()) {
                                 com.bit.ui.run.BitStreamStatusRow(
                                     stream = liveStream,
                                     isGenerating = chatState.isGenerating,
                                     isStreamingTokens = activityState.isStreamingText,
                                     runStartMs = runStartMs,
-                                    lastProgressMs = lastProgressMs,
                                     errorText = chatState.error,
                                     onRetry = {
                                         if (chatState.isGenerating) chatViewModel.stop()
@@ -1289,11 +1370,23 @@ fun BodyContent(
                             )
                         }
 
-                        if (group.isLatestGroup && (chatState.isGenerating || isLiveRunActive)) {
+                        if (!isImageGen && group.isLatestGroup && (chatState.isGenerating || isLiveRunActive)) {
                             val activeGroupReply = liveStream?.finalReplyText?.takeIf {
                                 it.replace(Regex("<think>.*?(</think>|$)", RegexOption.DOT_MATCHES_ALL), "").isNotBlank()
                             }
                             item(key = "streaming-assistant-response-${group.id}", contentType = "streaming_markdown") {
+                                LaunchedEffect(chatState.isGenerating, activeGroupReply != null, streaming.assistantMessage.isNotEmpty()) {
+                                    if (chatState.isGenerating) {
+                                        android.util.Log.w(
+                                            "BIT_PERF",
+                                            "PERF_UI_GROUP_BRANCH gen=${chatState.isGenerating} activeReply=${activeGroupReply?.length ?: -1} streamMsg=${streaming.assistantMessage.length} liveFinal=${liveStream?.finalReplyText?.length ?: -1}"
+                                        )
+                                    }
+                                }
+                                val hasStreamingGroupIndicator = liveStream?.bodyItems.orEmpty().any {
+                                    (it is com.bit.ui.run.RunStreamItem.Thinking && it.isStreaming) ||
+                                        it is com.bit.ui.run.RunStreamItem.Starting
+                                }
                                 if (chatState.isGenerating && activeGroupReply != null) {
                                     CompositionLocalProvider(
                                         LocalValidCitationIndices provides validCiteIndices,
@@ -1309,13 +1402,12 @@ fun BodyContent(
                                             reasoningTokens = liveTurnUiState?.reasoningTokens ?: 0
                                         )
                                     }
-                                } else {
+                                } else if (!hasStreamingGroupIndicator || !chatState.error.isNullOrBlank()) {
                                     com.bit.ui.run.BitStreamStatusRow(
                                         stream = liveStream,
                                         isGenerating = chatState.isGenerating,
                                         isStreamingTokens = activityState.isStreamingText,
                                         runStartMs = runStartMs,
-                                        lastProgressMs = lastProgressMs,
                                         errorText = chatState.error,
                                         onRetry = {
                                             if (chatState.isGenerating) chatViewModel.stop()
@@ -1580,28 +1672,6 @@ fun BodyContent(
             }
         }
 
-        // Modal Bottom Sheet for model selection details
-        if (config.showDynamicWindow) {
-            ModalBottomSheet(
-                onDismissRequest = { chatViewModel.hideDynamicWindow() },
-                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                dragHandle = { BottomSheetDefaults.DragHandle() }
-            ) {
-                val ragCount by com.bit.plugins.PluginManager.enabledPluginNames.collectAsStateWithLifecycle()
-                val ttsLoaded by com.bit.tts.TTSManager.isModelLoaded.collectAsStateWithLifecycle()
-
-                DynamicActionWindow(
-                    chatViewModel = chatViewModel,
-                    modelViewModel = llmModelViewModel,
-                    enabledToolCount = ragCount.size,
-                    ttsModelLoaded = ttsLoaded,
-                    onModelSelectedNavigate = onModelSelectedNavigate,
-                    onOpenModelStore = onOpenModelStore
-                )
-            }
-        }
-
 
 
         selectedMessageForSheet?.let { sheetMsg ->
@@ -1688,7 +1758,7 @@ fun BodyContent(
                 when {
                     event == "open_context" -> showContextUsageDialog = true
                     event == "open_skills" -> onOpenSkillsClick()
-                    event.startsWith("toast:") -> snackbarHostState.showSnackbar(event.removePrefix("toast:"))
+                    event.startsWith("toast:") -> com.bit.ui.components.BitToastManager.showFromText(event.removePrefix("toast:"))
                 }
             }
         }
@@ -1751,6 +1821,7 @@ fun BodyContent(
                     }
                 }
             }
+        }
         }
         }
 

@@ -45,6 +45,15 @@ class BgProcessStore(
     private val entries = ConcurrentHashMap<Int, BgProcessEntry>()
     val bootAt: Long = System.currentTimeMillis()
 
+    private suspend fun hasWorkspaceRootfs(repo: WorkspaceRepository?, workspaceId: String): Boolean {
+        if (repo == null) return false
+        val ws = runCatching {
+            repo.getAll().firstOrNull { it.id == workspaceId }
+                ?: repo.getOrCreateWorkspace(workspaceId)
+        }.getOrNull() ?: return false
+        return repo.manager.hasRootfs(ws.root)
+    }
+
     suspend fun start(
         command: String,
         ownerSessionId: String? = null
@@ -63,7 +72,7 @@ class BgProcessStore(
         val now = System.currentTimeMillis()
 
         val repo = workspaceRepository
-        if (repo != null && rootOverride == null && repo.manager.hasRootfs(target.workspaceId)) {
+        if (repo != null && rootOverride == null && hasWorkspaceRootfs(repo, target.workspaceId)) {
             val prootLogPath = if (target.projectRelativePath.isBlank()) {
                 "/workspace/.bit/bg/job_$id.log"
             } else {
@@ -138,8 +147,8 @@ class BgProcessStore(
         val entry = entries[id] ?: return@withContext null
         if (entry.hostProcess != null) {
             entry.hostProcess.destroyForcibly()
-        } else if (entry.pid > 0 && workspaceRepository != null && workspaceRepository.manager.hasRootfs(entry.workspaceId)) {
-            workspaceRepository.executeCommand(
+        } else if (entry.pid > 0 && hasWorkspaceRootfs(workspaceRepository, entry.workspaceId)) {
+            workspaceRepository!!.executeCommand(
                 id = entry.workspaceId,
                 command = "kill -TERM ${entry.pid} 2>/dev/null; sleep 0.2; kill -KILL ${entry.pid} 2>/dev/null || true",
                 cwd = entry.projectRelPath,
@@ -164,7 +173,7 @@ class BgProcessStore(
         entry.hostProcess?.let { p -> return runCatching { p.exitValue(); false }.getOrDefault(true) }
         if (entry.pid <= 0) return false
         val repo = workspaceRepository ?: return false
-        if (!repo.manager.hasRootfs(entry.workspaceId)) return false
+        if (!hasWorkspaceRootfs(repo, entry.workspaceId)) return false
         val res = repo.executeCommand(
             id = entry.workspaceId,
             command = "kill -0 ${entry.pid} 2>/dev/null && echo ALIVE || echo DEAD",

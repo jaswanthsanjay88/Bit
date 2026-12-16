@@ -13,11 +13,6 @@ import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-/**
- * Ported from AndroidHarness: InstallCommands & PluginInstallers.
- * Parses pasted commands, npm packages, GitHub links, and Claude plugin commands,
- * converting them directly into sovereign Agent Skills and executable tools.
- */
 sealed interface InstallCommandResult {
     data class SkillResult(val skill: Skill, val installMessage: String) : InstallCommandResult
     data class McpResult(val name: String, val url: String, val isSse: Boolean) : InstallCommandResult
@@ -459,14 +454,23 @@ object InstallCommands {
                     val skillFile = skillFiles.first()
                     val parsed = SkillParser.parse(skillFile.readText())
                     val cleanName = parsed.name.ifBlank { filename.substringBeforeLast('.') }
+                    val slug = cleanName.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "imported-skill" }
+                    val targetDir = skillManager.getSkillsDir().resolve(slug)
+                    if (targetDir.exists()) targetDir.deleteRecursively()
+                    targetDir.mkdirs()
+                    val sourceDir = skillFile.parentFile ?: extractedFolder
+                    sourceDir.copyRecursively(targetDir, overwrite = true)
+                    val destMd = java.io.File(targetDir, "SKILL.md")
+                    if (!destMd.exists()) skillFile.copyTo(destMd, overwrite = true)
                     val skill = Skill(
-                        id = "imported-${cleanName.lowercase().replace(Regex("[^a-z0-9]+"), "-")}",
+                        id = "imported-$slug",
                         name = cleanName.replace("-", " ").split(" ").joinToString(" ") { it.replaceFirstChar(Char::uppercase) },
                         description = parsed.description.ifBlank { "Imported agent skill bundle." },
                         icon = "code",
                         instructions = parsed.body,
                         skillType = SkillType.INSTRUCTIONAL,
                         requiresWorkspace = false,
+                        scriptPath = targetDir.absolutePath,
                         enabled = true,
                         isBuiltIn = false,
                         createdAt = System.currentTimeMillis()

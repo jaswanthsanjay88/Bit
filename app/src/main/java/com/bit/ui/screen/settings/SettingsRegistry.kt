@@ -318,6 +318,46 @@ val SETTINGS_SEARCH_INDEX: List<SettingsSearchEntry> = listOf(
         keywords = listOf("appearance", "reset", "restore", "defaults")
     ),
 
+    SettingsSearchEntry(
+        id = "privacy_lock",
+        title = "App lock (Biometric & PIN)",
+        description = "Require fingerprint, face unlock, or screen lock when returning to BIT",
+        categoryId = "privacy",
+        categoryName = "Privacy and security",
+        groupName = "Memory and privacy",
+        icon = Icons.Rounded.Fingerprint,
+        keywords = listOf("app lock", "lock", "biometric", "fingerprint", "pin", "privacy", "security")
+    ),
+    SettingsSearchEntry(
+        id = "privacy_screenshots",
+        title = "Block screenshots & capture",
+        description = "Enable FLAG_SECURE to block screenshots and hide previews in Recents",
+        categoryId = "privacy",
+        categoryName = "Privacy and security",
+        groupName = "Memory and privacy",
+        icon = Icons.Rounded.Shield,
+        keywords = listOf("screenshot", "screenshots", "screen capture", "recents", "secure", "privacy")
+    ),
+    SettingsSearchEntry(
+        id = "privacy_policy",
+        title = "Privacy Policy",
+        description = "Read BIT local-first storage, credential handling, and network policy",
+        categoryId = "privacy",
+        categoryName = "Privacy and security",
+        groupName = "Memory and privacy",
+        icon = Icons.Rounded.Description,
+        keywords = listOf("privacy", "policy", "legal", "telemetry", "data", "security")
+    ),
+    SettingsSearchEntry(
+        id = "network_proxy",
+        title = "Network proxy (HTTP / SOCKS5)",
+        description = "Route BIT requests through an optional authenticated HTTP or SOCKS5 proxy",
+        categoryId = "proxy",
+        categoryName = "Network proxy",
+        groupName = "System",
+        icon = Icons.Rounded.TravelExplore,
+        keywords = listOf("proxy", "socks", "socks5", "http", "tor", "bypass", "network")
+    ),
     // ── System & Usage ──
     SettingsSearchEntry(
         id = "usage_stats",

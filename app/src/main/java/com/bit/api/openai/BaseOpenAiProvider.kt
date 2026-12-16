@@ -102,7 +102,12 @@ abstract class BaseOpenAiProvider : LlmProvider {
 
         try {
             val requestBodyJson = json.encodeToString(OpenAiChatRequest.serializer(), request)
-            Log.d("BitAPI", "[$name] REQ -> ${endpointUrls.first()} | model=${config.modelId} | msgs=${apiMessages.size} | tools=${config.tools?.size ?: 0}")
+            val safeEndpoint = endpointUrls.first().substringBefore("?")
+            val reqStartMs = System.currentTimeMillis()
+            Log.w(
+                "PERF_TIMING",
+                "api_request_sent provider=$name url=$safeEndpoint model=${config.modelId} msgs=${apiMessages.size} tools=${request.tools?.size ?: 0} bytes=${requestBodyJson.length} t=$reqStartMs"
+            )
             StreamDebugLog.log(
                 "REQUEST",
                 "provider=$name model=${config.modelId} msgs=${apiMessages.size} " +
@@ -114,106 +119,84 @@ abstract class BaseOpenAiProvider : LlmProvider {
             if (config.apiKey.isNotBlank()) headers["Authorization"] = "Bearer ${config.apiKey}"
             for ((key, value) in getExtraHeaders(config)) headers[key] = value
 
-            val maxAttempts = ProviderRetryPolicy.MAX_ATTEMPTS
-            var attempt = 0
-            var finished = false
+            // Single transport pass per generateResponse() call; retries and auto-model
+            // rotation are owned by AgentLoop so waits are never silently multiplied.
+            var endpointIndex = 0
+            while (endpointIndex < endpointUrls.size) {
+                val endpointUrl = endpointUrls[endpointIndex]
+                val handle = HttpClient.streamPost(endpointUrl, requestBodyJson, headers)
+                try {
+                    if (endpointUrl.contains("kilo", ignoreCase = true)) {
+                        val headerMap = mutableMapOf<String, String>()
+                        for (i in 0 until handle.headers.size) {
+                            headerMap[handle.headers.name(i)] = handle.headers.value(i)
+                        }
+                        com.bit.api.free.KiloRateLimitTracker.recordRequest()
+                        com.bit.api.free.KiloRateLimitTracker.onHeadersReceived(headerMap)
+                        if (handle.code == 429) {
+                            val retryAfter = handle.headers["retry-after"]?.toLongOrNull()
+                            com.bit.api.free.KiloRateLimitTracker.onRateLimitEncountered(retryAfter)
+                        }
+                    }
 
-            while (attempt < maxAttempts && !finished) {
-                attempt++
-                var endpointIndex = 0
-                var retryScheduled = false
-
-                while (endpointIndex < endpointUrls.size && !finished && !retryScheduled) {
-                    val endpointUrl = endpointUrls[endpointIndex]
-                    val handle = try {
-                        val res = HttpClient.streamPost(endpointUrl, requestBodyJson, headers)
-                        android.util.Log.i("PERF_TRACE", "first_byte code=${res.code} t=${System.currentTimeMillis()}")
-                        res
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        val retryable = e.asRetryableTransportError()
-                        if (retryable != null && attempt < maxAttempts) {
-                            Log.w("BitAPI", "[$name] Transport error on attempt $attempt/$maxAttempts (${e.javaClass.simpleName}), retrying...")
-                            emit(StreamEvent.Retrying(attempt, ProviderRetryPolicy.MAX_RETRIES))
-                            delay(ProviderRetryPolicy.delayMillis(attempt))
-                            retryScheduled = true
+                    if (handle.code == 200) {
+                        var loggedFirstByte = false
+                        consumeSuccessfulStream(handle, config, thinkParser) { event ->
+                            if (!loggedFirstByte && (event is StreamEvent.TextChunk || event is StreamEvent.ThoughtChunk || event is StreamEvent.ToolCallChunk)) {
+                                loggedFirstByte = true
+                                Log.w(
+                                    "PERF_TIMING",
+                                    "api_first_token provider=$name model=${config.modelId} ttftMs=${System.currentTimeMillis() - reqStartMs} kind=${event.javaClass.simpleName} t=${System.currentTimeMillis()}"
+                                )
+                            }
+                            emit(event)
+                        }
+                        break
+                    } else {
+                        val errorRaw = handle.errorBody ?: "Unknown error"
+                        val hasV1Fallback = endpointIndex + 1 < endpointUrls.size
+                        if (hasV1Fallback) {
+                            Log.w("BitAPI", "[$name] ${handle.code} at ${endpointUrl.substringBefore("?")}, trying /v1 fallback")
+                            endpointIndex++
                             continue
                         }
-                        throw e
+
+                        Log.e("PERF_TIMING", "api_error provider=$name code=${handle.code} elapsedMs=${System.currentTimeMillis() - reqStartMs} body=${errorRaw.take(200).replace('\n', ' ')}")
+                        StreamDebugLog.log(
+                            "HTTP_ERR",
+                            "provider=$name model=${config.modelId} code=${handle.code} body=${errorRaw.take(400).replace('\n', ' ')}"
+                        )
+                        val retryAfterSec = handle.headers["Retry-After"]?.toLongOrNull()
+                            ?: handle.headers["retry-after"]?.toLongOrNull()
+                        emit(StreamEvent.Error(buildGenerationError(handle.code, errorRaw, endpointUrls, retryAfterSec)))
+                        break
                     }
-                    try {
-                        if (endpointUrl.contains("kilo", ignoreCase = true)) {
-                            val headerMap = mutableMapOf<String, String>()
-                            for (i in 0 until handle.headers.size) {
-                                headerMap[handle.headers.name(i)] = handle.headers.value(i)
-                            }
-                            com.bit.api.free.KiloRateLimitTracker.recordRequest()
-                            com.bit.api.free.KiloRateLimitTracker.onHeadersReceived(headerMap)
-                            if (handle.code == 429) {
-                                val retryAfter = handle.headers["retry-after"]?.toLongOrNull()
-                                com.bit.api.free.KiloRateLimitTracker.onRateLimitEncountered(retryAfter)
-                            }
-                        }
-
-                        if (handle.code == 200) {
-                            consumeSuccessfulStream(handle, config, thinkParser) { emit(it) }
-                            finished = true
-                        } else {
-                            val errorRaw = handle.errorBody ?: "Unknown error"
-                            val hasV1Fallback = endpointIndex + 1 < endpointUrls.size
-                            if (hasV1Fallback) {
-                                Log.w("BitAPI", "[$name] ${handle.code} at $endpointUrl, retrying with ${endpointUrls[endpointIndex + 1]}")
-                                endpointIndex++
-                                continue
-                            }
-
-                            Log.e("BitAPI", "[$name] ERR ${handle.code} at $endpointUrl: $errorRaw")
-                            StreamDebugLog.log(
-                                "HTTP_ERR",
-                                "provider=$name model=${config.modelId} code=${handle.code} attempt=$attempt/$maxAttempts body=${errorRaw.take(400).replace('\n', ' ')}"
-                            )
-
-                            if (handle.code in retryableStatusCodes && attempt < maxAttempts) {
-                                val retryDelayMs = ProviderRetryPolicy.delayMillis(attempt)
-                                Log.w("BitAPI", "[$name] Transient error ${handle.code} on attempt $attempt/$maxAttempts, retrying in ${retryDelayMs}ms...")
-                                emit(StreamEvent.Retrying(attempt, ProviderRetryPolicy.MAX_RETRIES))
-                                delay(retryDelayMs)
-                                retryScheduled = true
-                            } else {
-                                val retryAfterSec = handle.headers["Retry-After"]?.toLongOrNull()
-                                    ?: handle.headers["retry-after"]?.toLongOrNull()
-                                emit(StreamEvent.Error(buildGenerationError(handle.code, errorRaw, endpointUrls, retryAfterSec)))
-                                finished = true
-                            }
-                        }
-                    } finally {
-                        handle.close()
-                    }
+                } finally {
+                    handle.close()
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: SocketTimeoutException) {
+            Log.e("PERF_TIMING", "api_timeout provider=$name model=${config.modelId} msg=${e.message}")
             StreamDebugLog.log("STREAM_ERR", "provider=$name model=${config.modelId} SocketTimeoutException")
             emit(StreamEvent.Error(GenerationError.Timeout))
         } catch (e: ConnectException) {
+            Log.e("PERF_TIMING", "api_connect_err provider=$name model=${config.modelId} msg=${e.message}")
             StreamDebugLog.log("STREAM_ERR", "provider=$name model=${config.modelId} ConnectException: ${e.message?.take(200)}")
             emit(StreamEvent.Error(GenerationError.Network(statusCode = 0, message = e.localizedMessage ?: "Connection refused")))
         } catch (e: UnknownHostException) {
+            Log.e("PERF_TIMING", "api_dns_err provider=$name model=${config.modelId} msg=${e.message}")
             StreamDebugLog.log("STREAM_ERR", "provider=$name model=${config.modelId} UnknownHostException: ${e.message?.take(200)}")
             emit(StreamEvent.Error(GenerationError.Network(statusCode = 0, message = e.localizedMessage ?: "Unknown host")))
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
-            if (msg.contains("Software caused connection abort", ignoreCase = true) ||
-                msg.contains("Socket closed", ignoreCase = true) ||
-                msg.contains("Connection reset", ignoreCase = true) ||
-                msg.contains("Canceled", ignoreCase = true)) {
-                // Benign stream cancellation or socket abort, do not emit error
-            } else if (currentCoroutineContext().isActive) {
-                StreamDebugLog.log("STREAM_ERR", "provider=$name model=${config.modelId} ${e.javaClass.simpleName}: ${msg.take(200)}")
-                emit(StreamEvent.Error(GenerationError.Unknown(e)))
+            if (!currentCoroutineContext().isActive) {
+                throw CancellationException("Stream cancelled", e)
             }
+            Log.e("PERF_TIMING", "api_exception provider=$name model=${config.modelId} cls=${e.javaClass.simpleName} msg=${msg.take(200)}")
+            StreamDebugLog.log("STREAM_ERR", "provider=$name model=${config.modelId} ${e.javaClass.simpleName}: ${msg.take(200)}")
+            emit(StreamEvent.Error(GenerationError.Network(statusCode = 0, message = msg.ifBlank { e.javaClass.simpleName })))
         }
     }.flowOn(Dispatchers.IO)
 

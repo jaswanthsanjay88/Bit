@@ -656,9 +656,20 @@ static ggml_backend_feature * ggml_backend_cpu_get_features(ggml_backend_reg_t r
     GGML_UNUSED(reg);
 }
 
+// Work size ggml_graph_plan() would need for this graph, without allocating it.
+// Exported through the registry so BACKEND_DL consumers can account scratch
+// memory before the backend allocates the work buffer internally.
+static size_t ggml_backend_cpu_graph_plan_work_size(const struct ggml_cgraph * cgraph, int n_threads) {
+    return ggml_graph_plan(cgraph, n_threads, nullptr).work_size;
+}
+
 static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     if (strcmp(name, "ggml_backend_set_n_threads") == 0) {
         ggml_backend_set_n_threads_t fct = ggml_backend_cpu_set_n_threads;
+        return (void *)fct;
+    }
+    if (strcmp(name, "ggml_backend_cpu_graph_plan_work_size") == 0) {
+        ggml_backend_cpu_graph_plan_work_size_t fct = ggml_backend_cpu_graph_plan_work_size;
         return (void *)fct;
     }
     if (strcmp(name, "ggml_backend_dev_get_extra_bufts") == 0) {

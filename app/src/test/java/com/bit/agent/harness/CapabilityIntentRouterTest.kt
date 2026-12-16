@@ -316,11 +316,18 @@ class CapabilityIntentRouterTest {
             override suspend fun execute(argumentsJson: String) = com.bit.agent.harness.model.ToolObservation.success("ok", "ok")
         }
 
-        val tools = listOf("read_file", "shell", "web_search", "automation_create", "automation_list", "automation_manage").map { stubTool(it) }
+        val tools = listOf(
+            "read_file", "shell", "web_search",
+            "automation_create", "automation_list", "automation_manage",
+            "reminder_set", "reminder_list", "reminder_cancel", "alarm_set", "timer_set"
+        ).map { stubTool(it) }
         val prompts = listOf(
             "run tests every morning at 9am",
             "check repo status weekly on Monday",
             "remind me tomorrow at 8:30 to review PRs",
+            "remind me in 5 minutes to drink water",
+            "wake me up at 06:30",
+            "start a 10 minute countdown timer",
             "list my scheduled automations"
         )
         for (q in prompts) {
@@ -329,6 +336,20 @@ class CapabilityIntentRouterTest {
             assertTrue("Expected automation_create for '$q'", exposed.contains("automation_create"))
             assertTrue("Expected automation_list for '$q'", exposed.contains("automation_list"))
             assertTrue("Expected automation_manage for '$q'", exposed.contains("automation_manage"))
+            assertTrue("Expected reminder_set for '$q'", exposed.contains("reminder_set"))
+            assertTrue("Expected reminder_list for '$q'", exposed.contains("reminder_list"))
+            assertTrue("Expected alarm_set for '$q'", exposed.contains("alarm_set"))
+            assertTrue("Expected timer_set for '$q'", exposed.contains("timer_set"))
+
+            val onDemand = CapabilityIntentRouter.filterTools(
+                tools = tools,
+                category = cat,
+                isOpenProject = true,
+                query = q,
+                toolAccessMode = com.bit.data.ToolAccessMode.ON_DEMAND
+            ).map { it.function.name }
+            assertTrue("Expected reminder_set in ON_DEMAND for '$q'", onDemand.contains("reminder_set"))
+            assertTrue("Expected alarm_set in ON_DEMAND for '$q'", onDemand.contains("alarm_set"))
         }
     }
 }

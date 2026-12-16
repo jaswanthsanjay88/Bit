@@ -17,12 +17,10 @@ class LocalReasoningStream(
 
     private var phase = Phase.START
     private val pending = StringBuilder()
+    private var activeCloseTag: String = CLOSE_TAG
 
     fun feed(chunk: String): List<LocalStreamDelta> {
         if (chunk.isEmpty()) return emptyList()
-        if (!thinkingEnabled && phase == Phase.START) {
-            // Even when reasoning is disabled, strip explicit <think> wrapper if model forces one
-        }
         val out = mutableListOf<LocalStreamDelta>()
         pending.append(chunk)
         drain(out)
@@ -36,12 +34,20 @@ class LocalReasoningStream(
             if (trimmed.isEmpty()) {
                 return
             }
-            if (trimmed.length < OPEN_TAG.length && OPEN_TAG.startsWith(trimmed)) {
+            val candidateTags = listOf(
+                "<think>" to "</think>",
+                "<thought>" to "</thought>",
+                "[THINK]" to "[/THINK]",
+                "<reasoning>" to "</reasoning>"
+            )
+            if (candidateTags.any { (open, _) -> trimmed.length < open.length && open.startsWith(trimmed) }) {
                 return
             }
-            if (trimmed.startsWith(OPEN_TAG)) {
+            val matched = candidateTags.firstOrNull { (open, _) -> trimmed.startsWith(open) }
+            if (matched != null) {
                 pending.clear()
-                pending.append(trimmed.removePrefix(OPEN_TAG))
+                pending.append(trimmed.removePrefix(matched.first))
+                activeCloseTag = matched.second
                 phase = Phase.THINKING
             } else {
                 phase = Phase.ANSWER
@@ -49,20 +55,20 @@ class LocalReasoningStream(
         }
 
         if (phase == Phase.THINKING) {
-            val idx = pending.indexOf(CLOSE_TAG)
+            val idx = pending.indexOf(activeCloseTag)
             if (idx >= 0) {
                 if (idx > 0 && thinkingEnabled) {
                     out += LocalStreamDelta.Thinking(pending.substring(0, idx))
                 }
-                pending.delete(0, idx + CLOSE_TAG.length)
-                // Trim immediate leading newlines between </think> and answer
+                pending.delete(0, idx + activeCloseTag.length)
+                // Trim immediate leading newlines between closing think tag and answer
                 while (pending.isNotEmpty() && (pending[0] == '\n' || pending[0] == '\r')) {
                     pending.deleteCharAt(0)
                 }
                 phase = Phase.ANSWER
             } else {
                 val text = pending.toString()
-                val held = (1 until CLOSE_TAG.length).lastOrNull { text.endsWith(CLOSE_TAG.take(it)) } ?: 0
+                val held = (1 until activeCloseTag.length).lastOrNull { text.endsWith(activeCloseTag.take(it)) } ?: 0
                 val ready = text.length - held
                 if (ready > 0) {
                     if (thinkingEnabled) {

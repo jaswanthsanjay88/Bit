@@ -82,9 +82,9 @@ private data class StepSummaryRow(
 
 /**
  * Inline live action status row shown directly beneath the user's bubble while
- * BIT runs (Round 3): 32 dp Bit Bot in its active state, debounced (>=300ms) &
+ * BIT runs: 32 dp Bit Bot in its active state, debounced (>=300ms) &
  * cross-fading (~150ms) one-line action label, collapsible tool step trail,
- * and Error/Stalled (>15s) Retry action.
+ * and Retry action on terminal error.
  */
 @Composable
 fun BitStreamStatusRow(
@@ -92,7 +92,6 @@ fun BitStreamStatusRow(
     isGenerating: Boolean,
     isStreamingTokens: Boolean,
     runStartMs: Long,
-    lastProgressMs: Long,
     errorText: String? = null,
     onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -122,15 +121,12 @@ fun BitStreamStatusRow(
 
     val effectiveStart = if (runStartMs > 0L) runStartMs else nowMs
     val elapsedSec = ((nowMs - effectiveStart) / 1000L).coerceAtLeast(0L)
-    val effectiveLastProgress = if (lastProgressMs > 0L) lastProgressMs else effectiveStart
-    val stalledSec = if (isGenerating) ((nowMs - effectiveLastProgress) / 1000L).coerceAtLeast(0L) else 0L
 
-    val rawStatus = remember(stream, isGenerating, isStreamingTokens, stalledSec, errorText) {
+    val rawStatus = remember(stream, isGenerating, isStreamingTokens, errorText) {
         AvatarStateMapper.map(
             stream = stream,
             isGenerating = isGenerating,
             isStreamingTokens = isStreamingTokens,
-            stalledAfterSec = stalledSec,
             errorText = errorText
         )
     }
@@ -151,7 +147,6 @@ fun BitStreamStatusRow(
     LaunchedEffect(rawStatus, rawLabel) {
         val urgent = rawStatus.isTerminalError ||
             rawStatus.phase == AgentRunPhase.WAITING_FOR_YOU ||
-            rawStatus.phase == AgentRunPhase.STALLED ||
             lastCommittedMs == 0L
         val elapsedSinceLast = System.currentTimeMillis() - lastCommittedMs
         if (!urgent && elapsedSinceLast < 300L) {
@@ -193,7 +188,6 @@ fun BitStreamStatusRow(
             AgentRunPhase.WAITING_FOR_YOU -> haptics.pop()
             AgentRunPhase.DONE -> haptics.success()
             AgentRunPhase.ERROR -> haptics.reject()
-            AgentRunPhase.STALLED,
             AgentRunPhase.READING,
             AgentRunPhase.SEARCHING,
             AgentRunPhase.WRITING,
@@ -208,9 +202,7 @@ fun BitStreamStatusRow(
     val isVisible = isGenerating ||
         !errorText.isNullOrBlank() ||
         (!settledDone && (displayedState.isTerminalSuccess || displayedState.isTerminalError))
-    val isFailureOrStall = displayedState.phase == AgentRunPhase.STALLED ||
-        displayedState.phase == AgentRunPhase.ERROR ||
-        displayedState.isTerminalError
+    val isFailure = !isGenerating && (displayedState.phase == AgentRunPhase.ERROR || displayedState.isTerminalError)
 
     AnimatedVisibility(
         visible = isVisible,
@@ -255,13 +247,13 @@ fun BitStreamStatusRow(
                 ) { label ->
                     StatusShimmerText(
                         text = label,
-                        isLive = isGenerating && !isFailureOrStall && !reduceMotion,
-                        baseColor = if (isFailureOrStall) scheme.error else scheme.onSurfaceVariant,
+                        isLive = isGenerating && !isFailure && !reduceMotion,
+                        baseColor = if (isFailure) scheme.error else scheme.onSurfaceVariant,
                         highlightColor = scheme.onSurface
                     )
                 }
 
-                if (isFailureOrStall && onRetry != null) {
+                if (isFailure && onRetry != null) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = scheme.errorContainer,
@@ -454,56 +446,12 @@ private fun StatusShimmerText(
     baseColor: Color,
     highlightColor: Color
 ) {
-    val style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
-    if (!isLive) {
-        Text(
-            text = text,
-            style = style,
-            color = baseColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        return
-    }
-    val infinite = rememberInfiniteTransition(label = "bit_status_shimmer")
-    val phaseState = infinite.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "bit_status_shimmer_phase"
-    )
-    val shimmerColors = remember(baseColor, highlightColor) {
-        listOf(
-            baseColor.copy(alpha = 0f),
-            highlightColor.copy(alpha = 0.72f),
-            baseColor.copy(alpha = 0f)
-        )
-    }
-    Text(
+    com.bit.ui.components.BitShimmerText(
         text = text,
-        style = style,
-        color = baseColor,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                val p = phaseState.value
-                val band = (size.width * 0.42f).coerceAtLeast(48f)
-                val center = p * size.width
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        colors = shimmerColors,
-                        startX = center - band,
-                        endX = center + band
-                    ),
-                    blendMode = BlendMode.SrcAtop
-                )
-            }
+        isLive = isLive,
+        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+        baseColor = baseColor,
+        highlightColor = highlightColor
     )
 }
 

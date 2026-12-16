@@ -287,7 +287,7 @@ private fun ProviderListView(
             start = DesignTokens.Space16,
             end = DesignTokens.Space16,
             top = topContentPadding,
-            bottom = DesignTokens.BottomDockReservedPadding
+            bottom = DesignTokens.bottomDockReservedPadding()
         ),
         verticalArrangement = Arrangement.spacedBy(DesignTokens.Space20)
     ) {

@@ -34,7 +34,7 @@ class SpawnSubagentTool(
         const val MAX_CONCURRENT = 3
     }
 
-    override val aliases: List<String> = listOf("invoke_subagent", "subagent")
+    override val aliases: List<String> = listOf("task", "invoke_subagent", "subagent")
     override val group: String = "planning/delegation"
     override val isDefaultExposure: Boolean = true
     override val isReadOnly: Boolean = true
@@ -103,10 +103,14 @@ class SpawnSubagentTool(
             if (tasksArr != null && tasksArr.length() > 0) {
                 val parsed = (0 until minOf(tasksArr.length(), MAX_CONCURRENT)).mapNotNull { i ->
                     val o = tasksArr.optJSONObject(i) ?: return@mapNotNull null
-                    val taskText = o.optString("task").trim().ifBlank { o.optString("goal").trim() }
+                    val taskText = o.optString("task").trim()
+                        .ifBlank { o.optString("prompt").trim() }
+                        .ifBlank { o.optString("goal").trim() }
                     if (taskText.isBlank()) return@mapNotNull null
-                    val rRole = o.optString("role", "Specialist").trim()
-                    val rName = o.optString("name").trim().ifBlank { rRole }
+                    val rRole = o.optString("role", "Specialist").trim().ifBlank { "Specialist" }
+                    val rName = o.optString("name").trim()
+                        .ifBlank { o.optString("title").trim() }
+                        .ifBlank { rRole }
                     SubagentTask(
                         id = UUID.randomUUID().toString(),
                         role = rRole,
@@ -161,7 +165,9 @@ class SpawnSubagentTool(
                 )
             }
 
-            val taskText = args.optString("task").trim().ifBlank { args.optString("goal").trim() }
+            val taskText = args.optString("task").trim()
+                .ifBlank { args.optString("prompt").trim() }
+                .ifBlank { args.optString("goal").trim() }
             if (taskText.isBlank()) {
                 return ToolObservation.error(
                     summary = "Sub-agent task cannot be blank.",
@@ -170,7 +176,9 @@ class SpawnSubagentTool(
                 )
             }
             val role = args.optString("role", "Specialist").trim().ifBlank { "Specialist" }
-            val name = args.optString("name").trim().ifBlank { role }
+            val name = args.optString("name").trim()
+                .ifBlank { args.optString("title").trim() }
+                .ifBlank { role }
             val shape = args.optString("shape").trim().takeIf { it.isNotBlank() }
             val color = args.optString("color").trim().takeIf { it.isNotBlank() }
             val siblingIndex = args.optInt("_siblingIndex", 0)

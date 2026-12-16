@@ -42,6 +42,7 @@ open class AgentToolRegistry {
     private val dreamingOptimizer: com.bit.agent.rsi.engine.DreamingPolicyOptimizer?
     private val memoryService: com.bit.memory.v2.MemoryService?
     private val logger: HarnessLogger
+    private val bgStore: BgProcessStore by lazy { BgProcessStore(context, workspaceRepository) }
 
     var memoryTurnContextProvider: () -> com.bit.memory.v2.MemoryTurnContext = {
         com.bit.memory.v2.MemoryTurnContext()
@@ -122,7 +123,8 @@ open class AgentToolRegistry {
                 "${srv.id}:${srv.name}:$tSig"
             }
         }
-        return "${PluginManager.cacheVersion}::$mcpSig"
+        val appMode = com.bit.api.LlmProviderResolver.currentAppMode.name
+        return "$appMode::${PluginManager.cacheVersion}::$mcpSig"
     }
 
     /** All currently available tools. */
@@ -145,6 +147,7 @@ open class AgentToolRegistry {
             add(SkillViewTool(ctx, skillManager))
             add(SkillsListTool(ctx, skillManager))
             add(SkillManageTool(ctx, skillManager))
+            add(ReferenceReadTool(ctx))
             add(ClipboardTool(ctx))
 
             // 2. Harness Core Tools (Stage 2 Port)
@@ -162,25 +165,27 @@ open class AgentToolRegistry {
             add(FileInfoTool(ctx))
             add(FileHistoryTool(ctx))
             add(FileRestoreTool(ctx))
-            val isOffline = com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE
-            if (!isOffline) {
+            val caps = com.bit.local.AppRuntimeModePolicy.capabilitiesFor(com.bit.api.LlmProviderResolver.currentAppMode)
+            if (caps.allowsAgentTools) {
                 add(ShellTool(ctx, workspaceRepository))
                 add(AndroidSdkInstallTool(ctx, workspaceRepository))
-                val bgStore = BgProcessStore(ctx, workspaceRepository)
                 add(ShellBackgroundTool(bgStore))
                 add(BgListTool(bgStore))
                 add(BgKillTool(bgStore))
+                add(TerminalListTool(ctx, workspaceRepository))
+                add(TerminalReadTool(ctx, workspaceRepository))
+                add(TerminalSendTool(ctx, workspaceRepository))
                 add(PkgInstallTool(ctx, workspaceRepository))
                 add(PkgSearchTool(ctx, workspaceRepository))
                 add(PkgListTool(ctx, workspaceRepository))
             }
             add(EnvStatusTool(ctx, workspaceRepository))
-            add(GitStatusTool(ctx))
-            add(GitDiffTool(ctx))
-            add(GitLogTool(ctx))
-            add(GitShowTool(ctx))
-            add(GitBranchTool(ctx))
-            add(GitCommitTool(ctx))
+            add(GitStatusTool(ctx, workspaceRepository))
+            add(GitDiffTool(ctx, workspaceRepository))
+            add(GitLogTool(ctx, workspaceRepository))
+            add(GitShowTool(ctx, workspaceRepository))
+            add(GitBranchTool(ctx, workspaceRepository))
+            add(GitCommitTool(ctx, workspaceRepository))
             add(GitPushTool(ctx, workspaceRepository))
             add(GitPullTool(ctx, workspaceRepository))
             add(GitCheckoutTool(ctx, workspaceRepository))
@@ -201,8 +206,6 @@ open class AgentToolRegistry {
             add(CodeGraphAffectedTool(ctx, workspaceRepository))
             add(CodeGraphSyncTool(ctx, workspaceRepository))
             add(RequestStorageAccessTool())
-            add(ReadScreenTool())
-            add(DeviceOwnerShellTool())
             add(ReadToolOutputTool(ctx))
             add(ReadImageTool(ctx))
             add(ViewChatImageTool(ctx))
@@ -250,7 +253,7 @@ open class AgentToolRegistry {
             add(WorkspaceListFilesTool(ctx))
             add(WorkspaceReadPdfTool(ctx))
             add(WorkspaceReadDocumentTool(ctx))
-            if (!isOffline) { workspaceRepository?.let { add(WorkspaceShellTool(context = ctx, workspaceRepository = it)) } }
+            if (caps.allowsAgentTools) { workspaceRepository?.let { add(WorkspaceShellTool(context = ctx, workspaceRepository = it)) } }
             add(StrReplaceEditorTool(ctx))
             add(CreateFolderTool(ctx))
             add(DeleteFolderTool(ctx))
@@ -285,6 +288,7 @@ open class AgentToolRegistry {
                 add(com.bit.memory.v2.MemoryListTool(ms))
                 add(com.bit.memory.v2.MemoryDeleteTool(ms) { memoryTurnContextProvider() })
             }
+            add(MemorySearchTool(ctx, memoryService))
             aiMemoryWriter?.let { add(CreateMemoryTool(it)) }
             memoryNoteDao?.let { add(QueryMemoryTool(it)) }
             aiMemoryWriter?.let { add(UpdateMemoryTool(it)) }
@@ -470,7 +474,8 @@ open class AgentToolRegistry {
             "activate_skill" to "skill_view",
             "manage_skills" to "skill_manage",
             "scrape_web" to "fetch_page",
-            "todo" to "todo_write"
+            "todo" to "todo_write",
+            "task" to "spawn_subagent"
         )
     }
 }

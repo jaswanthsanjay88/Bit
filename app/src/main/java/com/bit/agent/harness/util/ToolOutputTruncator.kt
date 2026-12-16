@@ -65,6 +65,7 @@ object ToolOutputTruncator {
             appendLine("Full output saved to: /tool_outputs/$fileName")
             appendLine("Use shell to read: `cat /tool_outputs/$fileName`")
             appendLine("Use shell to search: `grep \"pattern\" /tool_outputs/$fileName`")
+            appendLine("Or use: read_tool_output(tool_call_id=\"$safeId\", offset=1, limit=4000)")
             appendLine()
             append(preview)
         }

@@ -140,7 +140,7 @@ class LLMModelViewModel @Inject constructor(
                         savedId.startsWith("api-") ||
                         com.bit.api.free.FreeModelCatalog.find(savedId) != null
 
-                if (currentMode == com.bit.data.AppMode.OFFLINE && isSavedCloud) {
+                if (!com.bit.local.AppRuntimeModePolicy.allowsModelRestore(currentMode, isSavedCloud)) {
                     Log.d("LLMModelVM", "Offline mode active: refusing to restore saved cloud model $savedId")
                 } else if (isSavedCloud) {
                     val freeDef = com.bit.api.free.FreeModelCatalog.find(savedId)
@@ -179,7 +179,7 @@ class LLMModelViewModel @Inject constructor(
 
             // Step 2: Mode-based Fallback if not restored
             if (!restored && _currentModelID.value.isEmpty()) {
-                if (currentMode == com.bit.data.AppMode.OFFLINE) {
+                if (com.bit.local.AppRuntimeModePolicy.isOfflineOnly(currentMode)) {
                     // Fallback to first downloaded local model
                     val allModels = runCatching { repository.getAllModels().first() }.getOrDefault(emptyList())
                     val firstOffline = allModels.firstOrNull {
@@ -374,7 +374,9 @@ class LLMModelViewModel @Inject constructor(
                 LlmModelWorker.setPromptCacheDirGguf(cacheDir.absolutePath)
                 val speedMode = appSettings.speedModeEnabled.first()
                 LlmModelWorker.setSpeculativeDecodingGguf(speedMode)
-                LlmModelWorker.warmUpGguf()
+                // No warmUpGguf(): the native model load already warms up
+                // (page fault-in decode in gguf_lib.cpp), an extra pass only
+                // added ~0.7s of duplicated work after load.
             } catch (e: Exception) {
                 android.util.Log.w("LLMModelVM", "Optimization wiring failed: ${e.message}")
             }

@@ -217,13 +217,13 @@ class RunStreamMapperTest {
         ) as LiveActivity.Waiting
         assertTrue(waiting.label.contains("Needs your approval"))
 
-        val stalled = RunStreamMapper.mapLiveActivity(
+        val runningLong = RunStreamMapper.mapLiveActivity(
             isGenerating = true,
             turnUi = null,
             activityState = AgentActivityState(
                 isRunning = true,
                 elapsedSec = 21,
-                runStatus = AgentRunStatus.Delayed(waitSec = 20)
+                runStatus = AgentRunStatus.Thinking(elapsedSec = 21)
             ),
             pendingApproval = null,
             harnessState = AgentHarnessState.Idle,
@@ -233,8 +233,8 @@ class RunStreamMapperTest {
             currentStepText = null,
             errorText = null,
             streamingAnswer = ""
-        ) as LiveActivity.Stalled
-        assertEquals(20L, stalled.stalledForSec)
+        ) as LiveActivity.Running
+        assertEquals(21L, runningLong.elapsedSec)
 
         val idle = RunStreamMapper.mapLiveActivity(
             isGenerating = false,

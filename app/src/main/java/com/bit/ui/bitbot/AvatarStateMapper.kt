@@ -20,7 +20,6 @@ enum class AgentRunPhase(val key: String, val defaultLabel: String, val isGeneri
     WAITING_FOR_YOU("waiting_for_you", "Needs your input", true),
     DONE("done", "Done", false),
     ERROR("error", "Something went wrong", false),
-    STALLED("stalled", "Taking a while", true),
     DOWNLOADING("downloading", "Downloading", false)
 }
 
@@ -55,28 +54,20 @@ object AvatarStatusPhrases {
 
     private val thinkingPool = listOf(
         "Thinking",
-        "Pondering",
-        "Connecting the dots",
-        "Weighing options",
-        "Mapping it out"
+        "Thinking carefully",
+        "Working through it",
+        "Putting this together"
     )
 
     private val wakingPool = listOf(
-        "Waking up",
-        "Warming up",
-        "Getting ready"
+        "Thinking",
+        "Starting up"
     )
 
     private val waitingPool = listOf(
         "Waiting for you",
         "Over to you",
         "Needs your okay"
-    )
-
-    private val stalledPool = listOf(
-        "Still working on it",
-        "Taking a little longer",
-        "Hanging tight"
     )
 
     fun resolveLabel(
@@ -91,7 +82,6 @@ object AvatarStatusPhrases {
             AgentRunPhase.WAKING -> wakingPool
             AgentRunPhase.THINKING -> thinkingPool
             AgentRunPhase.WAITING_FOR_YOU -> waitingPool
-            AgentRunPhase.STALLED -> stalledPool
             else -> return state.label
         }
         val idx = abs(rotationTick) % pool.size
@@ -109,7 +99,6 @@ object AvatarStateMapper {
         stream: MappedRunStream?,
         isGenerating: Boolean,
         isStreamingTokens: Boolean = false,
-        stalledAfterSec: Long = 0L,
         errorText: String? = null,
         isDownloading: Boolean = false,
         downloadProgress: Float = 0f,
@@ -139,9 +128,10 @@ object AvatarStateMapper {
         if (stream == null) {
             return if (isGenerating) {
                 AvatarStatusState(
-                    phase = AgentRunPhase.WAKING,
-                    expression = BitExpression.Waking,
-                    label = "Thinking…"
+                    phase = AgentRunPhase.THINKING,
+                    expression = BitExpression.Thinking,
+                    avatarState = AvatarState.Thinking,
+                    label = "Thinking"
                 )
             } else {
                 AvatarStatusState(
@@ -188,18 +178,6 @@ object AvatarStateMapper {
                     isActiveWork = false
                 )
             }
-        }
-
-        // Stalled takes priority if no progress for >= 15s (or explicit Stalled item)
-        val stalledItem = items.lastOrNull { it is RunStreamItem.Stalled } as? RunStreamItem.Stalled
-        if (isGenerating && (stalledItem != null || stalledAfterSec >= 15L)) {
-            return AvatarStatusState(
-                phase = AgentRunPhase.STALLED,
-                expression = BitExpression.Stalled,
-                label = stalledItem?.stepLabel?.takeIf { it.isNotBlank() }?.let { truncateReadable(it, 48) }
-                    ?: "Taking a while…",
-                todoProgress = todoProgress
-            )
         }
 
         // Waiting for user approval or clarifying question
@@ -316,13 +294,14 @@ object AvatarStateMapper {
             )
         }
 
-        // Starting
+        // Starting / pre-tool thinking: default to calm thinking-only dots animation
         val starting = items.lastOrNull { it is RunStreamItem.Starting } as? RunStreamItem.Starting
         if (starting != null && isGenerating) {
             return AvatarStatusState(
-                phase = AgentRunPhase.WAKING,
-                expression = BitExpression.Waking,
-                label = starting.label.ifBlank { "Thinking…" },
+                phase = AgentRunPhase.THINKING,
+                expression = BitExpression.Thinking,
+                avatarState = AvatarState.Thinking,
+                label = starting.label.ifBlank { "Thinking" },
                 todoProgress = todoProgress
             )
         }

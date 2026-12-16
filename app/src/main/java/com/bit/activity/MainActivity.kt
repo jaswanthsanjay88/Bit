@@ -17,7 +17,11 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -26,6 +30,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.compose.ui.platform.LocalContext
@@ -53,6 +59,8 @@ import com.bit.ui.screen.setup.SetupScreen
 import com.bit.ui.theme.MotionDuration
 import com.bit.ui.theme.MotionEasing
 import com.bit.ui.theme.NeuroVerseTheme
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.bit.viewmodel.ChatViewModel
 import com.bit.viewmodel.LLMModelViewModel
 import com.bit.worker.LlmModelWorker
@@ -85,14 +93,19 @@ class MainActivity : ComponentActivity() {
 
     private val pendingChatId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     private val pendingBenchmarkScenario = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val resumeTick = kotlinx.coroutines.flow.MutableStateFlow(0)
+    @Volatile
+    private var lastBackgroundAtMs = 0L
 
     override fun onResume() {
         super.onResume()
         com.bit.agent.runtime.AgentRuntimeCoordinator.setForegroundVisibility(true)
+        resumeTick.value += 1
     }
 
     override fun onPause() {
         super.onPause()
+        lastBackgroundAtMs = android.os.SystemClock.elapsedRealtime()
         com.bit.agent.runtime.AgentRuntimeCoordinator.setForegroundVisibility(false)
     }
 
@@ -297,6 +310,89 @@ class MainActivity : ComponentActivity() {
                     if (betaStatus is com.bit.util.BetaStatus.Expired) {
                         com.bit.ui.components.BetaExpiredDialog(status = betaStatus)
                     }
+
+                    val allowScreenshots by appSettings.allowScreenshots.collectAsState(initial = true)
+                    val appLockEnabled by appSettings.appLockEnabled.collectAsState(initial = false)
+                    val appLockTimeoutMinutes by appSettings.appLockTimeoutMinutes.collectAsState(initial = 0)
+                    val curResumeTick by resumeTick.collectAsState()
+                    var isAppLocked by remember { mutableStateOf(false) }
+
+                    LaunchedEffect(allowScreenshots) {
+                        if (!allowScreenshots) {
+                            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                        } else {
+                            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                        }
+                    }
+
+                    LaunchedEffect(appLockEnabled, curResumeTick) {
+                        if (!appLockEnabled) {
+                            isAppLocked = false
+                        } else if (curResumeTick > 0) {
+                            val elapsedMs = if (lastBackgroundAtMs > 0L) {
+                                android.os.SystemClock.elapsedRealtime() - lastBackgroundAtMs
+                            } else {
+                                Long.MAX_VALUE
+                            }
+                            val thresholdMs = appLockTimeoutMinutes * 60_000L
+                            if (lastBackgroundAtMs == 0L || elapsedMs >= thresholdMs) {
+                                isAppLocked = true
+                            }
+                        }
+                    }
+
+                    if (isAppLocked) {
+                        LaunchedEffect(isAppLocked) {
+                            com.bit.ui.components.TurboBiometricAuth.requireTurboApproval(
+                                context = context,
+                                title = "Unlock BIT",
+                                subtitle = "Authenticate to continue",
+                                onApproved = { isAppLocked = false },
+                                onDenied = {}
+                            )
+                        }
+                        androidx.compose.material3.Surface(
+                            color = androidx.compose.material3.MaterialTheme.colorScheme.background,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            androidx.compose.foundation.layout.Column(
+                                modifier = Modifier.fillMaxSize().padding(24.dp),
+                                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                com.bit.ui.bitbot.CustomizableBitAvatar(
+                                    expression = com.bit.ui.bitbot.BitExpression.Neutral,
+                                    size = 56.dp,
+                                    staticBlinkOnly = true
+                                )
+                                androidx.compose.foundation.layout.Spacer(Modifier.height(16.dp))
+                                androidx.compose.material3.Text(
+                                    text = "BIT is locked",
+                                    style = androidx.compose.material3.MaterialTheme.typography.titleLarge
+                                )
+                                androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
+                                androidx.compose.material3.Text(
+                                    text = "Verify with fingerprint or device screen lock",
+                                    style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                androidx.compose.foundation.layout.Spacer(Modifier.height(20.dp))
+                                androidx.compose.material3.Button(
+                                    onClick = {
+                                        com.bit.ui.components.TurboBiometricAuth.requireTurboApproval(
+                                            context = context,
+                                            title = "Unlock BIT",
+                                            subtitle = "Authenticate to continue",
+                                            onApproved = { isAppLocked = false },
+                                            onDenied = {}
+                                        )
+                                    }
+                                ) {
+                                    androidx.compose.material3.Text("Unlock")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -424,6 +520,9 @@ fun AppNavigation(
             },
             com.bit.ui.theme.LocalOnboardingPayoffPending provides playOnboardingPayoff
         ) {
+        val rootToastBackdrop = rememberLayerBackdrop()
+        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().layerBackdrop(rootToastBackdrop)) {
         NavHost(
             navController = navController,
             startDestination = startDestination,
@@ -915,6 +1014,13 @@ fun AppNavigation(
             )
         }
     }
+        }
+        com.bit.ui.components.BitToastHost(
+            backdrop = rootToastBackdrop,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+        com.bit.ui.components.WorkspaceInstallPromptHost()
+        }
         }
     }
 }

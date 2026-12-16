@@ -48,6 +48,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -110,8 +111,13 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
+import com.bit.ui.components.LiquidGlassTokens
+import com.bit.ui.components.LocalBackdrop
+import com.bit.ui.components.bitLiquidGlass
+import com.bit.ui.components.resolveEffectiveGlassMode
 import com.bit.ui.icons.TnIcons
 import com.bit.ui.motion.LocalBitMotionPolicy
+import com.bit.ui.theme.AppleTokens
 import com.bit.ui.theme.BitTheme
 import com.bit.ui.theme.LocalBitHaptics
 import com.bit.ui.theme.LocalDarkMode
@@ -158,12 +164,18 @@ fun resolveComposerPlaceholder(
     attachedSkillName: String?,
     isImageMode: Boolean,
     isExpanded: Boolean,
-    isPlanMode: Boolean = false
+    isPlanMode: Boolean = false,
+    isWaitingForQuestion: Boolean = false,
+    isModelLoading: Boolean = false,
+    loadingModelName: String? = null
 ): String = when {
+    isModelLoading -> loadingModelName?.takeIf { it.isNotBlank() }?.let { "Loading $it…" } ?: "Loading offline model…"
+    isWaitingForQuestion -> "Answer the question above..."
+    isRunning && isImageMode -> "Generating image..."
     isRunning -> "Queue a follow-up..."
     isPlanMode -> "Describe what to plan..."
     attachedSkillName != null -> if (isExpanded) "Instructions for $attachedSkillName..." else "Plan, ask, build..."
-    isImageMode -> if (isExpanded) "Describe the image..." else "Plan, ask, build..."
+    isImageMode -> "Describe the image..."
     else -> "Plan, ask, build..."
 }
 
@@ -185,6 +197,9 @@ fun BitComposerOverlay(
     attachedSkillName: String?,
     isImageMode: Boolean,
     isPlanMode: Boolean = false,
+    isWaitingForQuestion: Boolean = false,
+    isModelLoading: Boolean = false,
+    loadingModelName: String? = null,
     onClearPlanMode: () -> Unit = {},
     onFocusStateChanged: (Boolean) -> Unit = {},
     workspaceLabel: String,
@@ -197,6 +212,7 @@ fun BitComposerOverlay(
     isOfflineOnly: Boolean = false,
     onToggleOperatingMode: (() -> Unit)? = null,
     onAttachClick: () -> Unit,
+    onSlashClick: (() -> Unit)? = null,
     onMicClick: () -> Unit,
     onLiveVoiceClick: () -> Unit,
     onSendClick: () -> Unit,
@@ -205,7 +221,8 @@ fun BitComposerOverlay(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     focusRequester: FocusRequester = remember { FocusRequester() },
     liquidState: LiquidState? = null,
-    backdrop: Backdrop? = null,
+    backdrop: Backdrop? = LocalBackdrop.current,
+    ignoreImeInsets: Boolean = false,
     modifier: Modifier = Modifier,
     topBanners: @Composable ColumnScope.() -> Unit = {},
     expandedAttachments: @Composable ColumnScope.() -> Unit = {},
@@ -233,6 +250,7 @@ fun BitComposerOverlay(
     val latestOnLiveVoiceClick by androidx.compose.runtime.rememberUpdatedState(onLiveVoiceClick)
     val latestOnSendClick by androidx.compose.runtime.rememberUpdatedState(onSendClick)
     val latestOnStopClick by androidx.compose.runtime.rememberUpdatedState(onStopClick)
+    val latestIsModelLoading by androidx.compose.runtime.rememberUpdatedState(isModelLoading)
 
     val dismissComposer = remember(focusManager, keyboardController) {
         {
@@ -242,15 +260,27 @@ fun BitComposerOverlay(
         }
     }
 
+    LaunchedEffect(isModelLoading) {
+        if (isModelLoading) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            if (isExpanded) latestOnCollapse()
+        }
+    }
+
     val expandAndFocus: () -> Unit = remember(isExpanded, focusRequester, keyboardController, haptics) {
         {
-            if (!isExpanded) {
-                haptics.selection()
-                latestOnExpand()
+            if (latestIsModelLoading) {
+                Unit
+            } else {
+                if (!isExpanded) {
+                    haptics.selection()
+                    latestOnExpand()
+                }
+                runCatching { focusRequester.requestFocus() }
+                keyboardController?.show()
+                Unit
             }
-            runCatching { focusRequester.requestFocus() }
-            keyboardController?.show()
-            Unit
         }
     }
 
@@ -337,6 +367,7 @@ fun BitComposerOverlay(
     // Persistent controls shared across Collapsed and Expanded inside LookaheadScope.
     val plusButton = remember(isDark) {
         movableContentOf {
+            val loadingNow = latestIsModelLoading
             ComposerCircleIconButton(
                 icon = TnIcons.Plus,
                 contentDescription = "Add attachment",
@@ -345,7 +376,8 @@ fun BitComposerOverlay(
                 } else {
                     MaterialTheme.colorScheme.surfaceContainerHigh
                 },
-                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                iconTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (loadingNow) 0.40f else 1f),
+                enabled = !loadingNow,
                 onClick = { latestOnAttachClick() }
             )
         }
@@ -353,6 +385,7 @@ fun BitComposerOverlay(
 
     val micButton = remember(isDark) {
         movableContentOf {
+            val loadingNow = latestIsModelLoading
             ComposerCircleIconButton(
                 icon = TnIcons.Microphone,
                 contentDescription = "Voice typing",
@@ -361,7 +394,8 @@ fun BitComposerOverlay(
                 } else {
                     MaterialTheme.colorScheme.surfaceContainerHigh
                 },
-                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                iconTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (loadingNow) 0.40f else 1f),
+                enabled = !loadingNow,
                 onClick = { latestOnMicClick() }
             )
         }
@@ -372,6 +406,7 @@ fun BitComposerOverlay(
             ComposerPrimaryCircleButton(
                 action = currentAction,
                 isRunning = currentIsRunning,
+                isModelLoading = latestIsModelLoading,
                 reduceMotion = reduceMotion,
                 scaleModifier = Modifier.graphicsLayer {
                     scaleX = sendBumpScale.value
@@ -390,6 +425,8 @@ fun BitComposerOverlay(
     val latestSkillName by androidx.compose.runtime.rememberUpdatedState(attachedSkillName)
     val latestImageMode by androidx.compose.runtime.rememberUpdatedState(isImageMode)
     val latestPlanMode by androidx.compose.runtime.rememberUpdatedState(isPlanMode)
+    val latestWaitingQuestion by androidx.compose.runtime.rememberUpdatedState(isWaitingForQuestion)
+    val latestLoadingName by androidx.compose.runtime.rememberUpdatedState(loadingModelName)
     val latestOnFocusChanged by androidx.compose.runtime.rememberUpdatedState(onFocusStateChanged)
     val latestOnClearPlanMode by androidx.compose.runtime.rememberUpdatedState(onClearPlanMode)
     val latestTransformation by androidx.compose.runtime.rememberUpdatedState(visualTransformation)
@@ -403,22 +440,32 @@ fun BitComposerOverlay(
             val skillName = latestSkillName
             val imageMode = latestImageMode
             val planMode = latestPlanMode
+            val waitingQuestion = latestWaitingQuestion
+            val loadingNow = latestIsModelLoading
+            val loadingName = latestLoadingName
             val transformation = latestTransformation
             val placeholderText = resolveComposerPlaceholder(
                 isRunning = runningState,
                 attachedSkillName = skillName,
                 isImageMode = imageMode,
                 isExpanded = expandedState,
-                isPlanMode = planMode
+                isPlanMode = planMode,
+                isWaitingForQuestion = waitingQuestion,
+                isModelLoading = loadingNow,
+                loadingModelName = loadingName
             )
             BasicTextField(
                 value = draft,
                 onValueChange = { next ->
-                    latestOnValueChange(next)
-                    if (!expandedState && next.isNotEmpty()) {
-                        latestOnExpand()
+                    if (!loadingNow) {
+                        latestOnValueChange(next)
+                        if (!expandedState && next.isNotEmpty()) {
+                            latestOnExpand()
+                        }
                     }
                 },
+                enabled = !loadingNow,
+                readOnly = loadingNow,
                 visualTransformation = transformation,
                 singleLine = false,
                 maxLines = if (expandedState) Int.MAX_VALUE else 1,
@@ -427,7 +474,7 @@ fun BitComposerOverlay(
                     .focusRequester(focusRequester)
                     .onFocusChanged { focusState ->
                         latestOnFocusChanged(focusState.isFocused)
-                        if (focusState.isFocused && !expandedState) {
+                        if (focusState.isFocused && !expandedState && !loadingNow) {
                             latestOnExpand()
                         }
                     }
@@ -489,13 +536,13 @@ fun BitComposerOverlay(
     val ambientShadow = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0f else 0.08f)
     val spotShadow = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0f else 0.14f)
 
-    val effectiveGlassMode = com.bit.ui.components.resolveEffectiveGlassMode()
+    val effectiveGlassMode = resolveEffectiveGlassMode()
     val isAmoled = com.bit.ui.theme.LocalAmoledMode.current
     val glassBackdrop = backdrop
     val canBlurGlass = glassBackdrop != null &&
         effectiveGlassMode != com.bit.ui.theme.GlassEffectMode.OFF &&
         !reduceMotion &&
-        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
 
     Box(modifier = modifier.fillMaxSize()) {
         // Lightweight surface fade behind the floating collapsed pill (avoids dual offscreen blur overdraw during IME close)
@@ -516,18 +563,19 @@ fun BitComposerOverlay(
             )
         }
 
-        // Dimming + real hardware blur scrim behind the expanded composer card.
+        // Dimming + hardware blur scrim strictly while the expanded composer covers the screen.
         if (isExpanded || animatedScrimFraction > 0.005f) {
+            val scrimBlurDp = 14f * animatedScrimFraction
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (canBlurGlass && isExpanded) {
+                        if (canBlurGlass && scrimBlurDp > 0.25f) {
                             Modifier.drawPlainBackdrop(
-                                backdrop = glassBackdrop!!,
+                                backdrop = glassBackdrop,
                                 shape = { RectangleShape },
                                 effects = {
-                                    blur(14.dp.toPx())
+                                    blur(scrimBlurDp.dp.toPx())
                                 },
                                 onDrawSurface = {
                                     val a = scrimAlphaProvider()
@@ -587,7 +635,7 @@ fun BitComposerOverlay(
                 .widthIn(max = ComposerMotion.MaxWidth)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .imePadding()
+                .then(if (ignoreImeInsets) Modifier else Modifier.imePadding())
                 .padding(horizontal = ComposerMotion.HorizontalInset)
                 .padding(bottom = ComposerMotion.BottomInset)
                 .graphicsLayer {
@@ -605,45 +653,25 @@ fun BitComposerOverlay(
             val inputScrollState = rememberScrollState()
 
                 val shape = RoundedCornerShape(cornerRadius)
-                val useLiquidGlassPill = !isExpanded && canBlurGlass
-                val pillAlpha = when {
-                    effectiveGlassMode == com.bit.ui.theme.GlassEffectMode.REDUCED && isAmoled -> 0.56f
-                    effectiveGlassMode == com.bit.ui.theme.GlassEffectMode.REDUCED && isDark -> 0.64f
-                    effectiveGlassMode == com.bit.ui.theme.GlassEffectMode.REDUCED -> 0.72f
-                    isAmoled -> com.bit.ui.components.LiquidGlassTokens.TintAlphaAmoled
-                    isDark -> com.bit.ui.components.LiquidGlassTokens.TintAlphaDark
-                    else -> com.bit.ui.components.LiquidGlassTokens.TintAlphaLight
-                }
-                val pillGlassTint = containerColor.copy(alpha = pillAlpha)
+                val useLiquidGlassPill = !isExpanded && glassBackdrop != null
                 val pillGlassModifier = if (useLiquidGlassPill) {
-                    Modifier.drawBackdrop(
-                        backdrop = glassBackdrop!!,
-                        shape = { shape },
-                        effects = {
-                            vibrancy()
-                            blur(com.bit.ui.components.LiquidGlassTokens.ComposerBlurRadius.toPx())
-                            if (effectiveGlassMode == com.bit.ui.theme.GlassEffectMode.ON &&
-                                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
-                            ) {
-                                lens(
-                                    refractionHeight = 12.dp.toPx(),
-                                    refractionAmount = 16.dp.toPx(),
-                                    depthEffect = true,
-                                    chromaticAberration = true
-                                )
-                            }
-                        },
-                        highlight = { Highlight.Default },
-                        shadow = { if (isDark) null else Shadow.Default },
-                        onDrawSurface = {
-                            drawRect(color = pillGlassTint, size = size)
-                        }
+                    Modifier.bitLiquidGlass(
+                        backdrop = glassBackdrop,
+                        shape = shape,
+                        isDark = isDark,
+                        surfaceColor = containerColor,
+                        outlineColor = MaterialTheme.colorScheme.onSurface,
+                        reduceMotion = reduceMotion,
+                        blurRadiusDp = LiquidGlassTokens.ComposerBlurRadius.value,
+                        refractionDp = LiquidGlassTokens.SmallRefractionHeight.value,
+                        refractionAmountDp = LiquidGlassTokens.SmallRefractionAmount.value,
+                        enableLens = true
                     )
                 } else Modifier
 
                 Surface(
                     shape = shape,
-                    color = if (useLiquidGlassPill) Color.Transparent else containerColor,
+                    color = if (useLiquidGlassPill && canBlurGlass) Color.Transparent else if (useLiquidGlassPill) Color.Transparent else containerColor,
                     border = if (useLiquidGlassPill) null else borderStroke,
                     shadowElevation = if (useLiquidGlassPill) 0.dp else shadowElevation,
                     modifier = Modifier
@@ -824,7 +852,8 @@ fun BitComposerOverlay(
                                         ComposerInlineSelector(
                                             label = workspaceLabel,
                                             onClick = onWorkspaceClick,
-                                            maxTextWidth = 200.dp
+                                            maxTextWidth = 200.dp,
+                                            leadingIcon = TnIcons.Folder
                                         )
                                         AnimatedVisibility(
                                             visible = isPlanMode,
@@ -862,6 +891,28 @@ fun BitComposerOverlay(
                                 ) {
                                     plusButton()
 
+                                    if (onSlashClick != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    haptics.selection()
+                                                    onSlashClick()
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "/",
+                                                style = MaterialTheme.typography.titleMedium.copy(
+                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+
                                     ComposerInlineSelector(
                                         label = modelLabel,
                                         onClick = onModelClick,
@@ -869,8 +920,14 @@ fun BitComposerOverlay(
                                     )
 
                                     if (!isOfflineOnly) {
+                                        val permIcon = when {
+                                            isTurboApproval -> TnIcons.ShieldExclamation
+                                            approvalModeLabel.equals("Review", ignoreCase = true) -> TnIcons.Lock
+                                            approvalModeLabel.equals("Balanced", ignoreCase = true) -> TnIcons.ShieldLock
+                                            else -> TnIcons.Shield
+                                        }
                                         ComposerToolbarIconButton(
-                                            icon = TnIcons.Shield,
+                                            icon = permIcon,
                                             contentDescription = "Permissions: $approvalModeLabel",
                                             tint = if (isTurboApproval) {
                                                 MaterialTheme.colorScheme.error
@@ -947,13 +1004,14 @@ private fun ComposerCircleIconButton(
     containerColor: androidx.compose.ui.graphics.Color,
     iconTint: androidx.compose.ui.graphics.Color,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     Box(
         modifier = modifier
             .size(48.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Box(
@@ -1001,6 +1059,7 @@ private fun ComposerToolbarIconButton(
 private fun ComposerPrimaryCircleButton(
     action: ComposerPrimaryAction,
     isRunning: Boolean,
+    isModelLoading: Boolean,
     reduceMotion: Boolean,
     scaleModifier: Modifier = Modifier,
     onVoiceClick: () -> Unit,
@@ -1008,7 +1067,11 @@ private fun ComposerPrimaryCircleButton(
     onStopClick: () -> Unit
 ) {
     val containerColor by animateColorAsState(
-        targetValue = MaterialTheme.colorScheme.onSurface,
+        targetValue = if (isModelLoading) {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
         animationSpec = if (reduceMotion) snap() else tween(140),
         label = "composer_primary_bg"
     )
@@ -1019,10 +1082,11 @@ private fun ComposerPrimaryCircleButton(
         ComposerPrimaryAction.Send -> onSendClick
         ComposerPrimaryAction.Stop -> onStopClick
     }
-    val description = when (action) {
-        ComposerPrimaryAction.Voice -> "Live voice mode"
-        ComposerPrimaryAction.Send -> if (isRunning) "Queue follow-up" else "Send message"
-        ComposerPrimaryAction.Stop -> "Stop run"
+    val description = when {
+        isModelLoading -> "Loading offline model"
+        action == ComposerPrimaryAction.Voice -> "Live voice mode"
+        action == ComposerPrimaryAction.Send -> if (isRunning) "Queue follow-up" else "Send message"
+        else -> "Stop run"
     }
 
     Box(
@@ -1030,7 +1094,7 @@ private fun ComposerPrimaryCircleButton(
             .size(48.dp)
             .then(scaleModifier)
             .clip(CircleShape)
-            .clickable(onClick = onClickAction),
+            .clickable(enabled = !isModelLoading, onClick = onClickAction),
         contentAlignment = Alignment.Center
     ) {
         Box(
@@ -1040,7 +1104,14 @@ private fun ComposerPrimaryCircleButton(
                 .background(containerColor),
             contentAlignment = Alignment.Center
         ) {
-            AnimatedContent(
+            if (isModelLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                AnimatedContent(
                 targetState = action,
                 transitionSpec = {
                     if (reduceMotion) {
@@ -1095,6 +1166,7 @@ private fun ComposerPrimaryCircleButton(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -1136,17 +1208,30 @@ private fun ComposerPlanDismissChip(
 private fun ComposerInlineSelector(
     label: String,
     onClick: () -> Unit,
-    maxTextWidth: Dp = 180.dp
+    maxTextWidth: Dp = 180.dp,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null
 ) {
+    val isDark = LocalDarkMode.current
+    val pillBg = if (isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.055f)
+    val rimColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.24f else 0.18f)
     Row(
         modifier = Modifier
-            .defaultMinSize(minHeight = 36.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .defaultMinSize(minHeight = 32.dp)
+            .clip(CircleShape)
+            .background(pillBg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp)
+            )
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
@@ -1159,7 +1244,7 @@ private fun ComposerInlineSelector(
             imageVector = TnIcons.ChevronDown,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(14.dp)
+            modifier = Modifier.size(13.dp)
         )
     }
 }

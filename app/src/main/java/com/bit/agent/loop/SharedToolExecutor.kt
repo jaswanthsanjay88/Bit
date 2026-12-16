@@ -273,12 +273,12 @@ class SharedToolExecutor(
             "read_artifact", "read_logcat", "env_status", "get_time", "get_time_info",
             "web_search", "search_web", "web_fetch", "fetch_page",
             "browser_read", "browser_get_dom", "browser_get_url", "browser_get_logs", "browser_screenshot",
-            "memory_read", "memory_list", "list_memory_files", "read_memory_file",
+            "memory_read", "memory_list", "list_memory_files", "read_memory_file", "memory_search",
             "vault_query", "query_memory", "recall",
             "search_chats", "recent_chats", "read_chat_snippet", "read_chat_text", "search_agent_knowledge",
-            "skill_view", "skills_list", "github_search", "github_file", "github_api", "doctor",
+            "skill_view", "skills_list", "reference_read", "github_search", "github_file", "github_api", "doctor",
             "ask_user", "create_plan", "todo_write",
-            "spawn_subagent", "invoke_subagent", "subagent_status", "subagent_wait", "subagent_stop"
+            "spawn_subagent", "invoke_subagent", "task", "subagent_status", "subagent_wait", "subagent_stop"
         )
 
         fun isAllowedInPlanMode(

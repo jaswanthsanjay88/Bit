@@ -111,14 +111,14 @@ class AvatarShapeAndStateTest {
         assertEquals(BitExpression.Neutral, idle.expression)
         assertEquals(AvatarState.Idle, idle.avatarState)
 
-        // 2. Waking (generating + null stream or Starting item)
-        assertEquals(BitExpression.Waking, AvatarStateMapper.map(null, isGenerating = true).expression)
-        val wakingStream = MappedRunStream(
+        // 2. Thinking on initial Starting / null stream
+        assertEquals(BitExpression.Thinking, AvatarStateMapper.map(null, isGenerating = true).expression)
+        val startingStream = MappedRunStream(
             bodyItems = persistentListOf(RunStreamItem.Starting(id = "s1")),
             finalReplyText = null,
             summary = null
         )
-        assertEquals(AvatarState.Waking, AvatarStateMapper.map(wakingStream, isGenerating = true).avatarState)
+        assertEquals(AvatarState.Thinking, AvatarStateMapper.map(startingStream, isGenerating = true).avatarState)
 
         // 3. Thinking
         val thinkingStream = MappedRunStream(
@@ -194,9 +194,9 @@ class AvatarShapeAndStateTest {
         )
         assertEquals(AvatarState.Waiting, AvatarStateMapper.map(approvalStream, isGenerating = true).avatarState)
 
-        // 10. Stalled (>20s without progress)
-        val stalledState = AvatarStateMapper.map(cmdStream, isGenerating = true, stalledAfterSec = 21L)
-        assertEquals(AvatarState.Stalled, stalledState.avatarState)
+        // 10. Ongoing command keeps active state (no stalled UI banner while working)
+        val ongoingState = AvatarStateMapper.map(cmdStream, isGenerating = true)
+        assertEquals(AvatarState.Running, ongoingState.avatarState)
 
         // 11. Downloading
         val downloadingState = AvatarStateMapper.map(null, isGenerating = false, isDownloading = true, downloadProgress = 0.42f)

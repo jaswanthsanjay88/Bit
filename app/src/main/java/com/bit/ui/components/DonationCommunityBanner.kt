@@ -163,15 +163,15 @@ fun DonationCommunityCard(
                 isSavingQr = true
                 try {
                     UpiDonation.saveQrToGallery(context)
-                    Toast.makeText(context, "UPI QR saved to Gallery (Pictures/BIT)", Toast.LENGTH_SHORT).show()
+                    com.bit.ui.components.BitToastManager.showSuccess("Saved to Photos")
                 } catch (_: Exception) {
-                    Toast.makeText(context, "Failed to save QR code", Toast.LENGTH_SHORT).show()
+                    com.bit.ui.components.BitToastManager.showError("Failed to save QR code")
                 } finally {
                     isSavingQr = false
                 }
             }
         } else {
-            Toast.makeText(context, "Storage permission required to save QR", Toast.LENGTH_SHORT).show()
+            com.bit.ui.components.BitToastManager.showError("Storage permission required to save QR")
         }
     }
 
@@ -437,9 +437,9 @@ fun DonationCommunityCard(
                                         isSavingQr = true
                                         try {
                                             UpiDonation.saveQrToGallery(context)
-                                            Toast.makeText(context, "UPI QR saved to Gallery", Toast.LENGTH_SHORT).show()
+                                            com.bit.ui.components.BitToastManager.showSuccess("Saved to Photos")
                                         } catch (_: Exception) {
-                                            Toast.makeText(context, "Could not save QR image", Toast.LENGTH_SHORT).show()
+                                            com.bit.ui.components.BitToastManager.showError("Could not save QR image")
                                         } finally {
                                             isSavingQr = false
                                         }

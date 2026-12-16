@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.min
 import com.bit.ui.components.DesignTokens
 import com.bit.ui.components.GlassElevation
 import com.bit.ui.components.GlassSurface
+import com.bit.ui.components.LocalBackdrop
 import com.bit.ui.motion.LocalBitMotionPolicy
 import com.bit.ui.theme.extendedColors
 import com.bit.viewmodel.ChatViewModel
@@ -463,6 +464,14 @@ fun HomeScreen(
                                 drawerState.close { haptics.selection() }
                                 onWorkspaceClick(chatViewModel.currentWorkspaceId.value)
                             },
+                            onOpenFilesClick = {
+                                drawerState.close { haptics.selection() }
+                                onOpenWorkspaceFiles(chatViewModel.currentWorkspaceId.value)
+                            },
+                            onOpenTerminalClick = {
+                                drawerState.close { haptics.selection() }
+                                onOpenWorkspaceTerminal(chatViewModel.currentWorkspaceId.value)
+                            },
                             onAutomationsClick = {
                                 drawerState.close { haptics.selection() }
                                 onAutomationsClick(null)
@@ -537,6 +546,7 @@ fun HomeScreen(
                         .background(contentSurfaceColor)
                 ) {
                     com.bit.ui.components.GlassPerformanceHost(enabled = true) {
+                        CompositionLocalProvider(LocalBackdrop provides layerBackdrop) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             Scaffold(
                                 containerColor = MaterialTheme.colorScheme.background,
@@ -600,6 +610,7 @@ fun HomeScreen(
                                 onSettingsClick = onSettingsClick,
                                 onWorkspaceClick = { onWorkspaceClick(chatViewModel.currentWorkspaceId.value) },
                                 onOpenProjectPicker = { showProjectPickerSheet = true },
+                                onOpenSkillsClick = onOpenSkillsClick,
                                 liquidState = liquidState,
                                 backdrop = layerBackdrop
                             )
@@ -681,6 +692,17 @@ fun HomeScreen(
                                     }
                                 }
                             }
+
+                            val pickerConfig by chatViewModel.chatConfigState.collectAsStateWithLifecycle()
+                            ModelPickerSheetOverlay(
+                                visible = pickerConfig.showDynamicWindow,
+                                isDrawerOpen = isDrawerOpen,
+                                chatViewModel = chatViewModel,
+                                modelViewModel = llmModelViewModel,
+                                onModelSelectedNavigate = onModelSelectedNavigate,
+                                onOpenModelStore = { onStoreButtonClicked("models") }
+                            )
+                        }
                         }
                     }
 

@@ -41,6 +41,30 @@ llama_memory_budget::ticket admitted(llama_memory_budget & budget, llama_memory_
     if (!ticket) { throw std::runtime_error("expert workspace does not fit managed budget"); }
     return ticket;
 }
+
+// Under GGML_BACKEND_DL the CPU backend (and the ggml_graph_plan/ggml_graph_compute
+// symbols that live in it) is dlopened at runtime, so it cannot be linked from llama.
+// Tiny host graphs are therefore executed through the backend plan API instead.
+ggml_backend_t host_cpu_backend() {
+    static ggml_backend_t backend = nullptr;
+    if (!backend) {
+        auto * dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (!dev) { return nullptr; }
+        backend = ggml_backend_dev_init(dev, nullptr);
+        if (backend) {
+            auto * reg = ggml_backend_dev_backend_reg(dev);
+            auto set_n_threads = (ggml_backend_set_n_threads_t)ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads");
+            if (set_n_threads) { set_n_threads(backend, 1); }
+        }
+    }
+    return backend;
+}
+
+size_t host_plan_work_size(ggml_backend_t backend, const struct ggml_cgraph * graph) {
+    auto * reg = ggml_backend_dev_backend_reg(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+    auto fn = (ggml_backend_cpu_graph_plan_work_size_t)ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_graph_plan_work_size");
+    return fn ? fn(graph, 1) : 0;
+}
 } // namespace
 
 struct llama_expert_executor::impl {
@@ -505,19 +529,21 @@ struct llama_expert_executor::impl {
             y->data = host.get() + host_output;
             auto * graph = ggml_new_graph_custom(ctx.get(), 8, false);
             ggml_build_forward_expand(graph, y);
-            auto plan = ggml_graph_plan(graph, 1, nullptr);
-            auto charge = budget->reserve(llama_memory_domain::host, llama_memory_category::scratch, plan.work_size);
-            if (plan.work_size && !charge) {
+            // BACKEND_DL-safe equivalent of the previous direct
+            // ggml_graph_plan(g, 1, nullptr) + ggml_graph_compute(g, &plan):
+            // the backend runs on one thread (set in host_cpu_backend), the
+            // work size still goes through the scratch budget first, and the
+            // backend allocates its own work buffer internally.
+            ggml_backend_t backend = host_cpu_backend();
+            if (!backend) { throw std::runtime_error("host expert projection: no cpu backend available"); }
+            const size_t work_size = host_plan_work_size(backend, graph);
+            auto charge = budget->reserve(llama_memory_domain::host, llama_memory_category::scratch, work_size);
+            if (work_size && !charge) {
                 cpu_store->evict_idle();
-                charge = admitted(*budget, llama_memory_category::scratch, plan.work_size);
+                charge = admitted(*budget, llama_memory_category::scratch, work_size);
             }
-            std::unique_ptr<uint8_t[]> work;
-            if (charge) {
-                work.reset(new uint8_t[plan.work_size]);
-                charge.commit();
-                plan.work_data = work.get();
-            }
-            if (ggml_graph_compute(graph, &plan) != GGML_STATUS_SUCCESS) {
+            if (charge) { charge.commit(); }
+            if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
                 throw std::runtime_error("host expert projection failed");
             }
             for (size_t row = 0; row < rows; ++row) {

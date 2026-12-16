@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.bit.global.PerformanceMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 enum class AppMode {
@@ -154,6 +155,38 @@ class AppSettingsDataStore(private val context: Context) {
         private val LIVE_MODE_JSON = stringPreferencesKey("live_mode_settings")
         private val LOCAL_MODEL_AGENT_CONTEXT = booleanPreferencesKey("local_model_agent_context")
         private val LOCAL_KV_QUANT_MODE = stringPreferencesKey("local_kv_quant_mode")
+        private val PROXY_ENABLED = booleanPreferencesKey("network_proxy_enabled")
+        private val PROXY_TYPE = stringPreferencesKey("network_proxy_type")
+        private val PROXY_HOST = stringPreferencesKey("network_proxy_host")
+        private val PROXY_PORT = androidx.datastore.preferences.core.intPreferencesKey("network_proxy_port")
+        private val PROXY_USERNAME = stringPreferencesKey("network_proxy_username")
+        private val PROXY_BYPASS_CSV = stringPreferencesKey("network_proxy_bypass_csv")
+        private val ALLOW_SCREENSHOTS = booleanPreferencesKey("privacy_allow_screenshots")
+        private val APP_LOCK_ENABLED = booleanPreferencesKey("privacy_app_lock_enabled")
+        private val APP_LOCK_TIMEOUT_MINUTES = androidx.datastore.preferences.core.intPreferencesKey("privacy_app_lock_timeout_min")
+    }
+
+    data class NetworkProxySettings(
+        val enabled: Boolean = false,
+        val type: com.bit.network.HttpClient.ProxyType = com.bit.network.HttpClient.ProxyType.HTTP,
+        val host: String = "",
+        val port: Int = 8080,
+        val username: String = "",
+        val bypassCsv: String = "localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+    ) {
+        fun bypassList(): List<String> = bypassCsv.split(',', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+
+        fun toProxyConfigOrNull(password: String): com.bit.network.HttpClient.ProxyConfig? {
+            if (!enabled || host.isBlank() || port !in 1..65535) return null
+            return com.bit.network.HttpClient.ProxyConfig(
+                type = type,
+                host = host.trim(),
+                port = port,
+                username = username.trim(),
+                password = password,
+                bypass = bypassList()
+            )
+        }
     }
 
     val donationNoticeDismissed: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
@@ -1186,6 +1219,74 @@ class AppSettingsDataStore(private val context: Context) {
 
     suspend fun setLocalKvQuantMode(mode: com.bit.local.KvCacheQuantMode) {
         context.appSettingsDataStore.edit { it[LOCAL_KV_QUANT_MODE] = mode.name }
+    }
+
+    val networkProxySettings: Flow<NetworkProxySettings> = context.appSettingsDataStore.data.map { prefs ->
+        val rawType = prefs[PROXY_TYPE] ?: com.bit.network.HttpClient.ProxyType.HTTP.name
+        val parsedType = runCatching { com.bit.network.HttpClient.ProxyType.valueOf(rawType) }
+            .getOrDefault(com.bit.network.HttpClient.ProxyType.HTTP)
+        NetworkProxySettings(
+            enabled = prefs[PROXY_ENABLED] ?: false,
+            type = parsedType,
+            host = prefs[PROXY_HOST] ?: "",
+            port = (prefs[PROXY_PORT] ?: 8080).coerceIn(1, 65535),
+            username = prefs[PROXY_USERNAME] ?: "",
+            bypassCsv = prefs[PROXY_BYPASS_CSV] ?: "localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+        )
+    }
+
+    suspend fun saveNetworkProxySettings(settings: NetworkProxySettings, password: String?) {
+        val cleanPort = settings.port.coerceIn(1, 65535)
+        val normalized = settings.copy(
+            host = settings.host.trim(),
+            port = cleanPort,
+            username = settings.username.trim(),
+            bypassCsv = settings.bypassCsv.trim()
+        )
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[PROXY_ENABLED] = normalized.enabled
+            prefs[PROXY_TYPE] = normalized.type.name
+            prefs[PROXY_HOST] = normalized.host
+            prefs[PROXY_PORT] = normalized.port
+            prefs[PROXY_USERNAME] = normalized.username
+            prefs[PROXY_BYPASS_CSV] = normalized.bypassCsv
+        }
+        if (password != null) {
+            if (password.isBlank()) ProxyPasswordStore.clearPassword(context)
+            else ProxyPasswordStore.savePassword(context, password)
+        }
+        val pwd = password ?: ProxyPasswordStore.getPassword(context)
+        com.bit.network.HttpClient.setProxy(normalized.toProxyConfigOrNull(pwd))
+    }
+
+    suspend fun applyProxy(context: Context) {
+        val current = networkProxySettings.first()
+        val pwd = ProxyPasswordStore.getPassword(context)
+        com.bit.network.HttpClient.setProxy(current.toProxyConfigOrNull(pwd))
+    }
+
+    val allowScreenshots: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[ALLOW_SCREENSHOTS] ?: true
+    }
+
+    suspend fun setAllowScreenshots(allowed: Boolean) {
+        context.appSettingsDataStore.edit { it[ALLOW_SCREENSHOTS] = allowed }
+    }
+
+    val appLockEnabled: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[APP_LOCK_ENABLED] ?: false
+    }
+
+    suspend fun setAppLockEnabled(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[APP_LOCK_ENABLED] = enabled }
+    }
+
+    val appLockTimeoutMinutes: Flow<Int> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[APP_LOCK_TIMEOUT_MINUTES] ?: 0
+    }
+
+    suspend fun setAppLockTimeoutMinutes(minutes: Int) {
+        context.appSettingsDataStore.edit { it[APP_LOCK_TIMEOUT_MINUTES] = minutes.coerceAtLeast(0) }
     }
 
     suspend fun clear() {

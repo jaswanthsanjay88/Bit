@@ -107,9 +107,15 @@ import com.bit.viewmodel.ModelConfigEditorViewModel
 import com.bit.viewmodel.SettingsViewModel
 import com.kyant.backdrop.Backdrop
 
-internal fun isCategoryVisibleInMode(categoryId: String, appMode: AppMode): Boolean {
+internal fun isCategoryVisibleInMode(
+    categoryId: String,
+    appMode: AppMode,
+    hasOfflineModel: Boolean = false
+): Boolean {
     return if (appMode == AppMode.OFFLINE) {
         categoryId !in setOf("agent_behavior", "skills", "mcp", "workspaces", "github", "automations")
+    } else if (hasOfflineModel) {
+        true
     } else {
         categoryId !in setOf("services", "voice", "hardware", "benchmark", "web_access")
     }
@@ -119,6 +125,7 @@ internal fun isCategoryVisibleInMode(categoryId: String, appMode: AppMode): Bool
 internal fun SettingsDashboardPane(
     activeKey: String?,
     appMode: AppMode,
+    hasOfflineModel: Boolean = false,
     rumbleEnabled: Boolean = true,
     hapticsTrailing: String = if (rumbleEnabled) "Medium" else "Off",
     aiMemoryEnabled: Boolean = true,
@@ -130,6 +137,8 @@ internal fun SettingsDashboardPane(
     githubConnected: Boolean = false,
     storageUsedTrailing: String? = null,
     usageCostTrailing: String? = null,
+    appLockTrailing: String? = null,
+    proxyTrailing: String? = null,
     mcpConnectedCount: Int,
     mcpHasServers: Boolean,
     isIgnoringBattery: Boolean,
@@ -153,6 +162,7 @@ internal fun SettingsDashboardPane(
 ) {
     val scheme = MaterialTheme.colorScheme
     val isOfflineOnly = appMode == AppMode.OFFLINE
+    val showLocalModelSettings = isOfflineOnly || hasOfflineModel
 
     LaunchedEffect(highlightedSettingId) {
         if (highlightedSettingId == "learn_bit" || highlightedSettingId == "system_background_runtime") {
@@ -243,7 +253,7 @@ internal fun SettingsDashboardPane(
                         showDivider = true,
                         onClick = { onSelectCategory("operating_mode") }
                     )
-                    if (isOfflineOnly) {
+                    if (showLocalModelSettings) {
                         NavRow(
                             title = "Services and models",
                             icon = Icons.Rounded.AutoAwesome,
@@ -267,10 +277,10 @@ internal fun SettingsDashboardPane(
                         icon = Icons.Rounded.GraphicEq,
                         tone = SettingsGroupTone.VOICE_CORAL,
                         isActivePaneItem = activeKey == "live_mode",
-                        showDivider = isOfflineOnly,
+                        showDivider = showLocalModelSettings,
                         onClick = { onSelectCategory("live_mode") }
                     )
-                    if (isOfflineOnly) {
+                    if (showLocalModelSettings) {
                         NavRow(
                             title = "Voice",
                             icon = Icons.Rounded.GraphicEq,
@@ -339,8 +349,17 @@ internal fun SettingsDashboardPane(
                         tone = SettingsGroupTone.MEMORY_PURPLE,
                         trailingValue = if (aiMemoryEnabled) "On" else "Off",
                         isActivePaneItem = activeKey == "memory",
-                        showDivider = false,
+                        showDivider = true,
                         onClick = { onSelectCategory("memory") }
+                    )
+                    NavRow(
+                        title = "Privacy and security",
+                        icon = Icons.Rounded.VerifiedUser,
+                        tone = SettingsGroupTone.MEMORY_PURPLE,
+                        trailingValue = appLockTrailing,
+                        isActivePaneItem = activeKey == "privacy",
+                        showDivider = false,
+                        onClick = { onSelectCategory("privacy") }
                     )
                 }
             }
@@ -389,7 +408,15 @@ internal fun SettingsDashboardPane(
                         isActivePaneItem = activeKey == "notifications",
                         onClick = { onSelectCategory("notifications") }
                     )
-                    if (isOfflineOnly) {
+                    NavRow(
+                        title = "Network proxy",
+                        icon = Icons.Rounded.Public,
+                        tone = SettingsGroupTone.SYSTEM,
+                        trailingValue = proxyTrailing,
+                        isActivePaneItem = activeKey == "proxy",
+                        onClick = { onSelectCategory("proxy") }
+                    )
+                    if (showLocalModelSettings) {
                         NavRow(
                             title = "Hardware",
                             icon = Icons.Rounded.Memory,
@@ -695,6 +722,15 @@ internal fun SettingsCategoryDetailContent(
                             )
                         }
                         "notifications" -> notificationsSection(viewModel = viewModel)
+                        "privacy" -> privacyAndSecuritySection(
+                            viewModel = viewModel,
+                            highlightedSettingId = highlightedSettingId,
+                            onOpenBackups = { onSelectCategory("storage") }
+                        )
+                        "proxy" -> networkProxySection(
+                            viewModel = viewModel,
+                            highlightedSettingId = highlightedSettingId
+                        )
                         "storage" -> {
                             item { StorageManagementSection(viewModel = viewModel) }
                             item {

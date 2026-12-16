@@ -77,36 +77,116 @@ object CapabilityIntentRouter {
     }
 
     /**
-     * Matches the user request to a relevant installed skill for automatic Level 2 loading.
+     * Matches the user request to a relevant installed or workspace `.agent/skills` skill
+     * for automatic Level 2 loading. Checks explicit slash/path/slug mentions first, then
+     * curated triggers and description/name keyword matching across all skills.
      */
     fun matchRelevantSkill(query: String, skills: List<com.bit.models.Skill>): com.bit.models.Skill? {
         val q = query.lowercase().trim()
-        if (q.isBlank()) return null
-        for (skill in skills) {
+        if (q.isBlank() || skills.isEmpty()) return null
+        val enabledSkills = skills.filter { it.enabled }
+
+        // 1. Explicit slash/skill path/exact slug match works for ANY bundled or .agent/skills skill
+        val explicitSlash = Regex("""(?:^|\s|/)(?:\.agent/skills/)?([a-z0-9][a-z0-9-]{1,63})(?:\b|/)""")
+            .findAll(q)
+            .map { it.groupValues[1] }
+            .toSet()
+        for (skill in enabledSkills) {
             val slug = SkillManager.getSkillSlug(skill)
-            val triggers = when (slug) {
-                "android-build" -> listOf("assemble", "gradle", "apk", "aab", "compile android", "build error", "ksp", "hilt")
-                "android-crash" -> listOf("logcat", "anr", "tombstone", "fatal exception", "crashlytics")
-                "architecture-diagram" -> listOf("architecture diagram", "system diagram", "sequence diagram", "flowchart", "mermaid")
-                "project-setup" -> listOf("project setup", "new project", "initialize project", "init repo", "setup workspace", "scaffold")
-                "git-workflow", "git" -> listOf("git ", "commit", "branch", "merge", "git status", "git diff", "stash", "pull request", "push to github")
-                "doctor" -> listOf("/doctor", "self-test", "github doctor", "diagnose github")
-                "linux-env" -> listOf("proot", "apt-get", "apk add", "linux environment", "pkg_install")
-                "debugging", "systematic-debugging" -> listOf("debug", "logcat", "crash", "stack trace", "nullpointer", "exception", "reproduce")
-                "web-research" -> listOf("search web", "web search", "latest news", "current price", "search online")
-                "code-review", "review" -> listOf("code review", "review code", "review diff", "audit", "security review", "clean architecture")
-                "simplify-code" -> listOf("simplify", "clean up code", "reduce complexity")
-                "test-driven-development" -> listOf("tdd", "write tests first", "unit test", "red green refactor")
-                else -> emptyList()
-            }
-            if (triggers.any { q.contains(it) }) {
-                try {
-                    android.util.Log.i("CapabilityIntentRouter", "Auto-routed skill '$slug' for query: ${query.take(40)}")
-                } catch (_: Throwable) {}
+            val folderSlug = skill.scriptPath?.let { java.io.File(it).name.lowercase() }
+            if (slug in explicitSlash ||
+                (folderSlug != null && folderSlug in explicitSlash) ||
+                q.contains("/$slug") ||
+                q.contains(".agent/skills/$slug") ||
+                q.contains("skill:$slug")
+            ) {
+                runCatching { android.util.Log.i("CapabilityIntentRouter", "Explicitly routed skill '$slug'") }
                 return skill
             }
         }
-        return null
+
+        // 2. Curated trigger phrases + dynamic description/name overlap scoring
+        val queryWords = Regex("[a-z0-9]{3,}").findAll(q).map { it.value }.toSet()
+        var bestSkill: com.bit.models.Skill? = null
+        var bestScore = 0
+
+        for (skill in enabledSkills) {
+            val slug = SkillManager.getSkillSlug(skill)
+            val triggers = when (slug) {
+                "android-build" -> listOf("assemble", "gradle", "apk", "aab", "compile android", "build error", "ksp", "hilt")
+                "android-compose" -> listOf("jetpack compose", "compose ui", "composable", "material 3", "lazycolumn")
+                "android-crash" -> listOf("logcat", "anr", "tombstone", "fatal exception", "crashlytics")
+                "architecture-diagram" -> listOf("architecture diagram", "system diagram", "sequence diagram", "flowchart", "mermaid")
+                "browser" -> listOf("headless browser", "browser preview", "inspect dom", "screenshot page")
+                "project-setup" -> listOf("project setup", "new project", "initialize project", "init repo", "setup workspace", "scaffold")
+                "git-workflow", "git" -> listOf("git ", "commit", "branch", "merge", "git status", "git diff", "stash", "pull request", "push to github")
+                "doctor" -> listOf("/doctor", "self-test", "github doctor", "diagnose github", "diagnose tools")
+                "linux-env", "bit-environment", "bit-workspace-shell" -> listOf("proot", "apt-get", "apk add", "linux environment", "pkg_install")
+                "debugging", "systematic-debugging" -> listOf("debug", "logcat", "crash", "stack trace", "nullpointer", "exception", "reproduce")
+                "web-research", "web-docs" -> listOf("search web", "web search", "latest news", "current price", "search online")
+                "code-review", "review" -> listOf("code review", "review code", "review diff", "audit", "security review", "clean architecture")
+                "simplify-code" -> listOf("simplify", "clean up code", "reduce complexity")
+                "test-driven-development" -> listOf("tdd", "write tests first", "unit test", "red green refactor")
+                "design-tokens", "popular-web-designs", "web-design" -> listOf("design system", "design tokens", "landing page", "editorial design")
+                "mcp-integration" -> listOf("mcp server", "model context protocol")
+                "skill-create" -> listOf("create a skill", "new skill", "author skill")
+                else -> emptyList()
+            }
+            var score = 0
+            if (triggers.any { q.contains(it) }) score += 10
+            if (q.contains(skill.name.lowercase()) && skill.name.length >= 4) score += 8
+            val descTokens = Regex("[a-z0-9]{4,}").findAll("${skill.name.lowercase()} ${skill.description.lowercase()}")
+                .map { it.value }
+                .filterNot { it in setOf("skill", "using", "with", "this", "that", "from", "when", "used", "files", "code", "guide") }
+                .toSet()
+            val overlap = queryWords.intersect(descTokens).size
+            if (overlap >= 3) score += overlap
+
+            if (score > bestScore) {
+                bestScore = score
+                bestSkill = skill
+            }
+        }
+        return if (bestScore >= 3) bestSkill else null
+    }
+
+    /**
+     * Scans skill text/frontmatter or conversation prompts for tool names and aliases
+     * so loaded skills automatically unlock every tool they instruct the agent to use.
+     */
+    fun extractReferencedToolNames(
+        text: String,
+        availableTools: List<com.bit.agent.harness.tools.AgentTool>,
+        declaredTools: List<String> = emptyList()
+    ): Set<String> {
+        if (text.isBlank() && declaredTools.isEmpty()) return emptySet()
+        val lowerText = text.lowercase()
+        val unlocked = linkedSetOf<String>()
+        val availableLower = availableTools.map { it.definition.function.name.lowercase() }.toSet()
+
+        fun resolveAndAdd(candidate: String) {
+            val clean = candidate.trim().lowercase()
+            if (clean.isBlank()) return
+            if (clean in availableLower) unlocked += clean
+            val canonical = com.bit.agent.harness.tools.AgentToolRegistry.STATIC_ALIASES[clean]
+            if (canonical != null && canonical in availableLower) unlocked += canonical
+        }
+
+        declaredTools.forEach(::resolveAndAdd)
+
+        val candidateTokens = Regex("\\b([a-z][a-z0-9_]{2,})\\b").findAll(lowerText)
+            .map { it.groupValues[1] }
+            .toSet()
+        for (tok in candidateTokens) {
+            if (tok in availableLower || tok in com.bit.agent.harness.tools.AgentToolRegistry.STATIC_ALIASES) {
+                resolveAndAdd(tok)
+            }
+        }
+        // Always ensure skill_manage is available if a skill authoring workflow is loaded
+        if ("skill-create" in lowerText || ".agent/skills" in lowerText || "skill_manage" in lowerText) {
+            if ("skill_manage" in availableLower) unlocked += "skill_manage"
+        }
+        return unlocked
     }
 
     /**
@@ -278,12 +358,19 @@ object CapabilityIntentRouter {
             }
             appendLine()
 
-            // 4. Installed Skills
+            // 4. Installed & Workspace Skills (.agent/skills + bundled/user)
             val effectiveSkillMgr = skillManager ?: effContext?.let { SkillManager.getInstance(it) }
             if (effectiveSkillMgr != null) {
-                val availableSkills = effectiveSkillMgr.skills.value.filter { it.enabled }.map { it.name }
+                val projRoot = com.bit.agent.harness.tools.WorkspaceToolContext.currentProjectRoot()
+                val appFiles = com.bit.agent.harness.tools.WorkspaceToolContext.currentAppFilesDir() ?: effContext?.filesDir
+                val wsRoot = appFiles?.let { f ->
+                    runCatching { com.bit.workspace.WorkspacePaths.root(f, com.bit.agent.harness.tools.WorkspaceToolContext.currentWorkspaceId()) }.getOrNull()
+                }
+                val availableSkills = effectiveSkillMgr.allSkillsForWorkspace(projRoot, wsRoot)
+                    .filter { it.enabled }
+                    .map { SkillManager.getSkillSlug(it) }
                 if (availableSkills.isNotEmpty()) {
-                    appendLine("#### Installed Skills (${availableSkills.size})")
+                    appendLine("#### Installed & Workspace Skills (${availableSkills.size})")
                     appendLine(availableSkills.joinToString(", ") { "`$it`" })
                     appendLine()
                 }
@@ -319,7 +406,7 @@ object CapabilityIntentRouter {
     fun isWorkspaceOrFilesystemTool(name: String): Boolean {
         val n = name.lowercase().trim()
         if (n.startsWith("workspace_")) return true
-        if (n.startsWith("shell") || n == "exec_command" || n == "bash_exec") return true
+        if (n.startsWith("shell") || n.startsWith("terminal_") || n == "exec_command" || n == "bash_exec") return true
         if (n.startsWith("git_") || n.startsWith("codegraph_") || n == "lsp" || n == "github_create_pull_request") return true
         val fileKeywords = setOf(
             "read_file", "write_file", "edit_file", "create_file", "delete_file",
@@ -336,10 +423,13 @@ object CapabilityIntentRouter {
         category: ToolCategory,
         isOpenProject: Boolean = true,
         query: String = "",
-        toolAccessMode: com.bit.data.ToolAccessMode = com.bit.data.ToolAccessMode.AUTO
+        toolAccessMode: com.bit.data.ToolAccessMode = com.bit.data.ToolAccessMode.AUTO,
+        extraUnlockedTools: Set<String> = emptySet()
     ): List<com.bit.api.ToolDefinition> {
         val alwaysExposed = com.bit.agent.harness.tools.ToolExposurePolicy.ALWAYS_EXPOSED_CORE_NAMES
-        val wantsBrowser = com.bit.agent.harness.tools.BrowserToolGate.evaluatePromptIntent(query)
+        val unlockedLower = extraUnlockedTools.map { it.lowercase().trim() }.toSet()
+        val wantsBrowser = com.bit.agent.harness.tools.BrowserToolGate.evaluatePromptIntent(query) ||
+            unlockedLower.any { it.startsWith("browser_") }
         val coreInspectBrowserTools = setOf(
             "browser_navigate",
             "browser_get_dom",
@@ -352,26 +442,42 @@ object CapabilityIntentRouter {
             "browser_get_logs",
             "browser_wait_for"
         )
+        val q = query.lowercase().trim()
+        val queryTokens = Regex("[a-z0-9]{3,}").findAll(q).map { it.value }.toSet()
+        val wantsMcpGeneral = q.isBlank() || isCapabilityQuery(q) || "mcp" in queryTokens
+        fun mcpMatchesQuery(tool: com.bit.agent.harness.tools.AgentTool): Boolean {
+            val n = tool.definition.function.name.lowercase()
+            if (!n.startsWith("mcp_")) return false
+            if (wantsMcpGeneral || n in unlockedLower) return true
+            val serverPart = tool.group.removePrefix("mcp/").lowercase()
+            val nameAndServerTokens = Regex("[a-z0-9]{3,}")
+                .findAll("$n $serverPart")
+                .map { it.value }
+                .toSet()
+            return queryTokens.any { tok -> tok in nameAndServerTokens }
+        }
         val baseFiltered = when (category) {
             ToolCategory.WEB_RESEARCH -> tools.filter {
                 val n = it.definition.function.name.lowercase()
                 n in alwaysExposed ||
-                    n.startsWith("mcp_") ||
+                    n in unlockedLower ||
+                    mcpMatchesQuery(it) ||
                     (wantsBrowser && n.startsWith("browser_")) ||
-                    n in setOf("web_search", "search_web", "web_fetch", "fetch_page", "get_time", "automation_create", "automation_list", "automation_manage", "doctor", "github_api", "github_search", "github_file") ||
-                    (!n.startsWith("workspace_") && !n.startsWith("browser_") && !n.startsWith("shell"))
+                    n in setOf("web_search", "search_web", "web_fetch", "fetch_page", "http_request", "get_time", "automation_create", "automation_list", "automation_manage", "doctor", "github_api", "github_search", "github_file", "skill_view", "skills_list", "reference_read", "memory_search") ||
+                    (!n.startsWith("mcp_") && !n.startsWith("workspace_") && !n.startsWith("browser_") && !n.startsWith("shell"))
             }
             ToolCategory.CODING -> tools.filter {
                 val n = it.definition.function.name.lowercase()
-                n in alwaysExposed || n.startsWith("mcp_") || !n.startsWith("browser_") || wantsBrowser || n in coreInspectBrowserTools
+                n in alwaysExposed || n in unlockedLower || mcpMatchesQuery(it) || (!n.startsWith("mcp_") && (!n.startsWith("browser_") || wantsBrowser || n in coreInspectBrowserTools))
             }
             ToolCategory.SHELL -> tools.filter {
                 val n = it.definition.function.name.lowercase()
                 n in alwaysExposed ||
-                    n.startsWith("mcp_") ||
+                    n in unlockedLower ||
+                    mcpMatchesQuery(it) ||
                     (wantsBrowser && n.startsWith("browser_")) ||
-                    n in setOf("shell", "workspace_shell", "read_file", "workspace_read_file", "list_dir", "workspace_list_files", "get_time", "automation_create", "automation_list", "automation_manage", "doctor", "github_api") ||
-                    (!n.startsWith("workspace_") && !n.startsWith("web_") && !n.startsWith("browser_"))
+                    n in setOf("shell", "shell_background", "bg_list", "bg_kill", "terminal_list", "terminal_read", "terminal_send", "read_tool_output", "pkg_install", "pkg_search", "pkg_list", "workspace_shell", "read_file", "write_file", "edit_file", "multi_edit", "apply_patch", "list_dir", "search_files", "grep", "file_info", "git_status", "git_diff", "git_log", "git_commit", "env_status", "read_logcat", "get_time", "skill_view", "skills_list", "reference_read", "memory_search", "automation_create", "automation_list", "automation_manage", "doctor", "github_api") ||
+                    (!n.startsWith("mcp_") && !n.startsWith("workspace_") && !n.startsWith("web_") && !n.startsWith("browser_"))
             }
             ToolCategory.ALL -> tools
         }
@@ -379,7 +485,7 @@ object CapabilityIntentRouter {
         val withoutProjectGate = if (!isOpenProject) {
             baseFiltered.filterNot {
                 val n = it.definition.function.name.lowercase()
-                n !in alwaysExposed && isWorkspaceOrFilesystemTool(n)
+                n !in alwaysExposed && n !in unlockedLower && isWorkspaceOrFilesystemTool(n)
             }
         } else {
             baseFiltered
@@ -428,66 +534,35 @@ object CapabilityIntentRouter {
             }
         }
 
-        val q = query.lowercase().trim()
         val wantsGithubQuery = q.isNotBlank() && Regex("""\b(git|github|commit|push|pull|branch|merge|checkout|pr|pull\s+request|issue|repo|doctor)\b""").containsMatchIn(q)
+        val wantsScheduling = q.isNotBlank() && Regex("""\b(remind|reminder|reminders|alarm|alarms|timer|timers|countdown|schedule|scheduled|schedules|daily|hourly|weekly|monthly|tomorrow|tonight|morning|evening|night|cron|recurring|repeat|later|automatically|wake|notify|alert|forget)\b|(?:at|every|in)\s+\d+(?::\d+)?\s*(?:am|pm|hrs?|hours?|mins?|minutes?|secs?|seconds?)?""").containsMatchIn(q)
         val filtered = if (q.isNotBlank() && (category == ToolCategory.CODING || category == ToolCategory.SHELL || !isOpenProject)) {
-            val wantsMemory = Regex("""\b(memory|memories|remember|recall|vault|prefer|preference|profile|note|notes|forget|earlier\s+chat|previous\s+chat|recent\s+chat|history)\b""").containsMatchIn(q)
-            val wantsWeb = Regex("""\b(search|web|online|google|docs|documentation|latest|fetch|url|http|https|news|api|browser)\b""").containsMatchIn(q)
-            val wantsSkillManage = Regex("""\b(enable|disable|remove|uninstall|install|create|patch)\b.*\bskill|\bskill.*\b(enable|disable|remove|uninstall|install)\b""").containsMatchIn(q)
+            val wantsWeb = Regex("""\b(search|web|online|google|docs|documentation|latest|fetch|url|http|https|news|api|browser|research)\b""").containsMatchIn(q)
+            val wantsSkillManage = Regex("""\b(enable|disable|remove|uninstall|install|create|patch|manage)\b.*\bskill|\bskill.*\b(enable|disable|remove|uninstall|install|patch|manage)|\.agent/skills""").containsMatchIn(q)
             val wantsMeta = Regex("""\b(discovery|trace|traces|policy|optimize|clipboard)\b""").containsMatchIn(q)
             val wantsAndroidSdk = Regex("""\b(android|apk|gradle|aapt|d8|apksigner|android\.jar|sdk)\b""").containsMatchIn(q)
-            val wantsScheduling = Regex("""\b(remind|reminder|reminders|alarm|timer|countdown|schedule|scheduled|schedules|automate|automated|automation|automations|daily|hourly|weekly|monthly|tomorrow|tonight|morning|evening|night|cron|recurring|repeat|later|automatically|background\s+(?:task|job|run)|minutes?|mins?|hours?)\b|(?:at|every)\s+\d+(?::\d+)?\s*(?:am|pm|hrs?|hours?|mins?|minutes?)?""").containsMatchIn(q)
-            val wantsSettings = Regex("""\b(setting|settings|theme|dark\s+mode|light\s+mode|palette|glass|font|plugin|plugins)\b""").containsMatchIn(q)
-            val wantsCodeGraph = Regex("""\b(codegraph|impact|callers?|callees?|affected\s+tests?)\b""").containsMatchIn(q)
-            val wantsVisual = Regex("""\b(diagram|chart|plot|visual|artifact|html\s+preview|mockup|graph|svg)\b""").containsMatchIn(q)
             val wantsDeviceSpecial = Regex("""\b(dhizuku|device\s+owner|screen|storage\s+access|permission|sdcard|downloads?)\b""").containsMatchIn(q)
-            val wantsGithub = wantsGithubQuery
-            val wantsPkg = Regex("""\b(pkg|apt|apk|pip|npm|node|python|install|package|compiler|gcc|clang)\b""").containsMatchIn(q)
-            val wantsBg = Regex("""\b(background|server|daemon|port|process|localhost|kill)\b""").containsMatchIn(q)
             val wantsLoop = Regex("""\b(ralph|autonomous|loop|until\s+done)\b""").containsMatchIn(q)
-            val wantsMedia = Regex("""\b(image|photo|picture|pdf|docx|doc|xlsx|document|ocr|screenshot|zoom|logcat)\b""").containsMatchIn(q)
 
-            val memoryToolNames = setOf(
-                "vault_query", "create_memory", "query_memory", "update_memory", "delete_memory",
-                "remember", "recall", "search_chats", "recent_chats", "read_chat_snippet", "read_chat_text", "search_agent_knowledge",
-                "list_memory_files", "read_memory_file", "create_memory_file", "edit_memory_file", "delete_memory_file"
-            )
-            val webToolNames = setOf("search_web", "web_search", "fetch_page", "web_fetch", "scrape_web", "http_request", "browser_open_external")
+            // Keep core workspace, coding, diagnostics, memory, and shell tools visible unless gated.
+            val codingOnlyWebHideNames = setOf("search_web", "web_search", "fetch_page", "web_fetch", "scrape_web")
             val metaToolNames = setOf("query_discovery_traces", "optimize_exploration_policy", "clipboard_tool")
-            val schedulingToolNames = setOf(
-                "reminder_set", "reminder_list", "reminder_cancel", "alarm_set", "timer_set"
-            )
-            val settingsToolNames = setOf("app_settings_find", "app_settings_change", "app_plugins")
-            val codeGraphToolNames = setOf(
-                "codegraph_explore", "codegraph_node", "codegraph_impact", "codegraph_affected", "codegraph_sync"
-            )
-            val visualToolNames = setOf("create_artifact", "read_artifact", "visual_guide")
-            val deviceSpecialToolNames = setOf("device_owner_shell", "read_screen", "request_storage_access", "offer_code_handoff")
-            val githubOnlyToolNames = setOf("github_api", "github_search", "github_file", "github_create_pull_request", "doctor", "git_branch_manage", "git_checkout", "git_pull", "git_push", "git_commit", "git_branch", "git_show")
-            val pkgOnlyToolNames = setOf("pkg_install", "pkg_search", "pkg_list")
-            val bgOnlyToolNames = setOf("shell_background", "bg_list", "bg_kill")
-            val mediaOnlyToolNames = setOf("read_image", "view_chat_image", "zoom_chat_image", "workspace_read_pdf", "workspace_read_document", "read_logcat")
+            val schedulingToolNames = setOf("reminder_set", "reminder_list", "reminder_cancel", "alarm_set", "timer_set")
+            val deviceSpecialToolNames = setOf("device_owner_shell", "read_screen", "request_storage_access")
 
             deduplicated.filter { tool ->
                 val n = tool.definition.function.name.lowercase()
-                if (n in alwaysExposed || n.startsWith("mcp_")) {
+                if (n in alwaysExposed || n in unlockedLower || mcpMatchesQuery(tool)) {
                     true
                 } else {
-                    !((!wantsMemory && n in memoryToolNames) ||
-                        (isOpenProject && !wantsWeb && n in webToolNames) ||
+                    !((n.startsWith("mcp_")) ||
+                        (isOpenProject && !wantsWeb && n in codingOnlyWebHideNames) ||
                         (!wantsSkillManage && n == "skill_manage") ||
                         (!wantsMeta && n in metaToolNames) ||
-                        (!wantsAndroidSdk && n == "android_sdk_install") ||
                         (!wantsScheduling && n in schedulingToolNames) ||
-                        (!wantsSettings && n in settingsToolNames) ||
-                        (!wantsCodeGraph && n in codeGraphToolNames) ||
-                        (!wantsVisual && n in visualToolNames) ||
+                        (!wantsAndroidSdk && n == "android_sdk_install") ||
                         (!wantsDeviceSpecial && n in deviceSpecialToolNames) ||
-                        (!wantsGithub && n in githubOnlyToolNames) ||
-                        (!wantsPkg && n in pkgOnlyToolNames) ||
-                        (!wantsBg && n in bgOnlyToolNames) ||
-                        (!wantsLoop && n == "ralph") ||
-                        (!wantsMedia && n in mediaOnlyToolNames))
+                        (!wantsLoop && n == "ralph"))
                 }
             }
         } else {
@@ -499,7 +574,7 @@ object CapabilityIntentRouter {
                 if (!isOpenProject) {
                     tools.filterNot {
                         val n = it.definition.function.name.lowercase()
-                        n !in alwaysExposed && !n.startsWith("mcp_") && isWorkspaceOrFilesystemTool(n)
+                        n !in alwaysExposed && n !in unlockedLower && !n.startsWith("mcp_") && isWorkspaceOrFilesystemTool(n)
                     }
                 } else {
                     tools
@@ -508,58 +583,64 @@ object CapabilityIntentRouter {
             com.bit.data.ToolAccessMode.ON_DEMAND -> {
                 filtered.filter { tool ->
                     val n = tool.definition.function.name.lowercase()
-                    n in alwaysExposed || n.startsWith("mcp_") || n == "read_file" || n == "list_dir" || n == "search_files" || n == "web_search"
+                    val onDemandScheduling = wantsScheduling && n in setOf(
+                        "reminder_set", "reminder_list", "reminder_cancel", "alarm_set", "timer_set",
+                        "automation_create", "automation_list", "automation_manage",
+                        "schedule_create", "schedule_list", "schedule_manage", "schedule_delete"
+                    )
+                    n in alwaysExposed || n in unlockedLower || mcpMatchesQuery(tool) || onDemandScheduling ||
+                        n in setOf("read_file", "list_dir", "search_files", "web_search", "skill_view", "skills_list", "reference_read", "get_time")
                 }
             }
             com.bit.data.ToolAccessMode.AUTO -> filtered
         }
 
-        // Enforce <= 56 tools on AUTO/ON_DEMAND so providers capped at 64 tools never return HTTP 400.
-        // Prioritize essential interaction, query-matched & enabled MCP tools, and requested GitHub tools
-        // strictly ahead of secondary memory aliases and unrequested inspect tools.
-        val maxToolsCap = 56
-        val cappedTools = if (toolAccessMode != com.bit.data.ToolAccessMode.ALWAYS_AVAILABLE && modeAdjusted.size > maxToolsCap) {
-            val queryTokens = Regex("[a-z0-9]{3,}").findAll(q).map { it.value }.toSet()
-            val essentialFirst = setOf("ask_user", "create_plan", "todo_write", "spawn_subagent", "invoke_subagent")
+        // Prioritize essential interaction, skill-unlocked, query-matched MCP, and core tools
+        // ahead of secondary aliases while exposing all eligible tools without hard index caps.
+        val cappedTools = if (toolAccessMode != com.bit.data.ToolAccessMode.ALWAYS_AVAILABLE) {
+            val essentialFirst = setOf("ask_user", "create_plan", "todo_write", "spawn_subagent", "invoke_subagent", "skill_view", "skills_list", "reference_read", "memory_search")
             val primaryCore = setOf(
-                "read_file", "write_file", "edit_file", "multi_edit", "apply_patch",
-                "list_dir", "search_files", "grep", "shell", "git_status", "git_diff", "git_log",
-                "web_search", "web_fetch", "get_time", "skill_view", "skills_list",
-                "memory_read", "memory_write", "memory_list", "vault_query", "recall", "remember",
-                "automation_create", "automation_list", "automation_manage"
+                "read_file", "write_file", "edit_file", "multi_edit", "apply_patch", "create_dir", "delete_file", "move_file", "file_info",
+                "list_dir", "search_files", "grep", "shell", "shell_background", "bg_list", "bg_kill", "terminal_list", "terminal_read", "terminal_send", "read_tool_output", "env_status", "doctor", "read_logcat",
+                "git_status", "git_diff", "git_log", "git_commit", "git_push", "git_pull",
+                "web_search", "web_fetch", "http_request", "get_time",
+                "memory_read", "memory_write", "memory_list", "memory_search", "vault_query", "recall", "remember",
+                "codegraph_explore", "codegraph_impact", "lsp", "create_artifact", "read_artifact", "pkg_install",
+                "automation_create", "automation_list", "automation_manage",
+                "reminder_set", "reminder_list", "reminder_cancel", "alarm_set", "timer_set"
+            )
+            val schedulingPriorityNames = setOf(
+                "reminder_set", "reminder_list", "reminder_cancel", "alarm_set", "timer_set",
+                "automation_create", "automation_list", "automation_manage", "get_time"
             )
             val githubHighPriority = setOf(
                 "doctor", "github_api", "github_search", "github_file",
                 "github_create_pull_request", "git_status", "git_push", "git_pull"
             )
-
-            fun mcpMatchesQuery(tool: com.bit.agent.harness.tools.AgentTool): Boolean {
-                val n = tool.definition.function.name.lowercase()
-                if (!n.startsWith("mcp_")) return false
-                if ("mcp" in queryTokens) return true
-                val serverPart = tool.group.removePrefix("mcp/").lowercase()
-                val nameAndServerTokens = Regex("[a-z0-9]{3,}")
-                    .findAll("$n $serverPart")
-                    .map { it.value }
-                    .toSet()
-                return queryTokens.any { tok -> tok in nameAndServerTokens }
-            }
+            val secondaryLegacyAliases = setOf(
+                "create_memory", "update_memory", "delete_memory", "query_memory",
+                "list_memory_files", "read_memory_file", "create_memory_file", "edit_memory_file", "delete_memory_file",
+                "workspace_read_pdf", "workspace_read_document"
+            )
 
             val prioritized = modeAdjusted.sortedBy { tool ->
                 val n = tool.definition.function.name.lowercase()
                 when {
+                    n in unlockedLower -> 0
                     n in essentialFirst -> 0
                     mcpMatchesQuery(tool) -> 0
+                    wantsScheduling && n in schedulingPriorityNames -> 0
                     wantsGithubQuery && n in githubHighPriority -> 0
                     n.startsWith("mcp_") -> 1
                     n in primaryCore -> 1
-                    n in alwaysExposed -> 2
+                    n in alwaysExposed && n !in secondaryLegacyAliases -> 2
                     wantsBrowser && n.startsWith("browser_") -> 2
+                    n in secondaryLegacyAliases -> 4
                     n.startsWith("browser_") -> 4
                     else -> 3
                 }
             }
-            prioritized.take(maxToolsCap)
+            prioritized
         } else {
             modeAdjusted
         }

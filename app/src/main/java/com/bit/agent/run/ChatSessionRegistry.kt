@@ -28,7 +28,6 @@ enum class ChatRunStatus {
     IDLE,
     RUNNING,
     WAITING_APPROVAL,
-    STALLED,
     FAILED
 }
 
@@ -174,7 +173,6 @@ class ChatSessionState(
         activityState.value = next
         val nextStatus = when {
             pendingApproval.value != null || activeQuestionBatch.value != null -> ChatRunStatus.WAITING_APPROVAL
-            next.showSwitchModel -> ChatRunStatus.STALLED
             next.isRunning -> ChatRunStatus.RUNNING
             else -> runStatus.value
         }
@@ -223,6 +221,26 @@ class ChatSessionState(
         onSummaryChanged()
         return if (deferred != null) {
             deferred.complete(allow)
+            true
+        } else {
+            false
+        }
+    }
+
+    fun resolvePendingQuestion(payloadJson: String): Boolean {
+        val deferred: CompletableDeferred<String>?
+        synchronized(approvalLock) {
+            deferred = pendingQuestionDeferred
+            pendingQuestionDeferred = null
+            pendingApproval.value = null
+            activeQuestionBatch.value = null
+            pendingQuestionArgsJson.value = null
+            isQuestionPanelCollapsed.value = false
+            runStatus.value = if (isGenerating.value) ChatRunStatus.RUNNING else ChatRunStatus.IDLE
+        }
+        onSummaryChanged()
+        return if (deferred != null) {
+            deferred.complete(payloadJson)
             true
         } else {
             false
@@ -367,7 +385,6 @@ class ChatSessionState(
         val act = activityState.value
         val st = when {
             approval != null -> ChatRunStatus.WAITING_APPROVAL
-            act.showSwitchModel -> ChatRunStatus.STALLED
             else -> ChatRunStatus.RUNNING
         }
         val label = when {
@@ -445,6 +462,12 @@ object ChatSessionRegistry {
     fun firstWaitingApprovalSessionOrNull(): ChatSessionState? {
         return sessions.values.firstOrNull {
             it.pendingApproval.value != null || it.pendingApprovalDeferred != null
+        }
+    }
+
+    fun firstWaitingQuestionSessionOrNull(): ChatSessionState? {
+        return sessions.values.firstOrNull {
+            it.pendingQuestionDeferred != null || it.activeQuestionBatch.value != null
         }
     }
 

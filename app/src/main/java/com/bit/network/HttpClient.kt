@@ -149,9 +149,9 @@ object HttpClient {
      */
     val client: OkHttpClient = OkHttpClient.Builder()
         .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
         .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
         .retryOnConnectionFailure(true)
         .proxySelector(proxySelector)
@@ -185,9 +185,15 @@ object HttpClient {
         }
     }
 
-    /** The currently active streaming handle, if any. Used to cancel
-     *  generation immediately by closing the underlying socket. */
+    /** The currently active streaming handle and call, if any. Used to cancel
+     *  generation immediately even before response headers arrive. */
     @Volatile var activeStreamHandle: StreamHandle? = null
+    @Volatile var activeCall: okhttp3.Call? = null
+
+    fun cancelActiveCall() {
+        runCatching { activeStreamHandle?.cancel() }
+        runCatching { activeCall?.cancel() }
+    }
 
     class StreamHandle(private val call: okhttp3.Call, private val response: okhttp3.Response) {
         val code: Int get() = response.code
@@ -199,6 +205,9 @@ object HttpClient {
         fun close() {
             if (HttpClient.activeStreamHandle === this) {
                 HttpClient.activeStreamHandle = null
+            }
+            if (HttpClient.activeCall === call) {
+                HttpClient.activeCall = null
             }
             response.close()
         }
@@ -232,6 +241,7 @@ object HttpClient {
      */
     fun streamPost(url: String, jsonBody: String, headers: Map<String, String> = emptyMap()): StreamHandle {
         guardCleartextCredentials(url, headers)
+        val safeUrl = url.substringBefore("?")
         val body = jsonBody.toRequestBody(JSON)
         val requestBuilder = Request.Builder()
             .url(url)
@@ -239,7 +249,23 @@ object HttpClient {
             .header("Accept", "text/event-stream")
         headers.forEach { (k, v) -> requestBuilder.addHeader(k, v) }
         val call = client.newCall(requestBuilder.build())
-        val handle = StreamHandle(call, call.execute())
+        activeCall = call
+        val sendTs = System.currentTimeMillis()
+        Log.w("PERF_TIMING", "http_post_start url=$safeUrl bytes=${jsonBody.length} t=$sendTs")
+        val response = try {
+            call.execute()
+        } catch (t: Throwable) {
+            if (activeCall === call) activeCall = null
+            throw t
+        }
+        val hdrMs = (System.currentTimeMillis() - sendTs).coerceAtLeast(0L)
+        val reqId = response.header("x-request-id") ?: response.header("cf-ray") ?: ""
+        val rlRem = response.header("x-ratelimit-remaining") ?: response.header("x-ratelimit-remaining-requests") ?: ""
+        Log.w(
+            "PERF_TIMING",
+            "http_headers url=$safeUrl code=${response.code} proto=${response.protocol} headerMs=$hdrMs reqId=$reqId rlRemain=$rlRem t=${System.currentTimeMillis()}"
+        )
+        val handle = StreamHandle(call, response)
         activeStreamHandle = handle
         return handle
     }

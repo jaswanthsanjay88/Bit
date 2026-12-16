@@ -246,7 +246,11 @@ tn_thread_config tn_thread_config_for_mode(tn_thread_mode mode) {
         case TN_THREAD_BALANCED:
             // 4 generation threads on mobile (matching arm/ai-chat)
             cfg.n_threads_generation = std::max(2, std::min(4, np));
-            cfg.n_threads_batch      = std::min(6, n_total);
+            // Batch threads are pinned to the np perf cores below — never spawn
+            // more workers than there are pinned cores: two spin-waiting ggml
+            // workers per core thrash L2/thermal budget and collapse prompt tps
+            // (measured 1.06 tok/s with 8 threads on 4 cores vs ~4x with 4).
+            cfg.n_threads_batch      = std::min(std::min(np, n_total), 6);
             cfg.n_batch              = 512;
             cfg.pin_to_perf_cores    = can_pin;
             cfg.pin_to_eff_cores     = false;
@@ -258,9 +262,10 @@ tn_thread_config tn_thread_config_for_mode(tn_thread_mode mode) {
             break;
 
         case TN_THREAD_PERFORMANCE:
-            // 4 generation threads, up to 8 threads for prompt processing
+            // 4 generation threads; batch threads capped to the pinned perf-core
+            // count (np) — oversubscribing pinned cores is slower, see above.
             cfg.n_threads_generation = std::max(3, std::min(4, np));
-            cfg.n_threads_batch      = std::min(8, n_total);
+            cfg.n_threads_batch      = std::min(np, n_total);
             cfg.n_batch              = 512;
             cfg.pin_to_perf_cores    = can_pin;
             cfg.pin_to_eff_cores     = false;
