@@ -14,6 +14,8 @@ The Model Store catalog changes only when a pull request targeting `master` is m
 4. Confirm the JSON is valid and test the model file on an Android device in BIT.
 5. Open a pull request using the [Model Store PR template](../.github/PULL_REQUEST_TEMPLATE/model-store.md).
 
+For Hugging Face models, pin `url` to a commit SHA (`.../resolve/<commit-sha>/<path>`) rather than `main`. Get the `sha256` checksum from the file page on Hugging Face or from `lfs.oid` via `https://huggingface.co/api/models/<repo>/tree/<rev>?recursive=true` (and read the commit SHA from `/api/models/<repo>/revision/<rev>`). Because both the URL and checksum are pinned, any upstream model update requires a new pull request.
+
 ### Update or remove a model
 
 - **Update:** Edit the entry with the matching `id` in [`site/api/models.json`](../site/api/models.json) and open a pull request. `mergeCuratedCatalog()` replaces the built-in entry with the valid remote override. If a remote entry fails validation, BIT keeps the built-in entry.
