@@ -140,7 +140,7 @@ class ModelStoreRepository(private val context: Context) {
 
     companion object {
         private const val CURATED_API_URL = "https://bit.jaswanthsanjay.me/api/models.json"
-        private const val CURATED_API_RAW_URL = "https://raw.githubusercontent.com/jaswanthsanjay88/Bit_Android/master/site/api/models.json"
+        private const val CURATED_API_RAW_URL = "https://raw.githubusercontent.com/jaswanthsanjay88/Bit/master/site/api/models.json"
         private const val CURATED_API_ALT_URL = "https://bit.jaswanthsanjay.me/api/models"
 
         internal val LEGACY_CURATED_IDS = setOf(
