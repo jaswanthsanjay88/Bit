@@ -289,6 +289,30 @@ fun ModelDetailSheet(
             )
         }
 
+        if (!model.license.isNullOrBlank()) {
+            Surface(
+                shape = DesignTokens.ShapeItem,
+                color = scheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(DesignTokens.Space12),
+                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Space2)
+                ) {
+                    Text(
+                        text = "License",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = model.license,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurface
+                    )
+                }
+            }
+        }
+
         if (model.repositoryUrl.isNotBlank()) {
             Surface(
                 shape = DesignTokens.ShapeItem,
@@ -376,6 +400,7 @@ internal fun formatDownloadStatus(downloadState: ModelDownloadService.DownloadSt
         is ModelDownloadService.DownloadState.Extracting -> "Extracting (${downloadState.extractedCount}/${downloadState.totalFiles})"
         is ModelDownloadService.DownloadState.Processing -> "Preparing model..."
         is ModelDownloadService.DownloadState.Verifying -> "Verifying integrity..."
+        is ModelDownloadService.DownloadState.Error -> downloadState.message
         else -> null
     }
 }

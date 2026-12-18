@@ -2,11 +2,14 @@ package com.bit.repo
 
 import com.bit.models.data.HuggingFaceModel
 import com.bit.models.data.ModelType
+import com.bit.service.ModelDownloadService
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
 import kotlin.io.path.createTempDirectory
@@ -238,6 +241,100 @@ class ModelStoreCatalogTest {
             assertEquals(expiredTime + 5_000L, refreshedEntry.timestamp)
             assertEquals("Cached Remote Model v2", refreshedEntry.models.first { it.id == "cached-remote-model" }.name)
             assertEquals(3, successRefresh.getOrThrow().size)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `parseCuratedJson reads optional sha256 and license fields and rejects malformed sha256`() {
+        val validSha = "A".repeat(64)
+        val payload = """
+            {
+              "version": 2,
+              "models": [
+                {
+                  "id": "qwen3.5-0.8b-q4km",
+                  "name": "Qwen 3.5 0.8B Verified",
+                  "url": "https://example.com/qwen.gguf",
+                  "type": "GGUF",
+                  "sizeBytes": 1234,
+                  "minRamGb": 4,
+                  "sha256": "$validSha",
+                  "license": "Apache-2.0"
+                },
+                {
+                  "id": "minicpm5-1b-q4km",
+                  "name": "MiniCPM Bad Sha",
+                  "url": "https://example.com/minicpm.gguf",
+                  "type": "GGUF",
+                  "sizeBytes": 1234,
+                  "minRamGb": 4,
+                  "sha256": "not-64-hex"
+                },
+                {
+                  "id": "no-hash-or-license",
+                  "name": "Plain Model",
+                  "url": "https://example.com/plain.gguf",
+                  "type": "GGUF",
+                  "sizeBytes": 500,
+                  "minRamGb": 2
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = ModelStoreRepository.parseCuratedJson(payload)
+        val merged = ModelStoreRepository.mergeCuratedCatalog(sampleBuiltIn(), parsed)
+
+        val qwen = merged.first { it.id == "qwen3.5-0.8b-q4km" }
+        assertEquals(validSha.lowercase(), qwen.sha256)
+        assertEquals("Apache-2.0", qwen.license)
+
+        // Malformed sha256 causes remote override to be rejected and keeps built-in
+        val mini = merged.first { it.id == "minicpm5-1b-q4km" }
+        assertEquals("MiniCPM 5 1B", mini.name)
+        assertNull(mini.sha256)
+
+        val plain = merged.first { it.id == "no-hash-or-license" }
+        assertNull(plain.sha256)
+        assertNull(plain.license)
+    }
+
+    @Test
+    fun `verifyChecksumOrDelete deletes target file on mismatch and keeps file when matching or unset`() {
+        val tempDir = createTempDirectory("sha256-verify-test").toFile()
+        try {
+            val contentFile = File(tempDir, "model.gguf").apply { writeText("hello bit") }
+            val extraTemp = File(tempDir, "model.tmp").apply { writeText("hello bit") }
+            val actualHash = ModelDownloadService.verifyChecksumOrDelete(
+                file = contentFile,
+                expectedSha256 = null
+            )
+            assertEquals(64, actualHash.length)
+            assertTrue(contentFile.exists())
+
+            // Matching uppercase expected hash succeeds
+            val matchedHash = ModelDownloadService.verifyChecksumOrDelete(
+                file = contentFile,
+                expectedSha256 = actualHash.uppercase()
+            )
+            assertEquals(actualHash, matchedHash)
+            assertTrue(contentFile.exists())
+
+            // Mismatching hash deletes both target file and temp file and throws
+            try {
+                ModelDownloadService.verifyChecksumOrDelete(
+                    file = contentFile,
+                    expectedSha256 = "0".repeat(64),
+                    additionalFilesToDelete = listOf(extraTemp)
+                )
+                fail("Expected checksum mismatch exception")
+            } catch (e: IllegalStateException) {
+                assertTrue(e.message?.contains("SHA-256 checksum mismatch") == true)
+            }
+            assertFalse(contentFile.exists())
+            assertFalse(extraTemp.exists())
         } finally {
             tempDir.deleteRecursively()
         }

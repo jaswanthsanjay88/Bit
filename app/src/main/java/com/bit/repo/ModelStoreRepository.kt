@@ -173,9 +173,12 @@ class ModelStoreRepository(private val context: Context) {
         private val ALLOWED_REMOTE_TYPES = setOf(
             "GGUF", "LLM", "SD", "DIFFUSION", "TTS", "STT", "VLM", "VISION", "EMBEDDING", "EMBED"
         )
+        private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
         internal fun isValidCuratedEntry(model: HuggingFaceModel): Boolean {
             if (model.id.isBlank()) return false
+            val hash = model.sha256?.trim()
+            if (!hash.isNullOrEmpty() && !SHA256_REGEX.matches(hash)) return false
             if (model.removed) return true
             if (model.name.isBlank()) return false
             val uri = model.fileUri.trim()
@@ -352,6 +355,18 @@ class ModelStoreRepository(private val context: Context) {
                             if (t.isJsonPrimitive) t.asString.takeIf { it.isNotBlank() }?.let { tags.add(it) }
                         }
 
+                        val sha256El = item.get("sha256")?.takeIf { !it.isJsonNull }
+                        val sha256 = if (sha256El != null) {
+                            if (!sha256El.isJsonPrimitive) return@forEach
+                            val rawHash = sha256El.asString.trim()
+                            if (rawHash.isEmpty()) null
+                            else if (SHA256_REGEX.matches(rawHash)) rawHash.lowercase(Locale.US)
+                            else return@forEach
+                        } else null
+
+                        val license = item.get("license")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+
                         models.add(
                             HuggingFaceModel(
                                 id = id,
@@ -372,7 +387,9 @@ class ModelStoreRepository(private val context: Context) {
                                 sizeBytes = sizeBytes,
                                 icon = item.get("icon")?.takeIf { it.isJsonPrimitive }?.asString,
                                 iconUrl = item.get("iconUrl")?.takeIf { it.isJsonPrimitive }?.asString,
-                                removed = false
+                                removed = false,
+                                sha256 = sha256,
+                                license = license
                             )
                         )
                     } catch (_: Exception) {

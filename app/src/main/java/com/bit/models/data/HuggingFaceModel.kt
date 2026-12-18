@@ -22,7 +22,9 @@ data class HuggingFaceModel(
     val icon: String? = null,
     val iconUrl: String? = null,
     val projectorUrl: String? = null,
-    val removed: Boolean = false
+    val removed: Boolean = false,
+    val sha256: String? = null,
+    val license: String? = null
 )
 @Serializable
 data class HFModelRepository(

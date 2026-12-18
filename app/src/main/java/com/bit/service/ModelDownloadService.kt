@@ -80,6 +80,40 @@ class ModelDownloadService : Service() {
         const val EXTRA_MODEL_TYPE = "model_type"
         const val EXTRA_RUN_ON_CPU = "run_on_cpu"
         const val EXTRA_TEXT_EMBEDDING_SIZE = "text_embedding_size"
+        const val EXTRA_EXPECTED_SHA256 = "expected_sha256"
+
+        internal fun verifyChecksumOrDelete(
+            file: File,
+            expectedSha256: String?,
+            additionalFilesToDelete: List<File> = emptyList(),
+            digestProvider: (File) -> String = ::computeFileSha256Sync
+        ): String {
+            val actual = digestProvider(file)
+            val expected = expectedSha256?.trim()?.takeIf { it.isNotEmpty() }
+            if (expected != null && !actual.equals(expected, ignoreCase = true)) {
+                (listOf(file) + additionalFilesToDelete).forEach { target ->
+                    runCatching {
+                        if (target.isDirectory) target.deleteRecursively() else target.delete()
+                    }
+                }
+                throw IllegalStateException(
+                    "SHA-256 checksum mismatch (expected ${expected.take(12)}…, got ${actual.take(12)}…)"
+                )
+            }
+            return actual
+        }
+
+        private fun computeFileSha256Sync(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered(256 * 1024).use { input ->
+                val buffer = ByteArray(256 * 1024)
+                var bytes: Int
+                while (input.read(buffer).also { bytes = it } != -1) {
+                    digest.update(buffer, 0, bytes)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
     }
 
     // Tracks which modelIds are currently paused — coroutine checks this flag
@@ -139,6 +173,7 @@ class ModelDownloadService : Service() {
                 val modelType = intent.getStringExtra(EXTRA_MODEL_TYPE) ?: "GGUF"
                 val runOnCpu = intent.getBooleanExtra(EXTRA_RUN_ON_CPU, false)
                 val textEmbeddingSize = intent.getIntExtra(EXTRA_TEXT_EMBEDDING_SIZE, 768)
+                val expectedSha256 = intent.getStringExtra(EXTRA_EXPECTED_SHA256)?.trim()?.takeIf { it.isNotEmpty() }
 
                 // Validate: fileUrl is required ONLY if not one of our multi-file types
                 val isMultiFile = modelType == "STT" || 
@@ -151,7 +186,7 @@ class ModelDownloadService : Service() {
                 ensureForeground(modelName)
 
                 // Save pause metadata so download can resume after background kill
-                savePauseMetadata(modelId, modelName, fileUrl, isZip, modelType, runOnCpu, textEmbeddingSize, projectorUrl)
+                savePauseMetadata(modelId, modelName, fileUrl, isZip, modelType, runOnCpu, textEmbeddingSize, projectorUrl, expectedSha256)
 
                 startDownload(
                     modelId,
@@ -161,7 +196,8 @@ class ModelDownloadService : Service() {
                     isZip,
                     modelType,
                     runOnCpu,
-                    textEmbeddingSize
+                    textEmbeddingSize,
+                    expectedSha256
                 )
             }
 
@@ -209,7 +245,8 @@ class ModelDownloadService : Service() {
         isZip: Boolean,
         modelType: String,
         runOnCpu: Boolean,
-        textEmbeddingSize: Int
+        textEmbeddingSize: Int,
+        expectedSha256: String? = null
     ) {
         // Skip if this model is already downloading
         if (downloadJobs[modelId]?.isActive == true) {
@@ -247,6 +284,15 @@ class ModelDownloadService : Service() {
                 if (!isMultiFile && fileUrl != null) {
                     tempFile = File(tempDir, "${modelId}.tmp")
                     downloadFile(fileUrl, tempFile, modelId, modelName, notificationId)
+                    if (modelType != "GGUF" && modelType != "LLM" && expectedSha256 != null) {
+                        verifyDownloadedFileSha256(
+                            file = tempFile,
+                            expectedSha256 = expectedSha256,
+                            modelId = modelId,
+                            modelName = modelName,
+                            notificationId = notificationId
+                        )
+                    }
                 }
 
                 when {
@@ -269,6 +315,16 @@ class ModelDownloadService : Service() {
                             modelName = modelName,
                             notificationId = notificationId
                         )
+                        if (expectedSha256 != null) {
+                            verifyDownloadedFileSha256(
+                                file = weightsFile,
+                                expectedSha256 = expectedSha256,
+                                modelId = modelId,
+                                modelName = modelName,
+                                notificationId = notificationId,
+                                additionalFilesToDelete = listOf(sttModelDir)
+                            )
+                        }
 
                         for (legacyId in com.bit.stt.CactusSttEngine.LEGACY_MODEL_IDS) {
                             repository.getModelById(legacyId)?.let { repository.deleteModel(it) }
@@ -308,6 +364,17 @@ class ModelDownloadService : Service() {
                         } else {
                             Log.e(TAG, "VLM download failed: missing fileUrl")
                             throw IllegalStateException("Missing fileUrl for VLM model")
+                        }
+                        if (expectedSha256 != null) {
+                            val mainFile = File(vlmModelDir, fileUrl.substringAfterLast("/"))
+                            verifyDownloadedFileSha256(
+                                file = mainFile,
+                                expectedSha256 = expectedSha256,
+                                modelId = modelId,
+                                modelName = modelName,
+                                notificationId = notificationId,
+                                additionalFilesToDelete = listOf(vlmModelDir)
+                            )
                         }
 
                         insertModelToDatabase(
@@ -384,9 +451,14 @@ class ModelDownloadService : Service() {
                         tempFile?.copyTo(targetFile, overwrite = true)
 
                         // SHA256 checksum verification
-                        updateDownloadState(modelId, DownloadState.Verifying(modelId))
-                        updateNotification(modelName, 0f, notificationId, isVerifying = true)
-                        val sha256 = computeSha256(targetFile)
+                        val sha256 = verifyDownloadedFileSha256(
+                            file = targetFile,
+                            expectedSha256 = expectedSha256,
+                            modelId = modelId,
+                            modelName = modelName,
+                            notificationId = notificationId,
+                            additionalFilesToDelete = listOfNotNull(tempFile)
+                        )
                         Log.i(TAG, "GGUF $modelId SHA256: $sha256")
 
                         updateDownloadState(modelId, DownloadState.Processing(modelId))
@@ -1187,7 +1259,8 @@ class ModelDownloadService : Service() {
                 isZip = meta.optBoolean("isZip", false),
                 modelType = meta.optString("modelType", "GGUF"),
                 runOnCpu = meta.optBoolean("runOnCpu", false),
-                textEmbeddingSize = meta.optInt("textEmbeddingSize", 768)
+                textEmbeddingSize = meta.optInt("textEmbeddingSize", 768),
+                expectedSha256 = meta.optString("expectedSha256", "").takeIf { it.isNotEmpty() }
             )
         } else {
             Log.e(TAG, "No pause metadata found for $modelId — cannot resume")
@@ -1199,7 +1272,8 @@ class ModelDownloadService : Service() {
 
     private fun savePauseMetadata(
         modelId: String, modelName: String, fileUrl: String?,
-        isZip: Boolean, modelType: String, runOnCpu: Boolean, textEmbeddingSize: Int, projectorUrl: String? = null
+        isZip: Boolean, modelType: String, runOnCpu: Boolean, textEmbeddingSize: Int,
+        projectorUrl: String? = null, expectedSha256: String? = null
     ) {
         try {
             val metaDir = AppPaths.tempDownloads(applicationContext, modelId)
@@ -1209,6 +1283,7 @@ class ModelDownloadService : Service() {
                 put("modelName", modelName)
                 put("fileUrl", fileUrl ?: "")
                 if (projectorUrl != null) put("projectorUrl", projectorUrl)
+                if (!expectedSha256.isNullOrBlank()) put("expectedSha256", expectedSha256)
                 put("isZip", isZip)
                 put("modelType", modelType)
                 put("runOnCpu", runOnCpu)
@@ -1246,16 +1321,34 @@ class ModelDownloadService : Service() {
 
     // ── SHA256 checksum computation ──
 
-    private suspend fun computeSha256(file: File): String = withContext(Dispatchers.IO) {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().buffered(256 * 1024).use { input ->
-            val buffer = ByteArray(256 * 1024)
-            var bytes: Int
-            while (input.read(buffer).also { bytes = it } != -1) {
-                digest.update(buffer, 0, bytes)
+    private suspend fun verifyDownloadedFileSha256(
+        file: File,
+        expectedSha256: String?,
+        modelId: String,
+        modelName: String,
+        notificationId: Int,
+        additionalFilesToDelete: List<File> = emptyList()
+    ): String {
+        updateDownloadState(modelId, DownloadState.Verifying(modelId))
+        updateNotification(modelName, 0f, notificationId, isVerifying = true)
+        return try {
+            val actual = computeSha256(file)
+            withContext(Dispatchers.IO) {
+                verifyChecksumOrDelete(
+                    file = file,
+                    expectedSha256 = expectedSha256,
+                    additionalFilesToDelete = additionalFilesToDelete,
+                    digestProvider = { actual }
+                )
             }
+        } catch (e: Exception) {
+            clearPauseMetadata(modelId)
+            throw e
         }
-        digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private suspend fun computeSha256(file: File): String = withContext(Dispatchers.IO) {
+        computeFileSha256Sync(file)
     }
 
     // ── PauseException — thrown when a download is paused (NOT a cancellation) ──

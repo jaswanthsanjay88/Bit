@@ -562,6 +562,9 @@ class ModelStoreViewModel @Inject constructor(
             putExtra(ModelDownloadService.EXTRA_MODEL_TYPE, model.modelType.name)
             putExtra(ModelDownloadService.EXTRA_RUN_ON_CPU, model.runOnCpu)
             putExtra(ModelDownloadService.EXTRA_TEXT_EMBEDDING_SIZE, model.textEmbeddingSize)
+            model.sha256?.takeIf { it.isNotBlank() }?.let {
+                putExtra(ModelDownloadService.EXTRA_EXPECTED_SHA256, it)
+            }
         }
 
         androidx.core.content.ContextCompat.startForegroundService(context, intent)
