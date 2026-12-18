@@ -242,7 +242,8 @@
       "tags": ["Image", "CPU", "Tested"],
       "isZip": true,
       "runOnCpu": true,
-      "textEmbeddingSize": 768
+      "textEmbeddingSize": 768,
+      "removed": true
     },
     {
       "id": "anythingv5_cpu",
