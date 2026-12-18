@@ -10,7 +10,7 @@ The Model Store catalog changes only when a pull request targeting `master` is m
 
 1. Fork `https://github.com/jaswanthsanjay88/Bit` and create a branch from `master`.
 2. Open [`site/api/models.json`](../site/api/models.json) and add one JSON object inside the `"models"` array.
-3. Fill in all required fields (`id`, `name`, `url`) plus `sizeBytes`, `minRamGb`, `type`, and optional `sha256` / `license` fields from the table below.
+3. Fill in all required fields (`id`, `name`, `url`, `sha256`) plus `sizeBytes`, `minRamGb`, `type`, and optional `license` from the table below.
 4. Confirm the JSON is valid and test the model file on an Android device in BIT.
 5. Open a pull request using the [Model Store PR template](../.github/PULL_REQUEST_TEMPLATE/model-store.md).
 
@@ -33,7 +33,7 @@ Field parsing is defined in `parseCuratedJson()` in [`ModelStoreRepository.kt`](
 | `size` | string | No | `"600 MB"` | Default `"Unknown"`. Human-readable download size. |
 | `sizeBytes` | integer | No | `629145600` | Required positive number by PR CI (unless `removed` is `true`). |
 | `minRamGb` | integer | No | `4` | Required positive number by PR CI (unless `removed` is `true`). |
-| `sha256` | string | No | `"e3b0c442..."` | Optional 64-hex SHA-256. Verified after download; mismatch deletes file. If omitted, digest is logged only. |
+| `sha256` | string | Yes (new/changed) | `"e3b0c442..."` | Required 64-hex SHA-256 for new/changed entries (unless `removed` is `true`). Verified after download; mismatch deletes file. Legacy unchanged entries without it remain valid in CI. |
 | `license` | string | No | `"Apache-2.0"` | Optional license identifier shown in model details (`ModelDetailSheet`). |
 | `removed` | boolean | No | `false` | Set `true` to hide an entry (including built-ins) without an APK release. |
 | `tags` | string[] | No | `["Chat", "Tool Calling"]` | Default `[]`. Search and badge labels. |
@@ -76,7 +76,7 @@ Pull requests changing [`site/api/models.json`](../site/api/models.json) run [`.
 - Non-empty, unique `id` values across all entries.
 - Valid `type` values.
 - Positive `sizeBytes` and `minRamGb` numbers (skipped when `removed` is `true`).
-- Valid 64-character hex `sha256` whenever `sha256` is set.
+- Required 64-character hex `sha256` on every new or changed entry (unless `removed` is `true`), and valid 64-character hex whenever `sha256` is set.
 - `HEAD` requests returning HTTP `200` or `302` for every download URL (`url` and `projectorUrl`).
 
 Before merging, the maintainer also verifies:

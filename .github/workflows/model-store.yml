@@ -15,12 +15,19 @@ jobs:
     steps:
       - name: Checkout PR code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Validate model catalog entries and download links
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
           python3 - <<'PY'
           import json
+          import os
           import re
+          import subprocess
           import sys
           import urllib.error
           import urllib.request
@@ -37,6 +44,46 @@ jobs:
                   return None
 
           opener = urllib.request.build_opener(NoRedirectHandler())
+
+          def load_base_models() -> dict[str, dict]:
+              base_file = os.environ.get("MODEL_STORE_BASE_FILE")
+              raw = None
+              if base_file:
+                  with open(base_file, "r", encoding="utf-8") as bf:
+                      raw = bf.read()
+              else:
+                  candidates = []
+                  if os.environ.get("BASE_SHA"):
+                      candidates.append(os.environ["BASE_SHA"])
+                  if os.environ.get("BASE_REF"):
+                      candidates.append(f"origin/{os.environ['BASE_REF']}")
+                  if not candidates:
+                      candidates.append("HEAD")
+
+                  for ref in candidates:
+                      res = subprocess.run(
+                          ["git", "show", f"{ref}:{CATALOG_PATH}"],
+                          capture_output=True,
+                          text=True,
+                          encoding="utf-8",
+                      )
+                      if res.returncode == 0:
+                          raw = res.stdout
+                          break
+              if not raw:
+                  return {}
+              try:
+                  base_data = json.loads(raw)
+              except Exception:
+                  return {}
+              base_models = base_data.get("models")
+              if not isinstance(base_models, list):
+                  return {}
+              by_id: dict[str, dict] = {}
+              for item in base_models:
+                  if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip():
+                      by_id[item["id"].strip()] = item
+              return by_id
 
           def check_head_url(url: str) -> tuple[bool, str]:
               if not isinstance(url, str) or not url.startswith(("https://", "http://")):
@@ -68,6 +115,7 @@ jobs:
               print(f"::error::{CATALOG_PATH}: top-level object must contain a 'models' array", file=sys.stderr)
               sys.exit(1)
 
+          base_by_id = load_base_models()
           models = data["models"]
           seen_ids: dict[str, int] = {}
           bad_messages: list[str] = []
@@ -90,6 +138,9 @@ jobs:
                   seen_ids[entry_id] = idx
 
               is_removed = entry.get("removed") is True
+              is_new_or_changed = bool(entry_id) and (
+                  entry_id not in base_by_id or entry != base_by_id[entry_id]
+              )
 
               if "type" in entry or not is_removed:
                   raw_type = entry.get("type")
@@ -98,10 +149,12 @@ jobs:
                           f"invalid 'type' {raw_type!r} (expected one of {sorted(ALLOWED_TYPES)})"
                       )
 
-              if "sha256" in entry and entry["sha256"] is not None:
-                  raw_sha = entry["sha256"]
-                  if not isinstance(raw_sha, str) or not SHA256_RE.match(raw_sha.strip()):
-                      issues.append("'sha256' must be 64 hex characters")
+              raw_sha = entry.get("sha256")
+              has_sha = isinstance(raw_sha, str) and bool(raw_sha.strip())
+              if raw_sha is not None and (not isinstance(raw_sha, str) or not SHA256_RE.match(raw_sha.strip())):
+                  issues.append("'sha256' must be 64 hex characters")
+              elif is_new_or_changed and not is_removed and not has_sha:
+                  issues.append("new or changed entry is missing required 'sha256'")
 
               if not is_removed:
                   size_bytes = entry.get("sizeBytes")
