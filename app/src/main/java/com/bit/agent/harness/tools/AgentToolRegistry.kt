@@ -88,6 +88,20 @@ open class AgentToolRegistry {
         this.logger = logger
         this.registryScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
+        // Wire MemoryService writes/deletes directly into semantic RAG search index
+        memoryService?.searchIndexSync = object : com.bit.memory.v2.MemoryService.SearchIndexSync {
+            override fun onUpsert(file: com.bit.memory.v2.MemoryVaultFile) {
+                registryScope.launch {
+                    ragOrchestrator.upsertMemoryVaultFile(file)
+                }
+            }
+            override fun onDelete(relativePath: String) {
+                registryScope.launch {
+                    ragOrchestrator.removeMemoryVaultFile(relativePath)
+                }
+            }
+        }
+
         registryScope.launch {
             mcpManager.servers.collect {
                 refresh()
@@ -193,6 +207,7 @@ open class AgentToolRegistry {
             add(GitHubApiTool(ctx))
             add(GitHubSearchTool(ctx))
             add(GitHubFileTool(ctx))
+            add(GitHubCreateRepoTool(ctx))
             add(GitHubCreatePullRequestTool(ctx, workspaceRepository))
             add(DoctorTool(ctx, workspaceRepository))
 
@@ -279,8 +294,9 @@ open class AgentToolRegistry {
             add(BrowserRefreshTool(ctx))
             add(BrowserGetUrlTool(ctx))
 
-            // 4. Memory Vault v2 Tools (canonical single write path + legacy aliases)
+            // 4. Memory Vault v2 Tools (canonical single write path + unified `memory` tool)
             memoryService?.let { ms ->
+                add(com.bit.memory.v2.MemoryTool(ms) { memoryTurnContextProvider() })
                 add(com.bit.memory.v2.MemoryReadTool(ms))
                 add(com.bit.memory.v2.MemoryWriteTool(ms) { memoryTurnContextProvider() })
                 add(com.bit.memory.v2.MemoryStrReplaceTool(ms) { memoryTurnContextProvider() })

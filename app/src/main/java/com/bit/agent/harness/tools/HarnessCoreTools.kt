@@ -806,6 +806,16 @@ class DeleteFileTool(
             val ok = if (isDir) target.deleteRecursively() else target.delete()
             if (!ok) return ToolObservation.error("Failed to delete $path", "Check file permissions.")
 
+            SessionChangesTracker.recordToolChange(
+                context = context,
+                file = target,
+                added = 0,
+                removed = itemCount,
+                isNew = false,
+                isDeleted = true,
+                isDirectory = isDir
+            )
+
             ToolObservation.success(
                 summary = "Deleted '${target.name}' ($itemCount item(s) removed)",
                 payload = "Deleted $path",
@@ -1494,26 +1504,36 @@ class ShellTool(
                         if (rel == "." || rel.startsWith("..")) "" else rel
                     }.getOrDefault(WorkspaceToolContext.activeProjectRelativePathProvider?.invoke().orEmpty())
 
-                    var result = workspaceRepository.executeCommand(
-                        id = activeWorkspace.id,
-                        command = adaptedCmd,
-                        cwd = projectRel,
-                        timeoutMillis = timeoutMs
+                    val preparedShell = ShellGitAuthInjector.prepareForProot(
+                        context = ctx,
+                        linuxDir = workspaceRepository.manager.linuxDir(activeWorkspace.root),
+                        rawCommand = adaptedCmd
                     )
-                    // Auto-provision toolchain if developer command (node, npm, git, python) is missing
-                    val cmdTokens = adaptedCmd.trim().split(Regex("\\s+"))
-                    val baseCmd = cmdTokens.firstOrNull()?.removePrefix("./")?.removePrefix("/") ?: ""
-                    val isDevTool = baseCmd in setOf("node", "npm", "npx", "git", "python", "python3", "pip", "pip3", "rg")
-                    if (isDevTool && (result.exitCode == 127 || (result.exitCode != 0 && result.stderr.contains("not found", ignoreCase = true)))) {
-                        val provisioned = workspaceRepository.ensureToolchainInstalled(activeWorkspace.id)
-                        if (provisioned) {
-                            result = workspaceRepository.executeCommand(
-                                id = activeWorkspace.id,
-                                command = adaptedCmd,
-                                cwd = projectRel,
-                                timeoutMillis = timeoutMs
-                            )
+                    var result = try {
+                        var first = workspaceRepository.executeCommand(
+                            id = activeWorkspace.id,
+                            command = preparedShell.command,
+                            cwd = projectRel,
+                            timeoutMillis = timeoutMs
+                        )
+                        // Auto-provision toolchain if developer command (node, npm, git, python) is missing
+                        val cmdTokens = adaptedCmd.trim().split(Regex("\\s+"))
+                        val baseCmd = cmdTokens.firstOrNull()?.removePrefix("./")?.removePrefix("/") ?: ""
+                        val isDevTool = baseCmd in setOf("node", "npm", "npx", "git", "python", "python3", "pip", "pip3", "rg")
+                        if (isDevTool && (first.exitCode == 127 || (first.exitCode != 0 && first.stderr.contains("not found", ignoreCase = true)))) {
+                            val provisioned = workspaceRepository.ensureToolchainInstalled(activeWorkspace.id)
+                            if (provisioned) {
+                                first = workspaceRepository.executeCommand(
+                                    id = activeWorkspace.id,
+                                    command = preparedShell.command,
+                                    cwd = projectRel,
+                                    timeoutMillis = timeoutMs
+                                )
+                            }
                         }
+                        first
+                    } finally {
+                        preparedShell.cleanup()
                     }
 
                     val isSymlinkErr = result.exitCode != 0 && (
@@ -1564,19 +1584,25 @@ class ShellTool(
             }
             val effectiveHostCwd = resolveSubdir(wsRoot, cwdArg).apply { if (!exists()) mkdirs() }
             val (adaptedCmd, npmNote) = NpmOnSharedStorage.prepare(memAdapted, effectiveHostCwd)
+            val preparedHostShell = ShellGitAuthInjector.prepareForHost(ctx, adaptedCmd)
+            val (output, finished, exitCode) = try {
+                val pb = ProcessBuilder("sh", "-c", preparedHostShell.command)
+                    .directory(effectiveHostCwd)
+                    .redirectErrorStream(true)
+                pb.environment()["GIT_PAGER"] = "cat"
+                pb.environment()["PAGER"] = "cat"
+                pb.environment()["GIT_CONFIG_NOSYSTEM"] = "1"
+                pb.environment().putAll(preparedHostShell.env)
+                val process = pb.start()
 
-            val pb = ProcessBuilder("sh", "-c", adaptedCmd)
-                .directory(effectiveHostCwd)
-                .redirectErrorStream(true)
-            pb.environment()["GIT_PAGER"] = "cat"
-            pb.environment()["PAGER"] = "cat"
-            pb.environment()["GIT_CONFIG_NOSYSTEM"] = "1"
-            val process = pb.start()
-
-            val output = process.inputStream.bufferedReader().use { it.readText() }
-            val finished = process.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-            if (!finished) process.destroyForcibly()
-            val exitCode = if (finished) process.exitValue() else -1
+                val out = process.inputStream.bufferedReader().use { it.readText() }
+                val done = process.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                if (!done) process.destroyForcibly()
+                val code = if (done) process.exitValue() else -1
+                Triple(out, done, code)
+            } finally {
+                preparedHostShell.cleanup()
+            }
 
             val isSymlinkErr = exitCode != 0 && (
                 output.contains("Operation not permitted", ignoreCase = true) ||
@@ -1762,7 +1788,8 @@ class GitStatusTool(
             description = "Show the working tree status of the workspace Git repository.",
             parameters = ToolParameters(
                 properties = mapOf(
-                    "path" to ToolProperty(type = "string", description = "Optional subfolder path to limit status to")
+                    "path" to ToolProperty(type = "string", description = "Optional subfolder path to limit status to"),
+                    "cwd" to ToolProperty(type = "string", description = "Optional subfolder relative path containing the git repo")
                 ),
                 required = emptyList()
             )
@@ -1781,12 +1808,13 @@ class GitStatusTool(
     override suspend fun execute(argumentsJson: String): ToolObservation {
         val args = if (argumentsJson.isBlank()) JSONObject() else runCatching { JSONObject(argumentsJson) }.getOrDefault(JSONObject())
         val path = args.optString("path", "").trim()
+        val cwd = args.optString("cwd", "").trim().ifBlank { null }
         val gitArgs = mutableListOf("status", "--short", "--branch")
         if (path.isNotBlank()) {
             gitArgs.add("--")
             gitArgs.add(path)
         }
-        val res = WorkspaceGitExecutor(context, workspaceRepository, rootOverride).runGit(gitArgs)
+        val res = WorkspaceGitExecutor(context, workspaceRepository, rootOverride).runGitInDir(gitArgs, cwd = cwd)
         if (!res.ok) {
             return ToolObservation.error("Git status failed (code ${res.exitCode})", gitHubFailureHint(res.exitCode, res.combinedOutput))
         }
@@ -2061,7 +2089,8 @@ class GitCommitTool(
             parameters = ToolParameters(
                 properties = mapOf(
                     "message" to ToolProperty(type = "string", description = "Commit message"),
-                    "all" to ToolProperty(type = "boolean", description = "Automatically stage modified and deleted files (default: true)")
+                    "all" to ToolProperty(type = "boolean", description = "Automatically stage modified and deleted files (default: true)"),
+                    "cwd" to ToolProperty(type = "string", description = "Optional subfolder relative path containing the git repo")
                 ),
                 required = listOf("message")
             )
@@ -2072,6 +2101,7 @@ class GitCommitTool(
         val args = JSONObject(argumentsJson)
         val message = args.optString("message", "").trim()
         val all = args.optBoolean("all", true)
+        val cwd = args.optString("cwd", "").trim().ifBlank { args.optString("path", "").trim() }.ifBlank { null }
 
         if (message.isEmpty()) return ToolObservation.error("Missing commit message", "Provide a descriptive commit message.")
 
@@ -2082,15 +2112,32 @@ class GitCommitTool(
         }
 
         if (all) {
-            val addRes = executor.runGit(listOf("add", "-A"))
+            val addRes = executor.runGitInDir(listOf("add", "-A"), cwd = cwd)
             if (!addRes.ok) {
                 return ToolObservation.error("Git stage failed (code ${addRes.exitCode})", gitHubFailureHint(addRes.exitCode, addRes.combinedOutput))
             }
             // Exclude harness internal directories so metadata/bg logs never leak into commits.
-            executor.runGit(listOf("reset", "-q", "--", ".bit", ".harness"))
+            executor.runGitInDir(listOf("reset", "-q", "--", ".bit", ".harness"), cwd = cwd)
         }
 
-        val res = executor.runGit(listOf("commit", "-m", message))
+        val nameCheck = executor.runGitInDir(listOf("config", "--get", "user.name"), cwd = cwd, timeoutMillis = 5_000L)
+        val emailCheck = executor.runGitInDir(listOf("config", "--get", "user.email"), cwd = cwd, timeoutMillis = 5_000L)
+        val authorOverrides = mutableListOf<String>()
+        if (!nameCheck.ok || nameCheck.stdout.isBlank() || !emailCheck.ok || emailCheck.stdout.isBlank()) {
+            val ghLogin = context?.let {
+                runCatching { com.bit.github.GitHubAuthManager.getInstance(it).loadCredential()?.login }.getOrNull()
+            }?.takeIf { it.isNotBlank() }
+            val fallbackName = ghLogin ?: "BIT User"
+            val fallbackEmail = if (ghLogin != null) "$ghLogin@users.noreply.github.com" else "bit@local.device"
+            if (!nameCheck.ok || nameCheck.stdout.isBlank()) {
+                authorOverrides += listOf("-c", "user.name=$fallbackName")
+            }
+            if (!emailCheck.ok || emailCheck.stdout.isBlank()) {
+                authorOverrides += listOf("-c", "user.email=$fallbackEmail")
+            }
+        }
+
+        val res = executor.runGitInDir(authorOverrides + listOf("commit", "-m", message), cwd = cwd)
         if (!res.ok) {
             return ToolObservation.error("Git commit failed (code ${res.exitCode})", gitHubFailureHint(res.exitCode, res.combinedOutput))
         }

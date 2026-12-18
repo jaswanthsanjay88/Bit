@@ -26,13 +26,16 @@ internal class GitTokenHelper(
 private suspend fun resolveTokenIfGitHubRemote(
     executor: GitCommandExecutor,
     remote: String,
-    tokenHelper: GitTokenHelper
+    tokenHelper: GitTokenHelper,
+    cwd: String? = null
 ): String? {
-    val urlRes = executor.runGit(listOf("config", "--get", "remote.$remote.url"), timeoutMillis = 10_000L)
+    val urlRes = executor.runGitInDir(listOf("config", "--get", "remote.$remote.url"), cwd = cwd, timeoutMillis = 10_000L)
     val remoteUrl = urlRes.stdout.trim()
-    val isGitHubHttps = remoteUrl.startsWith("https://github.com/", ignoreCase = true) ||
-        remoteUrl.startsWith("https://api.github.com/", ignoreCase = true)
-    return if (isGitHubHttps) tokenHelper.validToken() else null
+    val isGitHubHttps = Regex("""^https://(?:[^/@\s]+@)?(?:api\.)?github\.com/""", RegexOption.IGNORE_CASE)
+        .containsMatchIn(remoteUrl)
+    val token = if (isGitHubHttps) tokenHelper.validToken() else null
+    token?.let { SecretRedactor.registerRuntimeSecret(it) }
+    return token
 }
 
 private fun formatGitObservation(
@@ -83,11 +86,12 @@ class GitPushTool(
         type = "function",
         function = ToolFunction(
             name = NAME,
-            description = "Push committed work to a remote (default origin; branch defaults to current branch). Uses connected GitHub credentials automatically over HTTPS.",
+            description = "Push committed work to a remote (default origin; branch defaults to current branch). Uses connected GitHub credentials automatically over HTTPS. Pass cwd when the git repository is in a workspace subfolder.",
             parameters = ToolParameters(
                 properties = mapOf(
                     "remote" to ToolProperty(type = "string", description = "Remote name (default: origin)"),
-                    "branch" to ToolProperty(type = "string", description = "Branch name to push (default: current branch)")
+                    "branch" to ToolProperty(type = "string", description = "Branch name to push (default: current branch)"),
+                    "cwd" to ToolProperty(type = "string", description = "Optional subfolder path relative to workspace root containing the git repo")
                 ),
                 required = emptyList()
             )
@@ -98,10 +102,11 @@ class GitPushTool(
         val args = if (argumentsJson.isBlank()) JSONObject() else runCatching { JSONObject(argumentsJson) }.getOrDefault(JSONObject())
         val remote = args.optString("remote", "").trim().ifBlank { "origin" }
         val branchArg = args.optString("branch", "").trim()
+        val cwd = args.optString("cwd", "").trim().ifBlank { args.optString("path", "").trim() }.ifBlank { null }
 
         var branch = branchArg
         if (branch.isEmpty()) {
-            val head = executor.runGit(listOf("symbolic-ref", "--short", "HEAD"), timeoutMillis = 15_000L)
+            val head = executor.runGitInDir(listOf("symbolic-ref", "--short", "HEAD"), cwd = cwd, timeoutMillis = 15_000L)
             if (!head.ok || head.stdout.isBlank()) {
                 return ToolObservation.error(
                     "Cannot determine branch to push",
@@ -111,8 +116,8 @@ class GitPushTool(
             branch = head.stdout.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
         }
 
-        val token = resolveTokenIfGitHubRemote(executor, remote, tokenHelper)
-        val upstreamRes = executor.runGit(listOf("config", "--get", "branch.$branch.merge"), timeoutMillis = 10_000L)
+        val token = resolveTokenIfGitHubRemote(executor, remote, tokenHelper, cwd)
+        val upstreamRes = executor.runGitInDir(listOf("config", "--get", "branch.$branch.merge"), cwd = cwd, timeoutMillis = 10_000L)
         val hasMatchingUpstream = upstreamRes.ok && upstreamRes.stdout.trim() == "refs/heads/$branch"
 
         val pushArgs = if (hasMatchingUpstream) {
@@ -121,9 +126,11 @@ class GitPushTool(
             listOf("push", "-u", remote, branch)
         }
 
-        val res = executor.runGit(pushArgs, askPassToken = token, timeoutMillis = 90_000L)
+        val res = executor.runGitInDir(pushArgs, cwd = cwd, askPassToken = token, timeoutMillis = 90_000L)
         val note = if (!hasMatchingUpstream && res.ok) {
             "[note: upstream tracking was missing or pointed elsewhere; pushed with -u $remote $branch]"
+        } else if (!res.ok && token?.startsWith("ghu_") == true && (res.combinedOutput.contains("403") || res.combinedOutput.contains("not found", ignoreCase = true))) {
+            "[hint: connected GitHub App token (ghu_) only accesses repositories selected under GitHub Settings -> Installations (Manage repository access), or add a Personal Access Token in BIT Settings -> GitHub Integration.]"
         } else null
 
         return formatGitObservation(
@@ -159,11 +166,12 @@ class GitPullTool(
         type = "function",
         function = ToolFunction(
             name = NAME,
-            description = "Pull changes from a remote (default origin) into the current branch. Mode: ff-only (default), merge, or rebase.",
+            description = "Pull changes from a remote (default origin) into the current branch. Mode: ff-only (default), merge, or rebase. Pass cwd if repo is in a subfolder.",
             parameters = ToolParameters(
                 properties = mapOf(
                     "remote" to ToolProperty(type = "string", description = "Remote name (default: origin)"),
-                    "mode" to ToolProperty(type = "string", description = "ff-only (default), merge, or rebase")
+                    "mode" to ToolProperty(type = "string", description = "ff-only (default), merge, or rebase"),
+                    "cwd" to ToolProperty(type = "string", description = "Optional subfolder path relative to workspace root containing the git repo")
                 ),
                 required = emptyList()
             )
@@ -174,6 +182,7 @@ class GitPullTool(
         val args = if (argumentsJson.isBlank()) JSONObject() else runCatching { JSONObject(argumentsJson) }.getOrDefault(JSONObject())
         val remote = args.optString("remote", "").trim().ifBlank { "origin" }
         val mode = args.optString("mode", "").trim().lowercase().ifBlank { "ff-only" }
+        val cwd = args.optString("cwd", "").trim().ifBlank { null }
 
         val pullArgs = when (mode) {
             "ff-only" -> listOf("pull", "--ff-only", remote)
@@ -182,8 +191,8 @@ class GitPullTool(
             else -> return ToolObservation.error("Invalid pull mode '$mode'", "Use ff-only, merge, or rebase.")
         }
 
-        val token = resolveTokenIfGitHubRemote(executor, remote, tokenHelper)
-        val res = executor.runGit(pullArgs, askPassToken = token, timeoutMillis = 90_000L)
+        val token = resolveTokenIfGitHubRemote(executor, remote, tokenHelper, cwd)
+        val res = executor.runGitInDir(pullArgs, cwd = cwd, askPassToken = token, timeoutMillis = 90_000L)
         val conflictNote = if (!res.ok && res.combinedOutput.contains("CONFLICT", ignoreCase = true)) {
             "[note: merge conflicts found; edit marked files, stage them, and commit]"
         } else null

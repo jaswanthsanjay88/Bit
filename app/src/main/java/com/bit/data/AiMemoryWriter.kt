@@ -61,11 +61,11 @@ class AiMemoryWriter @Inject constructor(
             .ifBlank { rawText }
         val now = System.currentTimeMillis()
         val targetPath = when (category) {
-            MemoryCategory.PERSONAL -> "profile.md"
-            MemoryCategory.PREFERENCE -> "preferences.md"
-            MemoryCategory.WORK -> "areas/work.md"
-            MemoryCategory.INTEREST -> "topics/interests.md"
-            MemoryCategory.GENERAL -> "topics/general.md"
+            MemoryCategory.PERSONAL -> "global/user_profile.md"
+            MemoryCategory.PREFERENCE -> "global/feedback_preferences.md"
+            MemoryCategory.WORK -> "global/project_work.md"
+            MemoryCategory.INTEREST -> "global/reference_interests.md"
+            MemoryCategory.GENERAL -> "global/reference_general.md"
         }
         val privacyVerdict = com.bit.memory.v2.MemoryPrivacyFilter.evaluate(
             content = cleanText,
@@ -367,9 +367,22 @@ class AiMemoryWriter @Inject constructor(
         scope.launch {
             try { memoryNoteDao.insertNote(written) } catch (e: Exception) { Log.e(TAG, "Failed to insert imported memory into Room", e) }
             try {
-                saveOrUpdateAiMemory(text = text, title = noteTitle, category = catEnum)
+                // Single canonical write path: also store inside MemoryService scoped files
+                val v2Target = when (catEnum) {
+                    MemoryCategory.PERSONAL -> "global/user_profile.md"
+                    MemoryCategory.PREFERENCE -> "global/feedback_preferences.md"
+                    MemoryCategory.WORK -> "global/project_work.md"
+                    MemoryCategory.INTEREST -> "global/reference_interests.md"
+                    MemoryCategory.GENERAL -> "global/reference_general.md"
+                }
+                memoryService.appendLine(
+                    relativePath = v2Target,
+                    line = text,
+                    stated = true,
+                    isUserManualEdit = true
+                )
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to sync imported memory to UMS", e)
+                Log.e(TAG, "Failed to sync imported memory to MemoryService", e)
             }
         }
         return written

@@ -196,4 +196,72 @@ class PortedGitHubAndRemoteToolsTest {
         assertFalse(obs.payload?.contains("ghp_shouldbehidden1234567890") == true)
         assertTrue(obs.payload?.contains("Set-Cookie: [redacted]") == true)
     }
+
+    @Test
+    fun gitHubCreateRepo_createsRepoAndExplains403ForAppToken() = runBlocking {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(201)
+                .setBody("""{"full_name":"octocat/ipl-auction","html_url":"https://github.com/octocat/ipl-auction","clone_url":"https://github.com/octocat/ipl-auction.git","private":false,"default_branch":"main"}""")
+        )
+        val okTool = GitHubCreateRepoTool(
+            client = OkHttpClient(),
+            apiBaseUrl = baseUrl,
+            tokenProvider = { "ghp_classic_pat_token_1234567890" }
+        )
+        val okObs = okTool.execute("""{"name":"ipl-auction","description":"IPL Auction app"}""")
+        assertTrue(okObs.isSuccess)
+        assertTrue(okObs.payload?.contains("https://github.com/octocat/ipl-auction.git") == true)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(403)
+                .setBody("""{"message":"Resource not accessible by integration"}""")
+        )
+        val appTokenTool = GitHubCreateRepoTool(
+            client = OkHttpClient(),
+            apiBaseUrl = baseUrl,
+            tokenProvider = { "ghu_github_app_user_token_1234567890" }
+        )
+        val failObs = appTokenTool.execute("""{"name":"ipl-auction"}""")
+        assertFalse(failObs.isSuccess)
+        assertTrue(failObs.recoveryHint?.contains("Personal Access Token") == true)
+        assertFalse(failObs.recoveryHint?.contains("ghu_github_app_user_token_1234567890") == true)
+    }
+
+    @Test
+    fun gitPushTool_passesSubfolderCwdAndAskPassRedactsRuntimeSecrets() = runBlocking {
+        val cwds = mutableListOf<String?>()
+        val fakeExecutor = object : GitCommandExecutor {
+            override suspend fun runGit(args: List<String>, askPassToken: String?, timeoutMillis: Long) =
+                runGitInDir(args, null, askPassToken, timeoutMillis)
+
+            override suspend fun runGitInDir(
+                args: List<String>,
+                cwd: String?,
+                askPassToken: String?,
+                timeoutMillis: Long
+            ): GitExecResult {
+                cwds += cwd
+                return when {
+                    args == listOf("symbolic-ref", "--short", "HEAD") -> GitExecResult(0, "main\n")
+                    args == listOf("config", "--get", "remote.origin.url") -> GitExecResult(0, "https://github.com/octocat/ipl-auction.git\n")
+                    args == listOf("config", "--get", "branch.main.merge") -> GitExecResult(1, "")
+                    args.firstOrNull() == "push" -> GitExecResult(0, "Branch 'main' set up to track 'origin/main'.\n")
+                    else -> GitExecResult(0, "")
+                }
+            }
+
+            override suspend fun runShellProbe(script: String, timeoutMillis: Long) = GitExecResult(0, "")
+        }
+
+        val push = GitPushTool(executor = fakeExecutor, tokenProvider = { "custom_secret_token_xyz_987654" })
+        val obs = push.execute("""{"cwd":"ipl-auction"}""")
+        assertTrue(obs.isSuccess)
+        assertTrue(cwds.all { it == "ipl-auction" })
+        val scrubbed = SecretRedactor.redact("leaked custom_secret_token_xyz_987654 in stderr")
+        assertFalse(scrubbed.contains("custom_secret_token_xyz_987654"))
+        assertTrue(ShellGitAuthInjector.buildAskPassScriptText("tok").contains("x-access-token"))
+    }
 }

@@ -187,6 +187,7 @@ Development of BIT is independent and open source. If you find it useful and wan
 ## Contributing, Security & License
 
 - **Contributing:** Read [`CONTRIBUTING.md`](CONTRIBUTING.md) and open pull requests against `master`.
+- **Model Store catalog:** To add, update, or remove a curated model by pull request, read [`docs/model-store.md`](docs/model-store.md).
 - **Security reporting:** Do not file public GitHub issues for security vulnerabilities. **TODO:** Add a dedicated security contact email or `SECURITY.md` with private disclosure instructions.
 - **License:** Licensed under the **Apache License 2.0** — see [`LICENSE`](LICENSE) (authored by Jaswanth Sanjay).
 - **Third-party notices:** See [`NOTICE`](NOTICE). Core native/open-source components include `llama.cpp`, Cactus Whistle (`libcactus.a`), `sherpa-onnx` TTS (`ai_sherpa_v3`), Stable Diffusion MNN/QNN (`ai_sd`), `PRoot`, Eclipse `JGit`, `Compose`, and `AndroidLiquidGlass` (`backdrop` / `liquid`). **TODO:** Add a generated `THIRD_PARTY_NOTICES.md` covering full upstream copyright texts.

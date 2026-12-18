@@ -119,6 +119,25 @@ object AppPaths {
     fun documentsVault(context: Context): File =
         File(vaultRoot(context), "documents").also { it.mkdirs() }
 
+    /** Scoped Claude-style Memory root: memory/global/ and memory/projects/<id>/ */
+    fun memoryRoot(context: Context): File =
+        File(context.filesDir, "memory").also { it.mkdirs() }
+
+    fun globalMemoryDir(context: Context): File =
+        File(memoryRoot(context), "global").also { it.mkdirs() }
+
+    fun projectsMemoryDir(context: Context): File =
+        File(memoryRoot(context), "projects").also { it.mkdirs() }
+
+    fun projectMemoryDir(context: Context, projectId: String): File =
+        File(projectsMemoryDir(context), projectId.replace(Regex("[^a-zA-Z0-9._\\-]"), "_")).also { it.mkdirs() }
+
+    fun dreamStagingDir(context: Context): File =
+        File(memoryRoot(context), ".dream_staging").also { it.mkdirs() }
+
+    fun dreamBackupDir(context: Context): File =
+        File(memoryRoot(context), ".dream_backup").also { it.mkdirs() }
+
     /** Vault Index Cache File */
     fun vaultIndexFile(context: Context): File =
         File(vaultRoot(context), ".vault-index.json")

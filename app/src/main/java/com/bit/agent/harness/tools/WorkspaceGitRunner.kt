@@ -42,6 +42,20 @@ interface GitCommandExecutor {
         timeoutMillis: Long = 60_000L
     ): GitExecResult
 
+    suspend fun runGitInDir(
+        args: List<String>,
+        cwd: String? = null,
+        askPassToken: String? = null,
+        timeoutMillis: Long = 60_000L
+    ): GitExecResult {
+        val cleanCwd = cwd?.trim()?.takeIf { it.isNotEmpty() }
+        return if (cleanCwd != null) {
+            runGit(listOf("-C", cleanCwd) + args, askPassToken, timeoutMillis)
+        } else {
+            runGit(args, askPassToken, timeoutMillis)
+        }
+    }
+
     suspend fun runShellProbe(
         script: String,
         timeoutMillis: Long = 15_000L
@@ -49,6 +63,134 @@ interface GitCommandExecutor {
 }
 
 internal fun String.shellQuote(): String = "'" + replace("'", "'\\''") + "'"
+
+/**
+ * Shared GitHub credential helper for `shell` / `workspace_shell` and git tools.
+ * Injects transient GIT_ASKPASS + non-interactive git defaults ONLY for commands invoking `git`/`gh`,
+ * never persists credentials to `.git/config`, and scrubs tokens from outputs via [SecretRedactor].
+ */
+internal object ShellGitAuthInjector {
+    private val GIT_OR_GH_REGEX = Regex("""(^|[\s;&|`(])(?:git|gh)(?=[\s;&|`)]|$)""")
+    private val GH_CLI_OR_ENV_REGEX = Regex("""(^|[\s;&|`(])gh(?=[\s;&|`)]|$)|\$\{?(?:GITHUB_TOKEN|GH_TOKEN)\}?""")
+
+    data class PreparedShellCommand(
+        val command: String,
+        val env: Map<String, String> = emptyMap(),
+        val cleanup: () -> Unit = {}
+    )
+
+    suspend fun prepareForProot(
+        context: Context?,
+        linuxDir: File,
+        rawCommand: String
+    ): PreparedShellCommand {
+        if (context == null || !GIT_OR_GH_REGEX.containsMatchIn(rawCommand)) {
+            return PreparedShellCommand(rawCommand)
+        }
+        val appMode = runCatching { com.bit.api.LlmProviderResolver.currentAppMode }.getOrNull()
+        if (appMode == com.bit.data.AppMode.OFFLINE) {
+            return PreparedShellCommand(rawCommand)
+        }
+        val authMgr = runCatching { com.bit.github.GitHubAuthManager.getInstance(context) }.getOrNull()
+            ?: return PreparedShellCommand(rawCommand)
+        val cred = authMgr.loadCredential()
+        val token = runCatching { authMgr.getValidAccessToken() }.getOrNull()?.takeIf { it.isNotBlank() }
+        token?.let { SecretRedactor.registerRuntimeSecret(it) }
+
+        val prefixParts = mutableListOf<String>()
+        prefixParts += "export GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat PAGER=cat"
+        val login = cred?.login?.trim()?.takeIf { it.isNotBlank() }
+        if (login != null) {
+            val email = "$login@users.noreply.github.com"
+            prefixParts += "export GIT_AUTHOR_NAME=\"\${GIT_AUTHOR_NAME:-${login.shellQuote()}}\" " +
+                "GIT_AUTHOR_EMAIL=\"\${GIT_AUTHOR_EMAIL:-${email.shellQuote()}}\" " +
+                "GIT_COMMITTER_NAME=\"\${GIT_COMMITTER_NAME:-${login.shellQuote()}}\" " +
+                "GIT_COMMITTER_EMAIL=\"\${GIT_COMMITTER_EMAIL:-${email.shellQuote()}}\""
+        }
+
+        var hostAskPassFile: File? = null
+        if (token != null) {
+            val scriptName = "bit_askpass_${UUID.randomUUID().toString().replace("-", "")}.sh"
+            val linuxTmp = File(linuxDir, "tmp").apply { mkdirs() }
+            val scriptFile = File(linuxTmp, scriptName)
+            scriptFile.writeText(buildAskPassScriptText(token))
+            scriptFile.setReadable(true, true)
+            scriptFile.setExecutable(true, true)
+            hostAskPassFile = scriptFile
+            val prootScriptPath = "/tmp/$scriptName"
+            prefixParts.add(0, "trap 'rm -f ${prootScriptPath.shellQuote()}' EXIT")
+            prefixParts += "export GIT_ASKPASS=${prootScriptPath.shellQuote()}"
+            if (GH_CLI_OR_ENV_REGEX.containsMatchIn(rawCommand)) {
+                prefixParts += "export GITHUB_TOKEN=${token.shellQuote()} GH_TOKEN=${token.shellQuote()}"
+            }
+        }
+
+        val wrapped = prefixParts.joinToString("; ") + "; " + rawCommand
+        return PreparedShellCommand(
+            command = wrapped,
+            cleanup = { runCatching { hostAskPassFile?.delete() } }
+        )
+    }
+
+    suspend fun prepareForHost(
+        context: Context?,
+        rawCommand: String
+    ): PreparedShellCommand {
+        if (context == null || !GIT_OR_GH_REGEX.containsMatchIn(rawCommand)) {
+            return PreparedShellCommand(rawCommand)
+        }
+        val appMode = runCatching { com.bit.api.LlmProviderResolver.currentAppMode }.getOrNull()
+        if (appMode == com.bit.data.AppMode.OFFLINE) {
+            return PreparedShellCommand(rawCommand)
+        }
+        val authMgr = runCatching { com.bit.github.GitHubAuthManager.getInstance(context) }.getOrNull()
+            ?: return PreparedShellCommand(rawCommand)
+        val cred = authMgr.loadCredential()
+        val token = runCatching { authMgr.getValidAccessToken() }.getOrNull()?.takeIf { it.isNotBlank() }
+        token?.let { SecretRedactor.registerRuntimeSecret(it) }
+
+        val envMap = linkedMapOf(
+            "GIT_TERMINAL_PROMPT" to "0",
+            "GIT_PAGER" to "cat",
+            "PAGER" to "cat"
+        )
+        val login = cred?.login?.trim()?.takeIf { it.isNotBlank() }
+        if (login != null) {
+            val email = "$login@users.noreply.github.com"
+            envMap["GIT_AUTHOR_NAME"] = login
+            envMap["GIT_AUTHOR_EMAIL"] = email
+            envMap["GIT_COMMITTER_NAME"] = login
+            envMap["GIT_COMMITTER_EMAIL"] = email
+        }
+
+        var hostAskPassFile: File? = null
+        if (token != null) {
+            val tmp = File.createTempFile("bit_askpass_", ".sh")
+            tmp.writeText(buildAskPassScriptText(token))
+            tmp.setReadable(true, true)
+            tmp.setExecutable(true, true)
+            hostAskPassFile = tmp
+            envMap["GIT_ASKPASS"] = tmp.absolutePath
+            if (GH_CLI_OR_ENV_REGEX.containsMatchIn(rawCommand)) {
+                envMap["GITHUB_TOKEN"] = token
+                envMap["GH_TOKEN"] = token
+            }
+        }
+        return PreparedShellCommand(
+            command = rawCommand,
+            env = envMap,
+            cleanup = { runCatching { hostAskPassFile?.delete() } }
+        )
+    }
+
+    fun buildAskPassScriptText(token: String): String = buildString {
+        appendLine("#!/bin/sh")
+        appendLine("case \"\$1\" in")
+        appendLine("  *Username*|*username*) echo 'x-access-token' ;;")
+        appendLine("  *) printf '%s\\n' ${token.shellQuote()} ;;")
+        appendLine("esac")
+    }
+}
 
 /**
  * Resolves the currently active workspace id, root files directory, project working directory,
@@ -143,6 +285,28 @@ class WorkspaceGitExecutor(
         args: List<String>,
         askPassToken: String?,
         timeoutMillis: Long
+    ): GitExecResult = runGitInDir(args = args, cwd = null, askPassToken = askPassToken, timeoutMillis = timeoutMillis)
+
+    private fun resolveEffectiveCwd(target: ActiveWorkspaceTarget, cwd: String?): Pair<File, String>? {
+        val cleanCwd = cwd?.trim()?.trim('/')?.takeIf { it.isNotEmpty() } ?: return target.workingDir to target.projectRelativePath
+        if (cleanCwd.contains("..")) return null
+        val resolvedHost = runCatching { File(target.workingDir, cleanCwd).canonicalFile }.getOrNull() ?: return null
+        val baseCanonical = runCatching { target.workspaceRootDir.canonicalFile }.getOrNull() ?: return null
+        if (resolvedHost.path != baseCanonical.path && !resolvedHost.path.startsWith(baseCanonical.path + File.separator)) {
+            return null
+        }
+        val rel = runCatching {
+            val r = resolvedHost.relativeTo(baseCanonical).path.replace('\\', '/')
+            if (r == "." || r.startsWith("..")) "" else r
+        }.getOrDefault("")
+        return resolvedHost to rel
+    }
+
+    override suspend fun runGitInDir(
+        args: List<String>,
+        cwd: String?,
+        askPassToken: String?,
+        timeoutMillis: Long
     ): GitExecResult = withContext(Dispatchers.IO) {
         val target = resolveActiveWorkspaceTarget(context, workspaceRepository, rootOverride)
             ?: return@withContext GitExecResult(
@@ -150,6 +314,14 @@ class WorkspaceGitExecutor(
                 stdout = "",
                 stderr = "No workspace is bound to this session."
             )
+
+        val resolvedPair = resolveEffectiveCwd(target, cwd)
+            ?: return@withContext GitExecResult(
+                exitCode = 1,
+                stdout = "",
+                stderr = "Invalid git working directory '$cwd' outside workspace."
+            )
+        val (effectiveHostDir, effectiveProotRel) = resolvedPair
 
         val repo = workspaceRepository
         if (repo != null && rootOverride == null) {
@@ -163,6 +335,7 @@ class WorkspaceGitExecutor(
                 if (manager.hasRootfs(ws.root)) {
                     val safeArgs = listOf("-c", "safe.directory=*", "-c", "gc.auto=0", "-c", "maintenance.auto=false") + args
                     val cleanToken = askPassToken?.takeIf { it.isNotBlank() }
+                    cleanToken?.let { SecretRedactor.registerRuntimeSecret(it) }
                     var hostAskPassFile: File? = null
                     try {
                         val command = if (cleanToken != null) {
@@ -185,7 +358,7 @@ class WorkspaceGitExecutor(
                         var res = repo.executeCommand(
                             id = ws.id,
                             command = command,
-                            cwd = target.projectRelativePath,
+                            cwd = effectiveProotRel,
                             timeoutMillis = timeoutMillis
                         )
 
@@ -194,7 +367,7 @@ class WorkspaceGitExecutor(
                                 res = repo.executeCommand(
                                     id = ws.id,
                                     command = command,
-                                    cwd = target.projectRelativePath,
+                                    cwd = effectiveProotRel,
                                     timeoutMillis = timeoutMillis
                                 )
                             }
@@ -207,7 +380,7 @@ class WorkspaceGitExecutor(
                                 val retried = repo.executeCommand(
                                     id = ws.id,
                                     command = command,
-                                    cwd = target.projectRelativePath,
+                                    cwd = effectiveProotRel,
                                     timeoutMillis = timeoutMillis
                                 )
                                 res = retried
@@ -226,6 +399,8 @@ class WorkspaceGitExecutor(
                         runCatching { hostAskPassFile?.delete() }
                     }
                 } else {
+                    val jgitRes = runJGitFallback(effectiveHostDir, args, askPassToken)
+                    if (jgitRes != null) return@withContext jgitRes
                     return@withContext GitExecResult(
                         exitCode = 127,
                         stdout = "",
@@ -235,17 +410,77 @@ class WorkspaceGitExecutor(
             }
         }
 
-        var hostRes = runHostGit(target.workingDir, args, askPassToken, timeoutMillis)
+        var hostRes = runHostGit(effectiveHostDir, args, askPassToken, timeoutMillis)
         for (backoffMs in longArrayOf(200L, 400L, 800L)) {
             val lockErr = hostRes.combinedOutput
             if (!hostRes.ok && (lockErr.contains("index.lock", ignoreCase = true) || lockErr.contains("Another git process", ignoreCase = true))) {
                 delay(backoffMs)
-                hostRes = runHostGit(target.workingDir, args, askPassToken, timeoutMillis)
+                hostRes = runHostGit(effectiveHostDir, args, askPassToken, timeoutMillis)
             } else {
                 break
             }
         }
         hostRes
+    }
+
+    private suspend fun runJGitFallback(
+        repoDir: File,
+        args: List<String>,
+        askPassToken: String?
+    ): GitExecResult? {
+        val gitDir = File(repoDir, ".git")
+        val sub = args.firstOrNull() ?: return null
+        if (!gitDir.exists() && sub != "clone") return null
+        return when (sub) {
+            "symbolic-ref" -> {
+                val snap = com.bit.workspace.JGitWorkspaceClient.status(repoDir)
+                if (snap.isRepo && snap.branch.isNotBlank() && snap.branch != "HEAD") {
+                    GitExecResult(0, snap.branch + "\n")
+                } else {
+                    GitExecResult(1, "", "fatal: ref HEAD is not a symbolic ref")
+                }
+            }
+            "config" -> {
+                val key = args.lastOrNull().orEmpty()
+                val snap = com.bit.workspace.JGitWorkspaceClient.status(repoDir)
+                if (key.startsWith("remote.") && key.endsWith(".url")) {
+                    val rName = key.removePrefix("remote.").removeSuffix(".url")
+                    val url = snap.remotes.firstOrNull { it.first == rName }?.second
+                    if (!url.isNullOrBlank()) GitExecResult(0, url + "\n") else GitExecResult(1, "")
+                } else if (key.startsWith("branch.") && key.endsWith(".merge")) {
+                    if (snap.aheadCount > 0 || snap.behindCount > 0) {
+                        GitExecResult(0, "refs/heads/${snap.branch}\n")
+                    } else GitExecResult(1, "")
+                } else null
+            }
+            "push" -> {
+                val nonFlags = args.drop(1).filterNot { it.startsWith("-") }
+                val remote = nonFlags.getOrNull(0) ?: "origin"
+                val branch = nonFlags.getOrNull(1)
+                val res = com.bit.workspace.JGitWorkspaceClient.push(repoDir, askPassToken, remote = remote, branch = branch)
+                res.fold(
+                    onSuccess = { GitExecResult(0, "$it\n") },
+                    onFailure = { GitExecResult(1, "", SecretRedactor.redact(it.message ?: "JGit push failed")) }
+                )
+            }
+            "pull" -> {
+                val res = com.bit.workspace.JGitWorkspaceClient.pull(repoDir, askPassToken)
+                res.fold(
+                    onSuccess = { GitExecResult(0, "$it\n") },
+                    onFailure = { GitExecResult(1, "", SecretRedactor.redact(it.message ?: "JGit pull failed")) }
+                )
+            }
+            "status" -> {
+                val snap = com.bit.workspace.JGitWorkspaceClient.status(repoDir)
+                val lines = buildList {
+                    add("## ${snap.branch}")
+                    snap.staged.forEach { add("${it.badge.code}  ${it.relPath}") }
+                    snap.unstaged.forEach { add(" ${it.badge.code} ${it.relPath}") }
+                }
+                GitExecResult(0, lines.joinToString("\n"))
+            }
+            else -> null
+        }
     }
 
     override suspend fun runShellProbe(
@@ -319,6 +554,7 @@ class WorkspaceGitExecutor(
             pb.environment()["PAGER"] = "cat"
             pb.environment()["GIT_TERMINAL_PROMPT"] = "0"
             if (!askPassToken.isNullOrBlank()) {
+                SecretRedactor.registerRuntimeSecret(askPassToken)
                 val tmp = File.createTempFile("bit_askpass_", ".sh")
                 tmp.writeText(buildAskPassScript(askPassToken))
                 tmp.setExecutable(true, true)
@@ -343,13 +579,7 @@ class WorkspaceGitExecutor(
         }
     }
 
-    private fun buildAskPassScript(token: String): String = buildString {
-        appendLine("#!/bin/sh")
-        appendLine("case \"\$1\" in")
-        appendLine("  *Username*|*username*) echo 'x-access-token' ;;")
-        appendLine("  *) printf '%s\\n' ${token.shellQuote()} ;;")
-        appendLine("esac")
-    }
+    private fun buildAskPassScript(token: String): String = ShellGitAuthInjector.buildAskPassScriptText(token)
 }
 
 internal fun gitHubFailureHint(code: Int, output: String): String {

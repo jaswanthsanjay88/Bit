@@ -228,6 +228,7 @@ internal fun BottomBar(
     onWorkspaceClick: () -> Unit = {},
     onOpenProjectPicker: () -> Unit = {},
     onOpenSkillsClick: () -> Unit = {},
+    onOpenMemoryClick: () -> Unit = {},
     liquidState: LiquidState? = null,
     backdrop: com.kyant.backdrop.Backdrop? = null
 ) {
@@ -477,23 +478,6 @@ internal fun BottomBar(
         onMaxRoundsChange = { pluginViewModel.setMaxRounds(it) }
     )
 
-    // Memory Overlay
-    MemoryOverlayBottomSheet(
-        show = showMemoryOverlay,
-        isMemoryEnabled = isMemoryEnabled,
-        documents = memoryDocuments,
-        facts = memoryFacts,
-        vaultStats = vaultStats,
-        memoryResults = memoryResults,
-        memoryEntryCount = memoryEntryCount,
-        onDismiss = { memoryViewModel.dismissMemoryOverlay() },
-        onMemoryEnabledChange = { memoryViewModel.setMemoryEnabled(it) },
-        onAddFact = { memoryViewModel.addFact(it) },
-        onUploadDocument = { fileLauncher.launch(arrayOf("*/*")) },
-        onDeleteNote = { memoryViewModel.deleteNote(it) },
-        onRefreshStats = { memoryViewModel.refreshStats() }
-    )
-
     // Model attachment capabilities
     val hasAnyModel = isTextModelLoaded || isImageModelLoaded || isVlmLoaded
 
@@ -570,8 +554,8 @@ internal fun BottomBar(
         onWebSearchToggle = { pluginViewModel.toggleWebSearch(it) },
         isMemoryEnabled = isMemoryEnabled,
         onMemoryClick = {
-            memoryViewModel.toggleMemoryOverlay()
             showAttachmentSheet = false
+            onOpenMemoryClick()
         },
         isRagEnabled = isRagEnabledForChat,
         onRagClick = {

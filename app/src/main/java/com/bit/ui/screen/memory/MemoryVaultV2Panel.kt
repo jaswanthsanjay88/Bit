@@ -200,6 +200,7 @@ fun MemoryVaultV2Panel(
             onCreate = { path, title, body ->
                 onSaveFile(path, body, title, null)
                 showCreateFileDialog = false
+                inspectingFilePath = path
             }
         )
     }
@@ -723,14 +724,24 @@ internal fun MemoryV2FileDetailDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
-                        value = draftBody,
-                        onValueChange = { draftBody = it },
-                        label = { Text("Markdown content") },
-                        minLines = 5,
-                        maxLines = 10,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = scheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 160.dp)
+                    ) {
+                        MarkwonNoteEditor(
+                            initialMarkdown = draftBody,
+                            onTextChanged = { text, _ -> draftBody = text },
+                            onViewCreated = {},
+                            textColor = scheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 160.dp)
+                                .padding(10.dp)
+                        )
+                    }
                 } else if (showMarkdownSource) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -838,13 +849,17 @@ internal fun MemoryV2CreateFileDialog(
 ) {
     var category by remember { mutableStateOf(MemoryVaultCategory.TOPICS) }
     var name by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New memory file") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Choose a memory category. Opens directly in the Markdown editor.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -867,31 +882,23 @@ internal fun MemoryV2CreateFileDialog(
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
-                        label = { Text("Topic or file name") },
+                        label = { Text("Topic or file name (e.g. auth_rewrite)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                OutlinedTextField(
-                    value = body,
-                    onValueChange = { body = it },
-                    label = { Text("Facts or notes (short factual statements, one per line)") },
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         },
         confirmButton = {
             Button(
-                enabled = body.isNotBlank(),
+                enabled = category.singletonFile != null || name.isNotBlank(),
                 onClick = {
-                    val path = category.singletonFile ?: "${category.folderPrefix}${name.ifBlank { "note" }}.md"
+                    val path = category.singletonFile ?: "${category.folderPrefix}${name.trim().ifBlank { "note" }}.md"
                     val title = category.singletonFile?.removeSuffix(".md")?.replaceFirstChar { it.uppercaseChar() }
-                        ?: name.ifBlank { "Memory Note" }
-                    onCreate(path, title, body)
+                        ?: name.trim().ifBlank { "Memory Note" }
+                    onCreate(path, title, "- [stated] ")
                 }
-            ) { Text("Create") }
+            ) { Text("Open MD Editor") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }

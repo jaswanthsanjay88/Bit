@@ -36,63 +36,97 @@ object MemoryContextBuilder {
         isIncognito: Boolean,
         projectId: String?,
         optOutProjectIds: Set<String>,
-        isSmallModelWithoutTools: Boolean
+        isSmallModelWithoutTools: Boolean,
+        isLocalModel: Boolean = isSmallModelWithoutTools
     ): String? {
         if (!memoryEnabled || isIncognito) return null
         if (!projectId.isNullOrBlank() && projectId in optOutProjectIds) return null
 
         val profile = memoryService.readFile("profile.md")
+            ?: memoryService.readFile("${MemoryService.GLOBAL_SCOPE}/user_profile.md")
         val prefs = memoryService.readFile("preferences.md")
+            ?: memoryService.readFile("${MemoryService.GLOBAL_SCOPE}/feedback_preferences.md")
         val allNonSingleton = memoryService.listFiles(includeSensitive = false)
-            .filterNot { it.relativePath == "profile.md" || it.relativePath == "preferences.md" }
+            .filterNot {
+                it.relativePath == "profile.md" ||
+                    it.relativePath == "preferences.md" ||
+                    it.relativePath == "${MemoryService.GLOBAL_SCOPE}/user_profile.md" ||
+                    it.relativePath == "${MemoryService.GLOBAL_SCOPE}/feedback_preferences.md"
+            }
+
+        val maxLines = if (isLocalModel) MemoryService.LOCAL_INDEX_MAX_LINES else MemoryService.MAX_INDEX_LINES
+        val maxBytes = if (isLocalModel) MemoryService.LOCAL_INDEX_MAX_BYTES else MemoryService.MAX_INDEX_BYTES
+
+        val globalIndexMd = memoryService.readScopedIndexMarkdown(
+            scope = MemoryService.GLOBAL_SCOPE,
+            maxLines = maxLines,
+            maxBytes = maxBytes
+        )
+        val projectIndexMd = if (!projectId.isNullOrBlank()) {
+            memoryService.readScopedIndexMarkdown(
+                scope = "${MemoryService.PROJECTS_SCOPE}/$projectId",
+                maxLines = maxLines,
+                maxBytes = maxBytes
+            )
+        } else ""
 
         val greeting = isSimpleGreeting(userQuery)
-        val hasAnyMemory = profile != null || prefs != null || allNonSingleton.isNotEmpty()
+        val hasAnyMemory = profile != null || prefs != null || allNonSingleton.isNotEmpty() ||
+            globalIndexMd.isNotBlank() || projectIndexMd.isNotBlank()
         if (!hasAnyMemory && greeting) return null
 
         return buildString {
             if (profile != null && profile.body.isNotBlank()) {
-                appendLine("### User Profile (profile.md)")
-                appendLine(profile.body.trim().take(1200))
+                appendLine("### User Profile")
+                appendLine(profile.body.trim().take(if (isLocalModel) 600 else 1200))
                 appendLine()
             }
             if (prefs != null && prefs.body.isNotBlank()) {
-                appendLine("### Preferences (preferences.md)")
-                appendLine(prefs.body.trim().take(1200))
+                appendLine("### Preferences")
+                appendLine(prefs.body.trim().take(if (isLocalModel) 600 else 1200))
                 appendLine()
             }
 
-            if (!greeting && allNonSingleton.isNotEmpty()) {
-                if (isSmallModelWithoutTools) {
-                    val topFiles = DeterministicMemoryRetriever.selectTop(
-                        files = allNonSingleton,
-                        query = userQuery,
-                        maxCount = SMALL_MODEL_MAX_FILES
-                    )
-                    if (topFiles.isNotEmpty()) {
-                        appendLine("### Retrieved Memory Notes")
-                        topFiles.forEach { file ->
-                            appendLine("#### ${file.relativePath} (${file.frontmatter.title})")
-                            appendLine(file.body.trim().take(480))
+            if (!greeting) {
+                if (globalIndexMd.isNotBlank()) {
+                    appendLine("### Global Memory Index (/memories/global/MEMORY.md)")
+                    appendLine(globalIndexMd.trimEnd())
+                    appendLine()
+                }
+                if (projectIndexMd.isNotBlank()) {
+                    appendLine("### Project Memory Index (/memories/projects/$projectId/MEMORY.md)")
+                    appendLine(projectIndexMd.trimEnd())
+                    appendLine()
+                }
+
+                if (allNonSingleton.isNotEmpty() && globalIndexMd.isBlank() && projectIndexMd.isBlank()) {
+                    if (isSmallModelWithoutTools) {
+                        val topFiles = DeterministicMemoryRetriever.selectTop(
+                            files = allNonSingleton,
+                            query = userQuery,
+                            maxCount = SMALL_MODEL_MAX_FILES
+                        )
+                        if (topFiles.isNotEmpty()) {
+                            appendLine("### Retrieved Memory Notes")
+                            topFiles.forEach { file ->
+                                appendLine("#### ${file.relativePath} (${file.frontmatter.title})")
+                                appendLine(file.body.trim().take(480))
+                                appendLine()
+                            }
+                        }
+                    } else {
+                        val listing = buildBoundedListing(allNonSingleton, userQuery)
+                        if (listing.isNotBlank()) {
+                            appendLine("### MEMORY.md Index")
+                            appendLine(listing)
                             appendLine()
                         }
-                    }
-                } else {
-                    val listing = buildBoundedListing(allNonSingleton, userQuery)
-                    if (listing.isNotBlank()) {
-                        appendLine("### MEMORY.md Index")
-                        appendLine(listing)
-                        appendLine()
                     }
                 }
             }
 
             if (!isSmallModelWithoutTools) {
-                appendLine("### Memory Tools Rules")
-                appendLine("- Call memory_read/memory_list when user history, preferences, or prior decisions matter.")
-                appendLine("- Store durable facts with memory_append or memory_write using `[stated]` for user-explicit facts.")
-                appendLine("- Never save passwords, tokens, PINs, OTPs, payment cards, or government IDs.")
-                append("- Never mention memory tool calls or saving inside your reply text.")
+                appendLine(PromptPipeline.MEMORY_RULES_PROMPT)
             }
         }.trim().takeIf { it.isNotBlank() }
     }
@@ -105,9 +139,16 @@ object MemoryContextBuilder {
         val ranked = DeterministicMemoryRetriever.rankFiles(files, query)
         val sb = StringBuilder()
         for (file in ranked) {
-            val hook = file.frontmatter.description.replace('\n', ' ').take(60)
-            val suffix = if (hook.isNotBlank()) " — $hook" else ""
-            val line = "- [${file.frontmatter.title}](${file.relativePath})$suffix [v:${file.versionToken.take(6)}]\n"
+            val prefix = "- [${file.frontmatter.title}](${file.relativePath})"
+            val verTag = " [v:${file.versionToken.take(6)}]"
+            val hook = file.frontmatter.description.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+            val maxHook = (MemoryService.MAX_INDEX_LINE_CHARS - prefix.length - verTag.length - 3).coerceAtLeast(0)
+            val suffix = if (hook.isNotBlank() && maxHook >= 8) " — ${hook.take(maxHook)}" else ""
+            val line = "$prefix$suffix$verTag\n".let {
+                if (it.length - 1 > MemoryService.MAX_INDEX_LINE_CHARS) {
+                    it.take(MemoryService.MAX_INDEX_LINE_CHARS) + "\n"
+                } else it
+            }
             val candidate = sb.toString() + line
             if (PromptPipeline.estimateTokens(candidate) > tokenCap || candidate.length > LISTING_CHAR_CAP) {
                 break

@@ -337,7 +337,7 @@ object CapabilityIntentRouter {
                 }.getOrNull()
             }
             if (!ghState.isNullOrBlank()) {
-                appendLine("- **GitHub Account**: Connected as `@$ghState` (available across all chats via `doctor`, `github_api`, `github_search`, `github_file`, `github_create_pull_request`, `git_push`, `git_pull`)")
+                appendLine("- **GitHub Account**: Connected as `@$ghState` (available across all chats via `doctor`, `github_api`, `github_search`, `github_file`, `github_create_repo`, `github_create_pull_request`, `git_commit`, `git_push`, `git_pull`, and authenticated `git` commands in `shell`)")
             } else {
                 appendLine("- **GitHub Account**: Not connected (connect in **Settings > GitHub integration**)")
             }
@@ -615,7 +615,9 @@ object CapabilityIntentRouter {
             )
             val githubHighPriority = setOf(
                 "doctor", "github_api", "github_search", "github_file",
-                "github_create_pull_request", "git_status", "git_push", "git_pull"
+                "github_create_repo", "github_create_pull_request",
+                "git_status", "git_diff", "git_log", "git_show", "git_branch",
+                "git_commit", "git_push", "git_pull", "git_checkout", "git_branch_manage"
             )
             val secondaryLegacyAliases = setOf(
                 "create_memory", "update_memory", "delete_memory", "query_memory",
@@ -667,7 +669,7 @@ object CapabilityIntentRouter {
     private val NETWORK_DEPENDENT_TOOLS = setOf(
         "search_web", "web_search", "fetch_page", "web_fetch", "scrape_web",
         "http_request", "browser_open_external",
-        "github_api", "github_search", "github_file", "github_create_pull_request",
+        "github_api", "github_search", "github_file", "github_create_repo", "github_create_pull_request",
         "git_push", "git_pull", "git_fetch", "git_clone"
     )
 

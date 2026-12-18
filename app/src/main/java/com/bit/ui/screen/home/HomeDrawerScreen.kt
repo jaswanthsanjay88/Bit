@@ -157,6 +157,7 @@ fun HomeDrawerScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val appSettings = remember(context) { com.bit.data.AppSettingsDataStore(context.applicationContext) }
     val profileName by appSettings.profileName.collectAsStateWithLifecycle(initialValue = "")
+    val dreamBadgeVisible by appSettings.dreamBadgeVisible.collectAsStateWithLifecycle(initialValue = false)
     val rateLimit by com.bit.api.free.KiloRateLimitTracker.rateLimitState.collectAsStateWithLifecycle()
     val activeRunChatIds by com.bit.agent.run.AgentRunManager.getInstance(context).activeRunChatIds.collectAsStateWithLifecycle()
     val unreadFinishedChatIds by com.bit.agent.run.AgentRunManager.getInstance(context).unreadFinishedChatIds.collectAsStateWithLifecycle()
@@ -517,7 +518,8 @@ fun HomeDrawerScreen(
         onSettingsClick = {
             haptics.pop()
             onSettingsClick()
-        }
+        },
+        showMemoryBadge = dreamBadgeVisible
     )
 }
 
@@ -572,6 +574,7 @@ internal fun HomeDrawerContent(
     onVaultManagerClick: () -> Unit = {},
     onStoreClick: () -> Unit = {},
     onSettingsClick: () -> Unit = {},
+    showMemoryBadge: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -883,6 +886,7 @@ internal fun HomeDrawerContent(
                         label = "Memory",
                         icon = TnIcons.Brain,
                         onClick = onVaultManagerClick,
+                        showBadge = showMemoryBadge,
                         modifier = Modifier.weight(1f)
                     )
                     DrawerToolButton(
@@ -1011,6 +1015,7 @@ private fun DrawerToolButton(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit,
+    showBadge: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -1026,12 +1031,22 @@ private fun DrawerToolButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            modifier = Modifier.size(20.dp),
-            tint = scheme.onSurfaceVariant
-        )
+        Box {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = scheme.onSurfaceVariant
+            )
+            if (showBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(7.dp)
+                        .background(scheme.primary, CircleShape)
+                )
+            }
+        }
         Text(
             text = label,
             style = singleLineUiStyle(

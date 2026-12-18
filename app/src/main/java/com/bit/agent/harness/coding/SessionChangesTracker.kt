@@ -115,6 +115,14 @@ object SessionChangesTracker {
             isDeleted = isDeleted,
             isDirectory = isDirectory
         )
+        ProjectMemoryFileUpdater.recordProjectEdit(
+            projectRoot = rootDirCanonical,
+            relPath = relPath,
+            added = added,
+            removed = removed,
+            isNew = isNew,
+            isDeleted = isDeleted
+        )
     }
 
     fun getChangesForSession(sessionId: String): List<SessionFileChange> {

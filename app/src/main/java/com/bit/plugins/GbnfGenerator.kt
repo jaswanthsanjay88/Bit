@@ -56,6 +56,7 @@ object GbnfGenerator {
                     "integer", "int" -> customRules.add("$ruleName ::= integer")
                     "number", "float", "double" -> customRules.add("$ruleName ::= number")
                     "boolean", "bool" -> customRules.add("$ruleName ::= boolean")
+                    "array" -> customRules.add("$ruleName ::= int-array")
                     else -> customRules.add("$ruleName ::= string")
                 }
             }
@@ -75,6 +76,7 @@ object GbnfGenerator {
         builder.append("""
             string ::= "\"" ([^"\\\] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4}))* "\""
             integer ::= "-"? [0-9]+
+            int-array ::= "[" ws (integer ("," ws integer)*)? ws "]"
             number ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
             boolean ::= "true" | "false"
             ws ::= [ \t\n]*
@@ -82,6 +84,21 @@ object GbnfGenerator {
 
         return builder.toString()
     }
+
+    /**
+     * Dedicated GBNF grammar constraining local GGUF models to valid `/memories` `memory` tool calls.
+     */
+    fun generateMemoryToolGrammar(): String = """
+        root ::= "<tool_call>" ws "{" ws "\"name\"" ws ":" ws "\"memory\"" ws "," ws "\"arguments\"" ws ":" ws arguments ws "}" ws "</tool_call>"
+        arguments ::= "{" ws (pair ("," ws pair)*)? ws "}"
+        pair ::= "\"command\"" ws ":" ws cmd-val | "\"path\"" ws ":" ws string | "\"old_path\"" ws ":" ws string | "\"new_path\"" ws ":" ws string | "\"file_text\"" ws ":" ws string | "\"old_str\"" ws ":" ws string | "\"new_str\"" ws ":" ws string | "\"insert_line\"" ws ":" ws integer | "\"view_range\"" ws ":" ws int-array | "\"type\"" ws ":" ws type-val | "\"description\"" ws ":" ws string
+        cmd-val ::= "\"view\"" | "\"create\"" | "\"str_replace\"" | "\"insert\"" | "\"delete\"" | "\"rename\""
+        type-val ::= "\"user\"" | "\"feedback\"" | "\"project\"" | "\"reference\""
+        string ::= "\"" ([^"\\\] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4}))* "\""
+        integer ::= "-"? [0-9]+
+        int-array ::= "[" ws (integer ("," ws integer)*)? ws "]"
+        ws ::= [ \t\n]*
+    """.trimIndent()
 
     /**
      * Generates GBNF grammar strictly constrained to active mode and tier tools.

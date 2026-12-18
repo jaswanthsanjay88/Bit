@@ -57,6 +57,32 @@ class MemoryVaultViewModel @Inject constructor(
     val showRememberedActivity: StateFlow<Boolean> = appSettingsDataStore.showRememberedActivity.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), true
     )
+    val lastDreamAtMs: StateFlow<Long> = appSettingsDataStore.lastDreamAtMs.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), 0L
+    )
+    val dreamSessionsSinceLast: StateFlow<Int> = appSettingsDataStore.dreamSessionsSinceLast.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), 0
+    )
+    val lastDreamSummary: StateFlow<String?> = appSettingsDataStore.lastDreamSummary.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), null
+    )
+    val dreamEnabled: StateFlow<Boolean> = appSettingsDataStore.dreamEnabled.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), false
+    )
+    val dreamConsentAccepted: StateFlow<Boolean> = appSettingsDataStore.dreamConsentAccepted.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), false
+    )
+    val dreamBadgeVisible: StateFlow<Boolean> = appSettingsDataStore.dreamBadgeVisible.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), false
+    )
+    val lastDreamRunRecord: StateFlow<com.bit.memory.v2.DreamRunRecord?> = appSettingsDataStore.lastDreamRunRecord.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), null
+    )
+    private val _isDreaming = MutableStateFlow(false)
+    val isDreaming: StateFlow<Boolean> = _isDreaming.asStateFlow()
+
+    val memoryChangesFlow: kotlinx.coroutines.flow.SharedFlow<com.bit.memory.v2.MemoryChangeRecord>
+        get() = memoryService.changes
 
     private val _v2Files = MutableStateFlow<List<com.bit.memory.v2.MemoryVaultFile>>(emptyList())
     val v2Files: StateFlow<List<com.bit.memory.v2.MemoryVaultFile>> = _v2Files.asStateFlow()
@@ -292,6 +318,122 @@ class MemoryVaultViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             val idx = memoryService.rebuildDerivedIndex()
             _v2StatusMessage.value = "Rebuilt derived index (${idx.fileCount} files)"
+            refreshV2State()
+        }
+    }
+
+    fun clearDreamBadge() {
+        viewModelScope.launch { appSettingsDataStore.setDreamBadgeVisible(false) }
+    }
+
+    fun readFileDirect(relativePath: String): com.bit.memory.v2.MemoryVaultFile? =
+        memoryService.readFile(relativePath)
+
+    suspend fun createFileFromEditor(
+        scope: String,
+        fileName: String,
+        type: String,
+        title: String,
+        description: String,
+        bodyContent: String
+    ): com.bit.memory.v2.MemoryWriteOutcome {
+        val rawPath = "${scope.trim('/')}/${fileName.trim()}"
+        val outcome = memoryService.createNewFile(
+            rawPath = rawPath,
+            content = bodyContent,
+            title = title,
+            description = description,
+            type = type,
+            activeProjectId = scope.removePrefix("${com.bit.memory.v2.MemoryService.PROJECTS_SCOPE}/")
+                .takeIf { scope.startsWith("${com.bit.memory.v2.MemoryService.PROJECTS_SCOPE}/") },
+            isUserManualEdit = true,
+            requireScopeCheck = false
+        )
+        refreshV2State()
+        return outcome
+    }
+
+    suspend fun saveFileFromEditor(
+        relativePath: String,
+        bodyContent: String,
+        title: String?,
+        description: String? = null,
+        expectedVersion: String? = null
+    ): com.bit.memory.v2.MemoryWriteOutcome {
+        val outcome = memoryService.writeFile(
+            relativePath = relativePath,
+            bodyContent = bodyContent,
+            title = title,
+            description = description,
+            expectedVersion = expectedVersion,
+            isUserManualEdit = true
+        )
+        refreshV2State()
+        return outcome
+    }
+
+    suspend fun renameFileFromEditor(
+        oldPath: String,
+        newNameOrPath: String
+    ): com.bit.memory.v2.MemoryWriteOutcome {
+        val outcome = memoryService.renameFile(
+            oldRawPath = oldPath,
+            newRawPath = newNameOrPath,
+            isUserManualEdit = true,
+            requireScopeCheck = false
+        )
+        refreshV2State()
+        return outcome
+    }
+
+    fun runAutoDreamNow(projectRoot: File? = null) {
+        if (_isDreaming.value) return
+        if (!dreamEnabled.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isDreaming.value = true
+            try {
+                val resolvedRoot = projectRoot ?: runCatching {
+                    com.bit.workspace.WorkspacePaths.root(context)
+                }.getOrNull()
+                val report = com.bit.memory.v2.AutoDreamManager.runStagedDream(
+                    memoryService = memoryService,
+                    projectRoot = resolvedRoot
+                )
+                val rec = com.bit.memory.v2.DreamRunRecord(
+                    runId = report.runId,
+                    ranAtMs = report.ranAtMs,
+                    status = report.status,
+                    changedFiles = report.changedFiles,
+                    tokensUsed = report.tokensUsed,
+                    backupPath = report.backupPath,
+                    error = report.error,
+                    summary = report.summary,
+                    fileHashesAfterRun = report.fileHashesAfterRun,
+                    canUndo = report.status == "completed" && !report.backupPath.isNullOrBlank()
+                )
+                appSettingsDataStore.saveDreamRunRecord(rec, isAutomatic = false)
+                _v2StatusMessage.value = report.summary
+                refreshV2State()
+            } catch (e: Exception) {
+                Log.e(TAG, "Auto dream failed", e)
+                _v2StatusMessage.value = "Dream consolidation failed: ${e.message}"
+            } finally {
+                _isDreaming.value = false
+            }
+        }
+    }
+
+    fun undoLastDream() {
+        val record = lastDreamRunRecord.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = com.bit.memory.v2.AutoDreamManager.undoLastDream(memoryService, record)
+            if (res.success) {
+                appSettingsDataStore.saveDreamRunRecord(
+                    record.copy(canUndo = false, status = "undone", summary = res.message),
+                    isAutomatic = false
+                )
+            }
+            _v2StatusMessage.value = res.message
             refreshV2State()
         }
     }

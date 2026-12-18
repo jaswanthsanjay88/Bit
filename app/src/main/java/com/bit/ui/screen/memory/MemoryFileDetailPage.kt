@@ -9,6 +9,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -142,6 +144,7 @@ internal fun formatMemoryUpdatedDate(timestampMs: Long): String {
 internal fun MemoryFileDetailPage(
     file: MemoryVaultFile,
     allChanges: List<MemoryChangeRecord>,
+    initialEditMode: Boolean = false,
     onBack: () -> Unit,
     onSave: (body: String, title: String) -> Unit,
     onAppendLine: (line: String, stated: Boolean) -> Unit,
@@ -157,7 +160,7 @@ internal fun MemoryFileDetailPage(
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var isEditMode by remember(file.relativePath) { mutableStateOf(false) }
+    var isEditMode by remember(file.relativePath, initialEditMode) { mutableStateOf(initialEditMode) }
     var showOverflow by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showRawMarkdownSheet by remember { mutableStateOf(false) }
@@ -165,7 +168,9 @@ internal fun MemoryFileDetailPage(
     var inspectingFact by remember { mutableStateOf<MemoryLineEntry?>(null) }
     var editingFact by remember { mutableStateOf<MemoryLineEntry?>(null) }
     var editingFactText by remember { mutableStateOf("") }
-    var draftTitle by remember(file.versionToken) { mutableStateOf(humanizeMemoryTitle(file)) }
+    var draftTitle by remember(file.relativePath, file.versionToken) { mutableStateOf(humanizeMemoryTitle(file)) }
+    var draftMarkdown by remember(file.relativePath, file.versionToken) { mutableStateOf(file.body) }
+    var mdEditText by remember { mutableStateOf<android.widget.EditText?>(null) }
     var newFactDraft by remember { mutableStateOf("") }
 
     val exportMdLauncher = rememberLauncherForActivityResult(
@@ -294,10 +299,64 @@ internal fun MemoryFileDetailPage(
                 }
             }
 
-            if (facts.isEmpty()) {
+            if (isEditMode) {
+                item(key = "markdown_editor_surface") {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = scheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 320.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    "+ Stated" to "\n- [stated] ",
+                                    "## Section" to "\n## ",
+                                    "- [ ] Task" to "\n- [ ] ",
+                                    "[[Link]]" to "[[topic]]"
+                                ).forEach { (label, snippet) ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            val et = mdEditText
+                                            if (et != null) {
+                                                val start = et.selectionStart.coerceAtLeast(0)
+                                                et.text?.insert(start, snippet)
+                                            } else {
+                                                draftMarkdown = (draftMarkdown + snippet)
+                                            }
+                                        },
+                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                            MarkwonNoteEditor(
+                                initialMarkdown = draftMarkdown,
+                                onTextChanged = { updatedText, _ -> draftMarkdown = updatedText },
+                                onViewCreated = { mdEditText = it },
+                                textColor = scheme.onSurface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 260.dp)
+                            )
+                        }
+                    }
+                }
+            } else if (facts.isEmpty()) {
                 item(key = "empty_facts") {
                     Text(
-                        text = if (isEditMode) "Add a fact below to save it here." else "No saved facts in this memory file yet.",
+                        text = "No saved facts in this memory file yet. Tap Edit to open the Markdown editor.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = scheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 16.dp)
@@ -309,103 +368,38 @@ internal fun MemoryFileDetailPage(
                     key = { index, entry -> "${entry.lineIndex}-${entry.text.hashCode()}-$index" }
                 ) { idx, entry ->
                     val displayFact = cleanFactBulletText(entry.text)
-                    if (isEditMode) {
-                        val dismissState = rememberSwipeToDismissBoxState()
-                        LaunchedEffect(dismissState.currentValue) {
-                            if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
-                                onDeleteLine(entry.text)
-                                val recentUndo = allChanges.firstOrNull { it.relativePath == file.relativePath && !it.undone }
-                                val res = snackbarHostState.showSnackbar(
-                                    message = "Fact removed",
-                                    actionLabel = if (recentUndo != null) "Undo" else null
-                                )
-                                if (res == SnackbarResult.ActionPerformed && recentUndo != null) {
-                                    onUndoChange(recentUndo.id)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .combinedClickable(
+                                onClick = {
+                                    haptics.selection()
+                                    draftMarkdown = file.body
+                                    isEditMode = true
+                                },
+                                onLongClick = {
+                                    haptics.buildup()
+                                    inspectingFact = entry
                                 }
-                            }
-                        }
-                        SwipeToDismissBox(
-                            state = dismissState,
-                            enableDismissFromStartToEnd = false,
-                            backgroundContent = {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(scheme.errorContainer)
-                                        .padding(horizontal = 16.dp),
-                                    contentAlignment = Alignment.CenterEnd
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.DeleteOutline,
-                                        contentDescription = "Delete fact",
-                                        tint = scheme.onErrorContainer
-                                    )
-                                }
-                            }
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = scheme.surfaceContainerLow,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        editingFact = entry
-                                        editingFactText = displayFact
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Text(
-                                        text = "•",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = scheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = displayFact,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = scheme.onSurface,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .combinedClickable(
-                                    onClick = {},
-                                    onLongClick = {
-                                        haptics.buildup()
-                                        inspectingFact = entry
-                                    }
-                                )
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "•",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = scheme.onSurfaceVariant
                             )
-                            Text(
-                                text = displayFact,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = scheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "•",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = scheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = displayFact,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = scheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                    if (idx < facts.lastIndex && !isEditMode) {
+                    if (idx < facts.lastIndex) {
                         HorizontalDivider(
                             color = scheme.outlineVariant.copy(alpha = 0.22f),
                             modifier = Modifier.padding(top = 6.dp)
@@ -426,17 +420,25 @@ internal fun MemoryFileDetailPage(
                     if (isEditMode) {
                         FloatingGlassCircleButton(
                             icon = Icons.Outlined.Check,
-                            contentDescription = "Done editing",
+                            contentDescription = "Save markdown",
                             backdrop = detailBackdrop,
                             onClick = {
                                 val nextTitle = draftTitle.trim().ifBlank { humanizeMemoryTitle(file) }
-                                if (nextTitle != humanizeMemoryTitle(file)) {
-                                    onSave(file.body, nextTitle)
-                                }
+                                onSave(draftMarkdown, nextTitle)
                                 isEditMode = false
                             }
                         )
                     } else {
+                        FloatingGlassCircleButton(
+                            icon = TnIcons.Edit,
+                            contentDescription = "Edit in Markdown",
+                            backdrop = detailBackdrop,
+                            onClick = {
+                                draftMarkdown = file.body
+                                isEditMode = true
+                            }
+                        )
+                        Spacer(Modifier.width(4.dp))
                         FloatingGlassCircleButton(
                             icon = Icons.Outlined.DeleteOutline,
                             contentDescription = "Delete file",
@@ -489,52 +491,6 @@ internal fun MemoryFileDetailPage(
                     }
                 }
             )
-        }
-
-        // Edit mode pinned "+ Add fact" bar
-        if (isEditMode) {
-            Surface(
-                color = scheme.surfaceContainerHigh,
-                tonalElevation = 3.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = newFactDraft,
-                        onValueChange = { newFactDraft = it },
-                        placeholder = { Text("Add a fact...") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = {
-                            val clean = newFactDraft.trim()
-                            if (clean.isNotBlank()) {
-                                onAppendLine(clean, true)
-                                newFactDraft = ""
-                            }
-                        },
-                        enabled = newFactDraft.isNotBlank(),
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Add,
-                            contentDescription = "Add fact",
-                            tint = if (newFactDraft.isNotBlank()) scheme.primary else scheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
         }
 
         SnackbarHost(

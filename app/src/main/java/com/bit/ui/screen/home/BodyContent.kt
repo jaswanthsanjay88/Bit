@@ -394,13 +394,14 @@ fun BodyContent(
     val isAgentMode by chatViewModel.isAgentMode.collectAsStateWithLifecycle()
     val activityState by chatViewModel.activityState.collectAsStateWithLifecycle()
     val savedMemoryChanges by chatViewModel.lastTurnSavedMemoryChanges.collectAsStateWithLifecycle()
+    val recalledMemories by chatViewModel.lastTurnRecalledMemories.collectAsStateWithLifecycle()
     val showRememberedActivity by chatViewModel.showRememberedActivity.collectAsStateWithLifecycle()
     val completedQuestions by chatViewModel.completedQuestionSummaries.collectAsStateWithLifecycle()
     val activeQuestionBatch by chatViewModel.activeQuestionBatch.collectAsStateWithLifecycle()
     val isQuestionPanelCollapsed by chatViewModel.isQuestionPanelCollapsed.collectAsStateWithLifecycle()
     var reviewingQuestions by remember { mutableStateOf<com.bit.agent.harness.tools.AskUserCompletedSummary?>(null) }
     val memorySuggestion by chatViewModel.lowConfidenceMemorySuggestion.collectAsStateWithLifecycle()
-    var inspectingMemoryChanges by remember { mutableStateOf<List<com.bit.memory.v2.MemoryChangeRecord>>(emptyList()) }
+    val openMemoryEditor = com.bit.ui.screen.memory.LocalOpenMemoryEditor.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -923,6 +924,7 @@ fun BodyContent(
                 idx += 1 // bottom_spacer_$currentCid
                 if (!chatState.isGenerating && memorySuggestion != null) idx += 1
                 if (!chatState.isGenerating && showRememberedActivity && savedMemoryChanges.isNotEmpty()) idx += 1
+                if (!chatState.isGenerating && showRememberedActivity && recalledMemories.isNotEmpty()) idx += 1
                 if (completedQuestions.isNotEmpty()) idx += completedQuestions.size
                 if (activeQuestionBatch != null && isQuestionPanelCollapsed) idx += 1
                 if (isImageGenNav) idx += 1
@@ -1057,16 +1059,42 @@ fun BodyContent(
                     if (!chatState.isGenerating && showRememberedActivity && savedMemoryChanges.isNotEmpty()) {
                         item(key = "remembered-activity-${savedMemoryChanges.last().id}", contentType = "remembered_activity") {
                             val label = if (savedMemoryChanges.size == 1) {
-                                val cat = rememberedCategoryLabel(savedMemoryChanges.first().relativePath)
-                                "Remembered · $cat"
+                                "Saved 1 memory"
                             } else {
-                                "Remembered ${savedMemoryChanges.size} things"
+                                "Saved ${savedMemoryChanges.size} memories"
                             }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 20.dp, vertical = 2.dp)
-                                    .clickable { inspectingMemoryChanges = savedMemoryChanges }
+                                    .clickable { openMemoryEditor(savedMemoryChanges.last().relativePath) }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Normal),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    if (!chatState.isGenerating && showRememberedActivity && recalledMemories.isNotEmpty()) {
+                        item(key = "recalled-activity-${recalledMemories.last().timestampMs}", contentType = "recalled_activity") {
+                            val distinctPaths = recalledMemories.map { it.relativePath }.distinct()
+                            val label = if (distinctPaths.size == 1) {
+                                "Recalled 1 memory"
+                            } else {
+                                "Recalled ${distinctPaths.size} memories"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 2.dp)
+                                    .clickable { openMemoryEditor(distinctPaths.last()) }
                                     .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1593,71 +1621,6 @@ fun BodyContent(
             com.bit.ui.components.AskedQuestionsSummarySheet(
                 summary = summary,
                 onDismiss = { reviewingQuestions = null }
-            )
-        }
-
-        if (inspectingMemoryChanges.isNotEmpty()) {
-            AlertDialog(
-                onDismissRequest = { inspectingMemoryChanges = emptyList() },
-                title = {
-                    Text(
-                        if (inspectingMemoryChanges.size == 1) {
-                            "Remembered · ${rememberedCategoryLabel(inspectingMemoryChanges.first().relativePath)}"
-                        } else {
-                            "Remembered ${inspectingMemoryChanges.size} things"
-                        }
-                    )
-                },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        inspectingMemoryChanges.forEach { change ->
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = rememberedCategoryLabel(change.relativePath),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    TextButton(
-                                        onClick = {
-                                            chatViewModel.undoSavedMemoryChange(change.id)
-                                            inspectingMemoryChanges = inspectingMemoryChanges.filterNot { it.id == change.id }
-                                        }
-                                    ) {
-                                        Text("Undo", color = MaterialTheme.colorScheme.error)
-                                    }
-                                }
-                                Text(
-                                    text = change.summary,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                change.afterContent?.let { after ->
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh
-                                    ) {
-                                        Text(
-                                            text = after.substringAfter("---\n\n", after).trim().take(600),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(12.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { inspectingMemoryChanges = emptyList() }) {
-                        Text("Done")
-                    }
-                }
             )
         }
 

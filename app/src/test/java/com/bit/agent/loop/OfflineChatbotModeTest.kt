@@ -67,7 +67,7 @@ class OfflineChatbotModeTest {
         )
 
         assertTrue(prompt.contains("spawn_subagent"))
-        assertTrue(prompt.contains("memory_read"))
+        assertTrue(prompt.contains("On-device memory tool"))
         assertEquals(
             "OpenAI",
             LlmProviderResolver.resolveProvider("https://api.openai.com/v1", "gpt-4o").name

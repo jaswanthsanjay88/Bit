@@ -169,6 +169,50 @@ object MemoryMigrationManager {
         return count
     }
 
+    /**
+     * Copies legacy vault markdown files (`files/vault/`) into `files/memory/global/`
+     * once while keeping original legacy files intact.
+     */
+    fun copyLegacyVaultToGlobalScope(legacyVaultRoot: File, targetGlobalDir: File): Int {
+        if (!legacyVaultRoot.exists() || !legacyVaultRoot.isDirectory) return 0
+        targetGlobalDir.mkdirs()
+        var copied = 0
+
+        fun copyAsTyped(src: File, targetFileName: String) {
+            if (!src.exists() || !src.isFile || src.length() == 0L) return
+            val dest = File(targetGlobalDir, targetFileName)
+            if (dest.exists()) return
+            runCatching {
+                src.copyTo(dest, overwrite = false)
+                copied++
+            }
+        }
+
+        copyAsTyped(File(legacyVaultRoot, "profile.md"), "user_profile.md")
+        copyAsTyped(File(legacyVaultRoot, "preferences.md"), "feedback_preferences.md")
+
+        val folderPrefixMap = mapOf(
+            "user" to "user_",
+            "feedback" to "feedback_",
+            "project" to "project_",
+            "reference" to "reference_",
+            "topics" to "reference_",
+            "areas" to "project_",
+            "people" to "user_",
+            "ai_memory" to "reference_"
+        )
+        for ((folderName, prefix) in folderPrefixMap) {
+            val dir = File(legacyVaultRoot, folderName)
+            if (!dir.exists() || !dir.isDirectory) continue
+            dir.listFiles()?.filter { it.isFile && it.extension.equals("md", ignoreCase = true) }?.forEach { file ->
+                val rawStem = file.nameWithoutExtension.lowercase().replace(Regex("[^a-z0-9_\\-]"), "_")
+                val destName = if (rawStem.startsWith(prefix)) "$rawStem.md" else "$prefix$rawStem.md"
+                copyAsTyped(file, destName)
+            }
+        }
+        return copied
+    }
+
     private fun classifyNoteTarget(note: MemoryNote): String =
         classifyPathByContent(note.title, "${note.tags} ${note.content}")
 

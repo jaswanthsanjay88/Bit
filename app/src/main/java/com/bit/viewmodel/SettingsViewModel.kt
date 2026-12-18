@@ -73,6 +73,36 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             appSettingsDataStore.updateMaxToolCallsPerRun(max)
         }
     }
+
+    val dreamEnabled: StateFlow<Boolean> = appSettingsDataStore.dreamEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val dreamConsentAccepted: StateFlow<Boolean> = appSettingsDataStore.dreamConsentAccepted
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun acceptDreamConsentAndEnable() {
+        viewModelScope.launch {
+            appSettingsDataStore.setDreamConsentAccepted(true)
+            appSettingsDataStore.setDreamEnabled(true)
+            val isLocal = appSettingsDataStore.appMode.first() == AppMode.OFFLINE
+            com.bit.memory.v2.MemoryDreamWorker.schedulePeriodic(getApplication(), isLocalModel = isLocal)
+        }
+    }
+
+    fun enableDreamDirect() {
+        viewModelScope.launch {
+            appSettingsDataStore.setDreamEnabled(true)
+            val isLocal = appSettingsDataStore.appMode.first() == AppMode.OFFLINE
+            com.bit.memory.v2.MemoryDreamWorker.schedulePeriodic(getApplication(), isLocalModel = isLocal)
+        }
+    }
+
+    fun disableDream() {
+        viewModelScope.launch {
+            appSettingsDataStore.setDreamEnabled(false)
+            com.bit.memory.v2.MemoryDreamWorker.cancelAll(getApplication())
+        }
+    }
     private val ttsDataStore = TTSDataStore(application)
 
     private val modelRepository = AppContainer.getModelRepository()

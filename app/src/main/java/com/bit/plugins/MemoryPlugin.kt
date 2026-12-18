@@ -50,6 +50,7 @@ class MemoryPlugin(private val context: Context) : SuperPlugin {
 
     companion object {
         private const val TAG = "MemoryPlugin"
+        const val TOOL_UNIFIED_MEMORY = "memory"
         const val TOOL_LIST_MEMORY = "list_memory_files"
         const val TOOL_READ_MEMORY = "read_memory_file"
         const val TOOL_CREATE_MEMORY = "create_memory_file"
@@ -62,8 +63,22 @@ class MemoryPlugin(private val context: Context) : SuperPlugin {
             name = "Memory Vault",
             description = "Manage persistent personal knowledge, episodic memory, preferences, and markdown notes in the AI Memory Vault. Do NOT use for programming or code execution.",
             author = "BIT",
-            version = "1.0.0",
+            version = "2.0.0",
             toolDefinitionBuilder = listOf(
+                ToolDefinitionBuilder(
+                    TOOL_UNIFIED_MEMORY,
+                    "Read, create, edit, insert, rename, or delete Markdown memories under `/memories/global/` and `/memories/projects/<projectId>/`."
+                )
+                    .stringParam("command", "Operation: view, create, str_replace, insert, delete, or rename", required = true)
+                    .stringParam("path", "Path inside `/memories`, e.g. `/memories/global/MEMORY.md`", required = false)
+                    .stringParam("old_path", "Source path for rename", required = false)
+                    .stringParam("new_path", "Destination path for rename", required = false)
+                    .stringParam("file_text", "Markdown content for create", required = false)
+                    .stringParam("old_str", "Exact target text for str_replace", required = false)
+                    .stringParam("new_str", "Replacement or inserted text", required = false)
+                    .stringParam("insert_line", "0-indexed line number for insert", required = false)
+                    .stringParam("type", "Note type: user, feedback, project, or reference", required = false)
+                    .stringParam("description", "Short summary hook for MEMORY.md", required = false),
                 ToolDefinitionBuilder(
                     TOOL_LIST_MEMORY,
                     "List all personal memory notes and user facts in the Memory Vault. Do NOT use for code files or workspace scripts."
@@ -123,6 +138,15 @@ class MemoryPlugin(private val context: Context) : SuperPlugin {
 
         try {
             when (toolCall.name) {
+                TOOL_UNIFIED_MEMORY -> {
+                    val tool = com.bit.memory.v2.MemoryTool(entryPoint.memoryService())
+                    val obs = tool.execute(toolCall.arguments.toString())
+                    if (!obs.isSuccess) {
+                        Result.success<Any>("ERROR: ${obs.summary}\n${obs.recoveryHint.orEmpty()}".trim())
+                    } else {
+                        Result.success<Any>(obs.payload ?: obs.summary)
+                    }
+                }
                 TOOL_LIST_MEMORY -> {
                     val v2Files = entryPoint.memoryService().listFiles(includeSensitive = false)
                     val filesArray = JSONArray()

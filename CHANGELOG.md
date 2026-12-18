@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.2.2
+
+Changes since `v2.2.1`.
+
+### Memory v2 & Auto Dream
+- Added structured file memory (`memory/global/` and `memory/projects/<id>/`) with `MEMORY.md` indexing, the `memory` tool, secret redaction, and automatic project memory updates after workspace edits.
+- Added full-screen Memory Vault, Memory Editor, and Memory Import screens, plus background `MemoryDreamWorker` / `AutoDreamManager` memory consolidation.
+
+### Agent Workspace, Git & GitHub Tools
+- Upgraded in-app Git and GitHub workspace tooling (`GitRemoteTools`, `GitHubHarnessTools`, `WorkspaceGitRunner`, `JGitWorkspaceClient`) and tool exposure / approval policies.
+
+### Curated Model Store & Integrity Verification
+- Enabled remote catalog entries in `site/api/models.json` to override built-ins and hide deprecated entries (`removed: true`), with 24-hour TTL background cache refresh and non-blocking UI loading.
+- Added optional `sha256` verification during `ModelDownloadService` downloads (deleting corrupted files on mismatch) and `license` display in `ModelDetailSheet`.
+- Backfilled SHA-256 digests, exact byte sizes, and commit-pinned Hugging Face URLs across `site/api/models.json`, added PR validation CI (`model-store.yml`), and updated contributor documentation.
+
 ## 2.2.1
 
 Changes since `v2.2.0`.

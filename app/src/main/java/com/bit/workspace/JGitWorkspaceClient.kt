@@ -428,7 +428,7 @@ object JGitWorkspaceClient {
             Git.open(repoDir).use { git ->
                 val cmd = git.fetch()
                 if (!token.isNullOrBlank()) {
-                    cmd.setCredentialsProvider(UsernamePasswordCredentialsProvider(token, ""))
+                    cmd.setCredentialsProvider(UsernamePasswordCredentialsProvider("x-access-token", token))
                 }
                 val res = cmd.call()
                 "Fetched ${res.trackingRefUpdates.size} ref updates"
@@ -441,7 +441,7 @@ object JGitWorkspaceClient {
             Git.open(repoDir).use { git ->
                 val cmd = git.pull()
                 if (!token.isNullOrBlank()) {
-                    cmd.setCredentialsProvider(UsernamePasswordCredentialsProvider(token, ""))
+                    cmd.setCredentialsProvider(UsernamePasswordCredentialsProvider("x-access-token", token))
                 }
                 val res = cmd.call()
                 if (res.isSuccessful) "Pulled latest changes" else "Pull finished with conflicts"
@@ -449,18 +449,38 @@ object JGitWorkspaceClient {
         }
     }
 
-    suspend fun push(repoDir: File, token: String?): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun push(
+        repoDir: File,
+        token: String?,
+        remote: String = "origin",
+        branch: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             Git.open(repoDir).use { git ->
-                val cmd = git.push()
+                val cmd = git.push().setRemote(remote)
+                if (!branch.isNullOrBlank()) {
+                    cmd.setRefSpecs(org.eclipse.jgit.transport.RefSpec("refs/heads/$branch:refs/heads/$branch"))
+                }
                 if (!token.isNullOrBlank()) {
-                    cmd.setCredentialsProvider(UsernamePasswordCredentialsProvider(token, ""))
+                    cmd.setCredentialsProvider(UsernamePasswordCredentialsProvider("x-access-token", token))
                 }
                 val results = cmd.call()
-                val msgs = results.flatMap { it.remoteUpdates }.joinToString(", ") {
+                val updates = results.flatMap { it.remoteUpdates }
+                val failures = updates.filter { update ->
+                    update.status != org.eclipse.jgit.transport.RemoteRefUpdate.Status.OK &&
+                        update.status != org.eclipse.jgit.transport.RemoteRefUpdate.Status.UP_TO_DATE
+                }
+                if (failures.isNotEmpty()) {
+                    val detail = failures.joinToString("; ") { u ->
+                        val ref = u.remoteName.substringAfterLast('/')
+                        "$ref: ${u.status}${u.message?.let { m -> " ($m)" }.orEmpty()}"
+                    }
+                    throw IllegalStateException("Push rejected: $detail")
+                }
+                val msgs = updates.joinToString(", ") {
                     "${it.remoteName.substringAfterLast('/')}: ${it.status}"
                 }
-                msgs.ifBlank { "Pushed to remote" }
+                msgs.ifBlank { "Pushed to $remote" }
             }
         }
     }
@@ -472,7 +492,7 @@ object JGitWorkspaceClient {
                 .setURI(url.trim())
                 .setDirectory(targetDir)
             if (!token.isNullOrBlank()) {
-                cmd.setCredentialsProvider(UsernamePasswordCredentialsProvider(token, ""))
+                cmd.setCredentialsProvider(UsernamePasswordCredentialsProvider("x-access-token", token))
             }
             cmd.call().close()
             Unit

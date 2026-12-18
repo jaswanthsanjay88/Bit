@@ -124,6 +124,7 @@ class ChatViewModel @Inject constructor(
     private val _incognitoChatIds = MutableStateFlow<Set<String>>(emptySet())
     private val _lastTurnMemoryChangeByChat = MutableStateFlow<Map<String, com.bit.memory.v2.MemoryChangeRecord>>(emptyMap())
     private val _lastTurnMemoryChangesByChat = MutableStateFlow<Map<String, List<com.bit.memory.v2.MemoryChangeRecord>>>(emptyMap())
+    private val _lastTurnMemoryReadsByChat = MutableStateFlow<Map<String, List<com.bit.memory.v2.MemoryAccessEvent>>>(emptyMap())
     private val _memorySuggestionByChat = MutableStateFlow<Map<String, com.bit.memory.v2.PostTurnMemoryExtractor.MemorySuggestion>>(emptyMap())
 
     private val appContext = context
@@ -2725,11 +2726,21 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             memoryService.changes.collect { record ->
                 val cid = record.chatId ?: _currentChatId.value ?: return@collect
-                if (record.action in listOf("write", "append", "replace")) {
+                if (record.action in listOf("write", "append", "replace", "rename", "create")) {
                     _lastTurnMemoryChangeByChat.value = _lastTurnMemoryChangeByChat.value + (cid to record)
                     val existing = _lastTurnMemoryChangesByChat.value[cid].orEmpty()
                         .filterNot { it.id == record.id }
                     _lastTurnMemoryChangesByChat.value = _lastTurnMemoryChangesByChat.value + (cid to (existing + record).takeLast(12))
+                }
+            }
+        }
+        viewModelScope.launch {
+            memoryService.accessEvents.collect { evt ->
+                val cid = evt.chatId ?: _currentChatId.value ?: return@collect
+                if (evt.action == "read") {
+                    val existing = _lastTurnMemoryReadsByChat.value[cid].orEmpty()
+                        .filterNot { it.relativePath == evt.relativePath }
+                    _lastTurnMemoryReadsByChat.value = _lastTurnMemoryReadsByChat.value + (cid to (existing + evt).takeLast(12))
                 }
             }
         }
@@ -3233,6 +3244,90 @@ class ChatViewModel @Inject constructor(
                 chatId = chatId,
                 content = report,
                 parentId = memParentId
+            ).onSuccess { assistantMsg ->
+                addMessageToState(assistantMsg)
+                AppStateManager.setGenerationComplete()
+                AppStateManager.chatRefreshed()
+            }
+        }
+    }
+
+    private val dreamSessionRecordedIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val autoDreamRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun respondWithAutoDream(prompt: String) {
+        viewModelScope.launch {
+            val isNewChat = isNewConversation
+            val chatId = if (isNewChat) {
+                var createdId: String? = null
+                chatManager.createNewChat().onSuccess { id ->
+                    createdId = id
+                    _currentChatId.value = id
+                    _currentChatTitle.value = "Auto Dream"
+                    chatManager.updateChatTitle(id, "Auto Dream")
+                    AppStateManager.chatRefreshed()
+                }
+                createdId ?: return@launch
+            } else {
+                _currentChatId.value ?: run {
+                    var createdId: String? = null
+                    chatManager.createNewChat().onSuccess { id ->
+                        createdId = id
+                        _currentChatId.value = id
+                    }
+                    createdId ?: return@launch
+                }
+            }
+
+            chatManager.addUserMessage(chatId, prompt).onSuccess { userMsg ->
+                addMessageToState(userMsg)
+                currentUserMessage = userMsg
+                AppStateManager.setHasMessages(true)
+            }
+
+            val report = withContext(Dispatchers.IO) {
+                val root = getActiveProjectRoot() ?: runCatching {
+                    com.bit.workspace.WorkspacePaths.root(appContext, _currentWorkspaceId.value)
+                }.getOrNull()
+                val res = com.bit.memory.v2.AutoDreamManager.runDream(
+                    memoryService = memoryService,
+                    projectRoot = root
+                )
+                appSettings.saveDreamCompleted(res.ranAtMs, res.summary)
+                res
+            }
+
+            val replyMarkdown = buildString {
+                appendLine("### Auto Dream Consolidation Complete")
+                appendLine()
+                appendLine(report.summary)
+                appendLine()
+                appendLine("- **Files inspected**: ${report.filesInspected} (updated ${report.filesUpdated})")
+                appendLine("- **Relative dates anchored**: ${report.datesResolved}")
+                appendLine("- **Contradictions resolved**: ${report.contradictionsResolved}")
+                appendLine("- **Stale entries pruned**: ${report.staleEntriesRemoved}")
+                append("- **MEMORY.md index**: ${report.indexLinesAfter}/${com.bit.memory.v2.MemoryService.MAX_INDEX_LINES} lines")
+            }
+
+            _turnUi.value = com.bit.agent.harness.event.TurnUi(
+                reasoning = "",
+                steps = listOf(
+                    com.bit.agent.harness.event.Step(
+                        id = "auto_dream",
+                        label = "Consolidated memory files (Auto Dream)",
+                        status = com.bit.agent.harness.event.StepStatus.Done
+                    )
+                ),
+                answer = replyMarkdown,
+                finished = true,
+                thinkMs = 35L
+            )
+
+            val dreamParentId = currentUserMessage?.msgId
+            chatManager.addAssistantMessage(
+                chatId = chatId,
+                content = replyMarkdown,
+                parentId = dreamParentId
             ).onSuccess { assistantMsg ->
                 addMessageToState(assistantMsg)
                 AppStateManager.setGenerationComplete()
@@ -3830,6 +3925,12 @@ class ChatViewModel @Inject constructor(
             return
         }
         val trimmedPrompt = prompt.trim()
+        if (trimmedPrompt.equals("dream", ignoreCase = true) ||
+            trimmedPrompt.equals("/dream", ignoreCase = true)
+        ) {
+            respondWithAutoDream(trimmedPrompt)
+            return
+        }
         val isExplicitDiagnostics = trimmedPrompt.startsWith("/capabilities", ignoreCase = true) ||
                 trimmedPrompt.startsWith("/tools_status", ignoreCase = true)
         if (isExplicitDiagnostics) {
@@ -8917,8 +9018,14 @@ class ChatViewModel @Inject constructor(
             isIncognito = isIncognito,
             projectId = _currentProjectId.value,
             optOutProjectIds = optOutProjects,
-            isSmallModelWithoutTools = isSmall && !effectiveHasTools
+            isSmallModelWithoutTools = isSmall && !effectiveHasTools,
+            isLocalModel = isSmall || com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE ||
+                ActiveModelSession.currentModelId.value.startsWith("local:") ||
+                ActiveModelSession.currentModelId.value == LlmModelWorker.currentGgufModelId.value
         )
+        if (isSmall || com.bit.api.LlmProviderResolver.currentAppMode == com.bit.data.AppMode.OFFLINE) {
+            Log.d(TAG, "Local model memory index budget: max ${com.bit.memory.v2.MemoryService.LOCAL_INDEX_MAX_LINES} lines / ${com.bit.memory.v2.MemoryService.LOCAL_INDEX_MAX_BYTES} bytes per scope")
+        }
 
         val matchedSkill = if (!effectiveChatbotOnly && userQuery.isNotBlank()) {
             com.bit.agent.harness.engine.CapabilityIntentRouter.matchRelevantSkill(userQuery, mergedSkills)
@@ -10574,6 +10681,11 @@ class ChatViewModel @Inject constructor(
             cid?.let { map[it] }.orEmpty()
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val lastTurnRecalledMemories: StateFlow<List<com.bit.memory.v2.MemoryAccessEvent>> =
+        combine(_currentChatId, _lastTurnMemoryReadsByChat) { cid, map ->
+            cid?.let { map[it] }.orEmpty()
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val showRememberedActivity: StateFlow<Boolean> = appSettings.showRememberedActivity
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
@@ -10635,22 +10747,26 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val isEnabled = appSettings.aiMemoryEnabled.first()
-                val optOutProjects = appSettings.memoryOptOutProjectIds.first()
                 val isIncognito = chatId != null && chatId in _incognitoChatIds.value
-                val outcome = com.bit.memory.v2.PostTurnMemoryExtractor.processTurn(
-                    memoryService = memoryService,
-                    userPrompt = userPrompt,
-                    memoryEnabled = isEnabled,
-                    isIncognito = isIncognito,
-                    projectId = _currentProjectId.value,
-                    optOutProjectIds = optOutProjects,
-                    chatId = chatId
-                )
-                if (chatId != null && outcome.lowConfidenceSuggestions.isNotEmpty() && outcome.autoSavedCount == 0) {
-                    _memorySuggestionByChat.value = _memorySuggestionByChat.value + (chatId to outcome.lowConfidenceSuggestions.first())
+                // Note: Claude-style auto memory relies on the model calling `memory` during the turn
+                // rather than writing automatically after every user message. We record session eligibility for Dream.
+                if (isEnabled && !isIncognito && chatId != null && dreamSessionRecordedIds.add(chatId)) {
+                    appSettings.incrementDreamSessionCount()
+                    val dreamOn = appSettings.dreamEnabled.first()
+                    val dreamConsent = appSettings.dreamConsentAccepted.first()
+                    if (dreamOn && dreamConsent) {
+                        val lastRunAt = appSettings.lastDreamAtMs.first()
+                        val sessionsSince = appSettings.dreamSessionsSinceLast.first()
+                        if (com.bit.memory.v2.AutoDreamManager.shouldAutoTrigger(lastRunAt, sessionsSince)) {
+                            val isLocalModel = com.bit.worker.ActiveModelSession.currentModelId.value?.let { id ->
+                                !id.startsWith("openrouter:", ignoreCase = true) && !id.startsWith("cloud:", ignoreCase = true)
+                            } ?: false
+                            com.bit.memory.v2.MemoryDreamWorker.schedulePeriodic(appContext, isLocalModel = isLocalModel)
+                        }
+                    }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Post-turn memory extraction failed", e)
+                Log.e(TAG, "Post-turn Dream session tracking failed", e)
             }
         }
     }

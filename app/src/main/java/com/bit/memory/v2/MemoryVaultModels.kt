@@ -18,12 +18,18 @@ enum class MemoryVaultCategory(
 
     companion object {
         fun fromPath(relativePath: String): MemoryVaultCategory {
-            val clean = relativePath.trim().replace('\\', '/').trimStart('/').lowercase()
+            val raw = relativePath.trim().replace('\\', '/').trimStart('/').lowercase()
+            val clean = when {
+                raw.startsWith("global/") -> raw.removePrefix("global/")
+                raw.startsWith("projects/") -> raw.removePrefix("projects/").substringAfter('/', "")
+                else -> raw
+            }
+            val fileName = clean.substringAfterLast('/')
             return when {
-                clean == "profile.md" || clean.startsWith("user/") -> PROFILE
-                clean == "preferences.md" || clean.startsWith("feedback/") -> PREFERENCES
-                clean.startsWith("topics/") || clean.startsWith("reference/") -> TOPICS
-                clean.startsWith("areas/") || clean.startsWith("project/") -> AREAS
+                clean == "profile.md" || clean.startsWith("user/") || fileName.startsWith("user_") -> PROFILE
+                clean == "preferences.md" || clean.startsWith("feedback/") || fileName.startsWith("feedback_") -> PREFERENCES
+                clean.startsWith("topics/") || clean.startsWith("reference/") || fileName.startsWith("reference_") -> TOPICS
+                clean.startsWith("areas/") || clean.startsWith("project/") || fileName.startsWith("project_") -> AREAS
                 clean.startsWith("people/") -> PEOPLE
                 clean.startsWith("sensitive/") -> SENSITIVE
                 else -> TOPICS
@@ -48,7 +54,9 @@ data class MemoryFrontmatter(
     val links: List<String> = emptyList(),
     val pinned: Boolean = false,
     val description: String = "",
-    val claudeType: String = category.claudeType
+    val claudeType: String = category.claudeType,
+    val modifiedIso: String = "",
+    val scope: String = "global"
 )
 
 @Immutable
@@ -127,4 +135,26 @@ data class DryRunMigrationReport(
     val skippedBlockedCount: Int,
     val legacyBackupDir: String,
     val alreadyMigrated: Boolean
+)
+
+@Immutable
+data class MemoryAccessEvent(
+    val timestampMs: Long,
+    val relativePath: String,
+    val action: String, // "read", "write", "create", "delete", "rename"
+    val chatId: String? = null
+)
+
+@Immutable
+data class DreamRunRecord(
+    val runId: String,
+    val ranAtMs: Long,
+    val status: String, // "completed", "interrupted", "failed", "idle"
+    val changedFiles: List<String> = emptyList(),
+    val tokensUsed: Int = 0,
+    val backupPath: String? = null,
+    val error: String? = null,
+    val summary: String = "",
+    val fileHashesAfterRun: Map<String, String> = emptyMap(),
+    val canUndo: Boolean = false
 )

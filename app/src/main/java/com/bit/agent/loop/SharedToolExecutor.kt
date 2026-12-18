@@ -58,6 +58,13 @@ class SharedToolExecutor(
             return false
         }
 
+        // memory tool permission: default = allow; delete command = ask (except TURBO)
+        if (toolName.equals("memory", ignoreCase = true)) {
+            val cmd = runCatching { org.json.JSONObject(argumentsJson).optString("command", "") }
+                .getOrDefault("").trim().lowercase()
+            return cmd == "delete" || mode == ApprovalMode.REQUEST_REVIEW
+        }
+
         // delete_folder / delete_file: approval is required in every mode except TURBO; no "Always" grant
         if (toolName == "delete_folder" || toolName == "delete_file") {
             return true
@@ -296,6 +303,11 @@ class SharedToolExecutor(
             }
             if (n.startsWith("mcp_")) {
                 return isToolMarkedReadOnly
+            }
+            if (n == "memory") {
+                val cmd = runCatching { org.json.JSONObject(argumentsJson).optString("command", "") }
+                    .getOrDefault("").trim().lowercase()
+                return cmd == "view"
             }
             if (n in PLAN_MODE_ALLOWED_TOOLS) return true
             if (isToolMarkedReadOnly) return true

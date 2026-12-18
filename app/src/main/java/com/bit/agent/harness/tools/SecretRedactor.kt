@@ -82,9 +82,23 @@ object SecretRedactor {
             lower.endsWith("_password") || lower.endsWith("_passwd") || lower.endsWith("-password")
     }
 
+    private val runtimeSecrets = java.util.concurrent.CopyOnWriteArraySet<String>()
+
+    fun registerRuntimeSecret(secret: String?) {
+        val trimmed = secret?.trim().orEmpty()
+        if (trimmed.length >= 10) {
+            runtimeSecrets.add(trimmed)
+        }
+    }
+
     fun redact(text: String): String {
         if (text.isEmpty()) return text
         var out = redactGitHubSecrets(text)
+        for (secret in runtimeSecrets) {
+            if (out.contains(secret)) {
+                out = out.replace(secret, "[redacted]")
+            }
+        }
         for (rule in PREFIX_RULES) {
             out = rule.regex.replace(out, rule.replacement)
         }

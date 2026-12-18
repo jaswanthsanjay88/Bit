@@ -619,6 +619,7 @@ fun HomeScreen(
                                 onWorkspaceClick = { onWorkspaceClick(chatViewModel.currentWorkspaceId.value) },
                                 onOpenProjectPicker = { showProjectPickerSheet = true },
                                 onOpenSkillsClick = onOpenSkillsClick,
+                                onOpenMemoryClick = onVaultManagerClick,
                                 liquidState = liquidState,
                                 backdrop = effectiveHomeBackdrop
                             )

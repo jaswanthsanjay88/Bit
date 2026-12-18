@@ -111,6 +111,12 @@ BIT/
 
 ---
 
+## Add or update a model in the store
+
+The curated Model Store catalog lives in [`site/api/models.json`](site/api/models.json) and is updated only through pull requests. Read [`docs/model-store.md`](docs/model-store.md) and use the [Model Store PR template](.github/PULL_REQUEST_TEMPLATE/model-store.md) when adding, updating, or removing an entry.
+
+---
+
 ## Release Process
 
 Releases follow semantic versioning (`MAJOR.MINOR.PATCH`):

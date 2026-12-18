@@ -509,13 +509,24 @@ class WorkspaceShellTool(
                         summary = "No workspace is bound to this session; shell execution is unavailable.",
                         recoveryHint = "Attach a project folder to this chat before running shell commands."
                     )
-                    val result = workspaceRepository.executeCommand(
-                        id = activeWorkspace.id,
-                        command = adaptedCmd,
-                        cwd = projectRel,
-                        timeoutMillis = 30000L
+                    val preparedProot = ShellGitAuthInjector.prepareForProot(
+                        context = context,
+                        linuxDir = workspaceRepository.manager.linuxDir(activeWorkspace.root),
+                        rawCommand = adaptedCmd
                     )
-                    val combinedOutput = (result.stdout + if (result.stderr.isNotBlank()) "\n${result.stderr}" else "").trim()
+                    val result = try {
+                        workspaceRepository.executeCommand(
+                            id = activeWorkspace.id,
+                            command = preparedProot.command,
+                            cwd = projectRel,
+                            timeoutMillis = 30000L
+                        )
+                    } finally {
+                        preparedProot.cleanup()
+                    }
+                    val combinedOutput = SecretRedactor.redact(
+                        (result.stdout + if (result.stderr.isNotBlank()) "\n${result.stderr}" else "").trim()
+                    )
 
                     if (isTestRun) {
                         val parsed = com.bit.agent.harness.coding.StructuredTestParser.parse(combinedOutput)
@@ -540,11 +551,11 @@ class WorkspaceShellTool(
                         appendLine("exit_code: ${result.exitCode}")
                         if (result.stdout.isNotBlank()) {
                             appendLine("stdout:")
-                            appendLine(result.stdout.trim().take(4000))
+                            appendLine(SecretRedactor.redact(result.stdout.trim()).take(4000))
                         }
                         if (result.stderr.isNotBlank()) {
                             appendLine("stderr:")
-                            appendLine(result.stderr.trim().take(4000))
+                            appendLine(SecretRedactor.redact(result.stderr.trim()).take(4000))
                         }
                         if (result.stdout.isBlank() && result.stderr.isBlank()) {
                             appendLine("(no output)")
@@ -569,22 +580,29 @@ class WorkspaceShellTool(
             }
 
             val baseDir = context.getExternalFilesDir(null) ?: context.filesDir
-            val pb = ProcessBuilder("sh", "-c", command)
-                .directory(baseDir)
-                .redirectErrorStream(true)
-            pb.environment()["GIT_PAGER"] = "cat"
-            pb.environment()["PAGER"] = "cat"
-            pb.environment()["GIT_CONFIG_NOSYSTEM"] = "1"
-            val process = pb.start()
+            val preparedHost = ShellGitAuthInjector.prepareForHost(context, command)
+            val (output, exitCode) = try {
+                val pb = ProcessBuilder("sh", "-c", preparedHost.command)
+                    .directory(baseDir)
+                    .redirectErrorStream(true)
+                pb.environment()["GIT_PAGER"] = "cat"
+                pb.environment()["PAGER"] = "cat"
+                pb.environment()["GIT_CONFIG_NOSYSTEM"] = "1"
+                pb.environment().putAll(preparedHost.env)
+                val process = pb.start()
 
-            val output = process.inputStream.bufferedReader().use { it.readText() }
-            val exitCode = process.waitFor()
+                val out = process.inputStream.bufferedReader().use { it.readText() }
+                val code = process.waitFor()
+                out to code
+            } finally {
+                preparedHost.cleanup()
+            }
 
             val structuredLocalOutput = buildString {
                 appendLine("exit_code: $exitCode")
                 if (output.isNotBlank()) {
                     appendLine("output:")
-                    appendLine(output.trim().take(8000))
+                    appendLine(SecretRedactor.redact(output.trim()).take(8000))
                 } else {
                     appendLine("(no output)")
                 }

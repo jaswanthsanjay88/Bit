@@ -417,15 +417,42 @@ fun ConnectGitHubScreen(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
+                        val savedCred = remember(state.isConnected, state.message) { authManager.loadCredential() }
+                        val isAppUserToken = savedCred?.token?.startsWith("ghu_") == true
+                        val manageUrl = if (isAppUserToken) {
+                            "https://github.com/settings/installations"
+                        } else if (!savedCred?.clientId.isNullOrBlank() && savedCred?.oauth == true) {
+                            "https://github.com/settings/connections/applications/${savedCred.clientId}"
+                        } else {
+                            "https://github.com/settings/tokens"
+                        }
+
                         // "Manage repository access" button
                         OutlinedButton(
-                            onClick = { openBrowser("https://github.com/settings/installations") },
+                            onClick = { openBrowser(manageUrl) },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(imageVector = TnIcons.Wrench, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Manage repository access")
+                            Text(if (isAppUserToken) "Manage repository access" else "Manage GitHub access")
+                        }
+
+                        if (isAppUserToken) {
+                            Text(
+                                text = "GitHub App sign-in grants push/pull to installed repos. To let BIT create new repos automatically, use a Personal Access Token with repo permission.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            OutlinedButton(
+                                onClick = { showPatSheet = true },
+                                enabled = !state.isBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Use Personal Access Token instead")
+                            }
                         }
 
                         // "Refresh connection" button

@@ -644,3 +644,95 @@ class GitHubCreatePullRequestTool(
         }
     }
 }
+
+/**
+ * github_create_repo: Create a new GitHub repository under the authenticated user or an organization.
+ */
+class GitHubCreateRepoTool(
+    private val context: Context? = null,
+    client: OkHttpClient = GitHubRestClient.defaultClient(),
+    private val apiBaseUrl: String = "https://api.github.com",
+    tokenProvider: (suspend () -> String?)? = null
+) : AgentTool {
+    companion object {
+        const val NAME = "github_create_repo"
+    }
+
+    private val effectiveTokenProvider = tokenProvider ?: defaultGitHubTokenProvider(context)
+    private val api = GitHubRestClient(client, effectiveTokenProvider, apiBaseUrl)
+    override val group: String = "git/GitHub"
+    override val requiresApproval: Boolean = true
+
+    override val definition: ToolDefinition = ToolDefinition(
+        type = "function",
+        function = ToolFunction(
+            name = NAME,
+            description = "Create a new GitHub repository under the signed-in user (or org) and return its HTTPS clone_url and html_url. Requires a GitHub token with repo creation permission.",
+            parameters = ToolParameters(
+                properties = mapOf(
+                    "name" to ToolProperty(type = "string", description = "Repository name (e.g. ipl-auction)"),
+                    "description" to ToolProperty(type = "string", description = "Optional repository description"),
+                    "private" to ToolProperty(type = "boolean", description = "Create as private repository (default: false)"),
+                    "org" to ToolProperty(type = "string", description = "Optional GitHub organization login if creating under an org"),
+                    "auto_init" to ToolProperty(type = "boolean", description = "Initialize with empty README (default: false; keep false when pushing an existing local repo)")
+                ),
+                required = listOf("name")
+            )
+        )
+    )
+
+    override suspend fun execute(argumentsJson: String): ToolObservation {
+        val args = if (argumentsJson.isBlank()) JSONObject() else runCatching { JSONObject(argumentsJson) }.getOrDefault(JSONObject())
+        val name = args.optString("name", "").trim()
+        if (name.isEmpty()) {
+            return ToolObservation.error("Missing repository name", "Specify the GitHub repository name.")
+        }
+        val description = args.optString("description", "").trim()
+        val isPrivate = args.optBoolean("private", false) || args.optString("private", "").equals("true", ignoreCase = true)
+        val org = args.optString("org", "").trim().takeIf { it.isNotEmpty() }
+        val autoInit = args.optBoolean("auto_init", false) || args.optString("auto_init", "").equals("true", ignoreCase = true)
+
+        val token = effectiveTokenProvider()?.takeIf { it.isNotBlank() }
+            ?: return ToolObservation.error(
+                "GitHub not connected",
+                "Connect GitHub in Settings -> GitHub Integration with a Personal Access Token (repo scope) first."
+            )
+        SecretRedactor.registerRuntimeSecret(token)
+
+        val payload = JSONObject().apply {
+            put("name", name)
+            if (description.isNotBlank()) put("description", description)
+            put("private", isPrivate)
+            put("auto_init", autoInit)
+        }
+        val path = if (org != null) "/orgs/$org/repos" else "/user/repos"
+        return try {
+            val resp = api.postJson(path, payload)
+            val created = JSONObject(resp.body)
+            val fullName = created.optString("full_name", name)
+            val cloneUrl = created.optString("clone_url", "https://github.com/$fullName.git")
+            val htmlUrl = created.optString("html_url", "https://github.com/$fullName")
+            val defaultBranch = created.optString("default_branch", "main")
+            ToolObservation.success(
+                "Created repository $fullName",
+                buildString {
+                    appendLine("full_name: $fullName")
+                    appendLine("html_url: $htmlUrl")
+                    appendLine("clone_url: $cloneUrl")
+                    appendLine("private: ${created.optBoolean("private", isPrivate)}")
+                    append("default_branch: $defaultBranch")
+                }
+            )
+        } catch (e: GitHubRestException) {
+            val isAppUserToken = token.startsWith("ghu_")
+            val hint = if (e.code == 403 && isAppUserToken) {
+                "HTTP 403: Your connected GitHub account uses a GitHub App token (ghu_), which GitHub blocks from creating new repositories via POST $path. Fix: open BIT Settings -> GitHub Integration -> tap 'Use Personal Access Token' (classic PAT with 'repo' scope, or fine-grained PAT with Repositories Administration & Contents read/write), OR create the empty repo on github.com and ask BIT to push."
+            } else {
+                redactGitHubSecrets(e.message ?: "Repository creation failed")
+            }
+            ToolObservation.error("Failed to create GitHub repository", hint)
+        } catch (e: Exception) {
+            ToolObservation.error("Failed to create GitHub repository", redactGitHubSecrets(e.message ?: "Request failed"))
+        }
+    }
+}

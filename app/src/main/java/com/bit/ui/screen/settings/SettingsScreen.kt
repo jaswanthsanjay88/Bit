@@ -67,6 +67,7 @@ import androidx.compose.material.icons.automirrored.filled.AltRoute
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -75,6 +76,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1067,6 +1069,87 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.agentBehaviorSection
                             }
                         }
                     }
+                }
+            }
+
+            // ── Dream (Background Memory Consolidation) ──
+            val dreamEnabled by viewModel.dreamEnabled.collectAsStateWithLifecycle()
+            val dreamConsentAccepted by viewModel.dreamConsentAccepted.collectAsStateWithLifecycle()
+            var showDreamConsentDialog by remember { mutableStateOf(false) }
+
+            if (showDreamConsentDialog) {
+                AlertDialog(
+                    onDismissRequest = { showDreamConsentDialog = false },
+                    title = { Text("Enable background Dream?") },
+                    text = {
+                        Text(
+                            "Dream cleans your memory in the background. With a cloud model, it uses your credits. It also sends memory and chat text to the provider."
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showDreamConsentDialog = false
+                            viewModel.acceptDreamConsentAndEnable()
+                        }) {
+                            Text("Accept")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            showDreamConsentDialog = false
+                            viewModel.disableDream()
+                        }) {
+                            Text("Deny")
+                        }
+                    }
+                )
+            }
+
+            AppleSectionHeader("Memory Dream")
+            AppleSettingsCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptics.selection()
+                            if (dreamEnabled) {
+                                viewModel.disableDream()
+                            } else if (dreamConsentAccepted) {
+                                viewModel.enableDreamDirect()
+                            } else {
+                                showDreamConsentDialog = true
+                            }
+                        }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Dream",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Clean and consolidate saved memory automatically after 24 hours and 5 new sessions.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    com.bit.ui.components.BitSwitch(
+                        checked = dreamEnabled,
+                        onCheckedChange = { wantEnable ->
+                            haptics.selection()
+                            if (!wantEnable) {
+                                viewModel.disableDream()
+                            } else if (dreamConsentAccepted) {
+                                viewModel.enableDreamDirect()
+                            } else {
+                                showDreamConsentDialog = true
+                            }
+                        }
+                    )
                 }
             }
 

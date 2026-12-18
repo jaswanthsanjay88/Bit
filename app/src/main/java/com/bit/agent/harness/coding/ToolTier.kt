@@ -21,6 +21,7 @@ object ToolPromotionPolicy {
     const val CONSECUTIVE_MISS_THRESHOLD = 2
 
     val TIER_0_TOOL_NAMES = setOf(
+        "memory",
         "read_slice",
         "edit_file_slice",
         "workspace_shell",

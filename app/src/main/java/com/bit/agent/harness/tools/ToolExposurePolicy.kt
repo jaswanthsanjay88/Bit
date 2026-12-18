@@ -31,6 +31,7 @@ object ToolExposurePolicy {
      * clarification, subagents, planning, todos, and on-device memory tools.
      */
     val ALWAYS_EXPOSED_CORE_NAMES = setOf(
+        "memory",
         "ask_user",
         "spawn_subagent",
         "invoke_subagent",

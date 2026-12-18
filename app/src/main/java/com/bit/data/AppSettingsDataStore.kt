@@ -136,6 +136,13 @@ class AppSettingsDataStore(private val context: Context) {
         private val MEMORY_SENSITIVE_CONSENT = booleanPreferencesKey("memory_sensitive_consent_granted")
         private val MEMORY_BIOMETRIC_LOCK = booleanPreferencesKey("memory_biometric_lock_enabled")
         private val MEMORY_V2_MIGRATED = booleanPreferencesKey("memory_v2_migration_completed")
+        private val MEMORY_LAST_DREAM_AT_MS = androidx.datastore.preferences.core.longPreferencesKey("memory_last_dream_at_ms")
+        private val MEMORY_DREAM_SESSIONS = androidx.datastore.preferences.core.intPreferencesKey("memory_dream_sessions_since_last")
+        private val MEMORY_LAST_DREAM_SUMMARY = stringPreferencesKey("memory_last_dream_summary")
+        private val DREAM_ENABLED = booleanPreferencesKey("memory_dream_enabled")
+        private val DREAM_CONSENT_ACCEPTED = booleanPreferencesKey("memory_dream_consent_accepted")
+        private val DREAM_RUN_RECORD_JSON = stringPreferencesKey("memory_dream_run_record_json")
+        private val DREAM_BADGE_VISIBLE = booleanPreferencesKey("memory_dream_badge_visible")
         private val SHOW_REMEMBERED_ACTIVITY = booleanPreferencesKey("show_remembered_activity")
         private val TOOL_ACCESS_MODE = stringPreferencesKey("tool_access_mode")
         val DONATION_NOTICE_DISMISSED = booleanPreferencesKey("donation_notice_dismissed")
@@ -527,6 +534,115 @@ class AppSettingsDataStore(private val context: Context) {
     suspend fun saveMemoryV2MigrationCompleted(done: Boolean) {
         context.appSettingsDataStore.edit { it[MEMORY_V2_MIGRATED] = done }
     }
+
+    val lastDreamAtMs: Flow<Long> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[MEMORY_LAST_DREAM_AT_MS] ?: 0L
+    }
+
+    val dreamSessionsSinceLast: Flow<Int> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[MEMORY_DREAM_SESSIONS] ?: 0
+    }
+
+    val lastDreamSummary: Flow<String?> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[MEMORY_LAST_DREAM_SUMMARY]
+    }
+
+    suspend fun incrementDreamSessionCount() {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[MEMORY_DREAM_SESSIONS] = (prefs[MEMORY_DREAM_SESSIONS] ?: 0) + 1
+        }
+    }
+
+    suspend fun saveDreamCompleted(timestampMs: Long, summary: String) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[MEMORY_LAST_DREAM_AT_MS] = timestampMs
+            prefs[MEMORY_DREAM_SESSIONS] = 0
+            prefs[MEMORY_LAST_DREAM_SUMMARY] = summary
+        }
+    }
+
+    val dreamEnabled: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[DREAM_ENABLED] ?: false
+    }
+
+    val dreamConsentAccepted: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[DREAM_CONSENT_ACCEPTED] ?: false
+    }
+
+    val dreamBadgeVisible: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[DREAM_BADGE_VISIBLE] ?: false
+    }
+
+    val lastDreamRunRecord: Flow<com.bit.memory.v2.DreamRunRecord?> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[DREAM_RUN_RECORD_JSON]?.let { decodeDreamRunRecord(it) }
+    }
+
+    suspend fun setDreamEnabled(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[DREAM_ENABLED] = enabled }
+    }
+
+    suspend fun setDreamConsentAccepted(accepted: Boolean) {
+        context.appSettingsDataStore.edit { it[DREAM_CONSENT_ACCEPTED] = accepted }
+    }
+
+    suspend fun setDreamBadgeVisible(visible: Boolean) {
+        context.appSettingsDataStore.edit { it[DREAM_BADGE_VISIBLE] = visible }
+    }
+
+    suspend fun saveDreamRunRecord(record: com.bit.memory.v2.DreamRunRecord, isAutomatic: Boolean = false) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[DREAM_RUN_RECORD_JSON] = encodeDreamRunRecord(record)
+            if (record.status == "completed") {
+                prefs[MEMORY_LAST_DREAM_AT_MS] = record.ranAtMs
+                prefs[MEMORY_DREAM_SESSIONS] = 0
+                if (isAutomatic) {
+                    prefs[DREAM_BADGE_VISIBLE] = true
+                }
+            }
+            prefs[MEMORY_LAST_DREAM_SUMMARY] = record.summary
+        }
+    }
+
+    private fun encodeDreamRunRecord(record: com.bit.memory.v2.DreamRunRecord): String =
+        org.json.JSONObject().apply {
+            put("runId", record.runId)
+            put("ranAtMs", record.ranAtMs)
+            put("status", record.status)
+            put("tokensUsed", record.tokensUsed)
+            put("backupPath", record.backupPath ?: "")
+            put("error", record.error ?: "")
+            put("summary", record.summary)
+            put("canUndo", record.canUndo)
+            put("changedFiles", org.json.JSONArray(record.changedFiles))
+            val hashesObj = org.json.JSONObject()
+            record.fileHashesAfterRun.forEach { (k, v) -> hashesObj.put(k, v) }
+            put("fileHashesAfterRun", hashesObj)
+        }.toString()
+
+    private fun decodeDreamRunRecord(raw: String): com.bit.memory.v2.DreamRunRecord? = runCatching {
+        val o = org.json.JSONObject(raw)
+        val changed = buildList {
+            val arr = o.optJSONArray("changedFiles")
+            if (arr != null) for (i in 0 until arr.length()) add(arr.getString(i))
+        }
+        val hashes = linkedMapOf<String, String>()
+        val hObj = o.optJSONObject("fileHashesAfterRun")
+        if (hObj != null) {
+            hObj.keys().forEach { k -> hashes[k] = hObj.optString(k) }
+        }
+        com.bit.memory.v2.DreamRunRecord(
+            runId = o.optString("runId"),
+            ranAtMs = o.optLong("ranAtMs"),
+            status = o.optString("status", "idle"),
+            changedFiles = changed,
+            tokensUsed = o.optInt("tokensUsed", 0),
+            backupPath = o.optString("backupPath").takeIf { it.isNotBlank() },
+            error = o.optString("error").takeIf { it.isNotBlank() },
+            summary = o.optString("summary"),
+            fileHashesAfterRun = hashes,
+            canUndo = o.optBoolean("canUndo", false)
+        )
+    }.getOrNull()
 
     val showRememberedActivity: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
         prefs[SHOW_REMEMBERED_ACTIVITY] ?: true

@@ -468,6 +468,22 @@ sealed class Screen(val route: String) {
     object ImageGenSetup : Screen("image_gen_setup")
     object EmbeddingSetup : Screen("embedding_setup")
     object MemoryVault : Screen("memory_vault")
+    object MemoryEditor : Screen("memory_editor?scope={scope}&path={path}&isNew={isNew}&type={type}&projectId={projectId}") {
+        fun createRoute(
+            scope: String = com.bit.memory.v2.MemoryService.GLOBAL_SCOPE,
+            path: String? = null,
+            isNew: Boolean = false,
+            type: String = "reference",
+            projectId: String? = null
+        ): String {
+            val encodedScope = android.net.Uri.encode(scope)
+            val encodedPath = android.net.Uri.encode(path ?: "")
+            val encodedType = android.net.Uri.encode(type)
+            val encodedProject = android.net.Uri.encode(projectId ?: "")
+            return "memory_editor?scope=$encodedScope&path=$encodedPath&isNew=$isNew&type=$encodedType&projectId=$encodedProject"
+        }
+    }
+    object MemoryImport : Screen("memory_import")
     object NoteDetail : Screen("note_detail?noteId={noteId}&defaultType={defaultType}") {
         fun createRoute(noteId: String? = null, defaultType: String = "note") =
             "note_detail?noteId=${noteId ?: ""}&defaultType=$defaultType"
@@ -548,6 +564,22 @@ fun AppNavigation(
         androidx.compose.runtime.CompositionLocalProvider(
             com.bit.ui.screen.subagent.LocalSubagentNav provides { id ->
                 navController.navigate(Screen.SubagentSession.createRoute(id))
+            },
+            com.bit.ui.screen.memory.LocalOpenMemoryEditor provides { relativePath ->
+                val normalized = relativePath.trim().removePrefix("/")
+                val inferredScope = if (normalized.startsWith("projects/")) {
+                    normalized.split("/").take(2).joinToString("/")
+                } else {
+                    com.bit.memory.v2.MemoryService.GLOBAL_SCOPE
+                }
+                navController.navigate(
+                    Screen.MemoryEditor.createRoute(
+                        scope = inferredScope,
+                        path = normalized,
+                        isNew = false,
+                        projectId = chatViewModel.currentProjectId.value
+                    )
+                )
             },
             com.bit.ui.theme.LocalOnboardingPayoffPending provides playOnboardingPayoff
         ) {
@@ -901,6 +933,7 @@ fun AppNavigation(
             )
         }
         composable(Screen.MemoryVault.route) {
+            val activeProjectId by chatViewModel.currentProjectId.collectAsState()
             MemoryVaultScreen(
                 onBackClick = {
                     navController.popBackStack()
@@ -910,7 +943,78 @@ fun AppNavigation(
                 },
                 onNotesListClick = { navController.navigate(Screen.NotesList.route) },
                 onAiMemoryListClick = { navController.navigate(Screen.AiMemoryList.route) },
-                onBackupSettingsClick = { navController.navigate(Screen.BackupSettings.route) }
+                onBackupSettingsClick = { navController.navigate(Screen.BackupSettings.route) },
+                onOpenMemoryEditor = { scopeArg, pathArg, isNewArg, typeArg ->
+                    navController.navigate(
+                        Screen.MemoryEditor.createRoute(
+                            scope = scopeArg,
+                            path = pathArg,
+                            isNew = isNewArg,
+                            type = typeArg,
+                            projectId = activeProjectId
+                        )
+                    )
+                },
+                onOpenImport = {
+                    navController.navigate(Screen.MemoryImport.route)
+                },
+                activeProjectId = activeProjectId
+            )
+        }
+        composable(
+            route = Screen.MemoryEditor.route,
+            arguments = listOf(
+                androidx.navigation.navArgument("scope") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = com.bit.memory.v2.MemoryService.GLOBAL_SCOPE
+                },
+                androidx.navigation.navArgument("path") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = ""
+                },
+                androidx.navigation.navArgument("isNew") {
+                    type = androidx.navigation.NavType.BoolType
+                    defaultValue = false
+                },
+                androidx.navigation.navArgument("type") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = "reference"
+                },
+                androidx.navigation.navArgument("projectId") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = ""
+                }
+            ),
+            enterTransition = { com.bit.ui.theme.Motion.pageEnterTransition(this, allowSpatial) },
+            exitTransition = { com.bit.ui.theme.Motion.pageExitTransition(this, allowSpatial) },
+            popEnterTransition = { com.bit.ui.theme.Motion.pagePopEnterTransition(this, allowSpatial) },
+            popExitTransition = { com.bit.ui.theme.Motion.pagePopExitTransition(this, allowSpatial) }
+        ) { backStackEntry ->
+            val scopeArg = backStackEntry.arguments?.getString("scope")?.ifBlank { null }
+                ?: com.bit.memory.v2.MemoryService.GLOBAL_SCOPE
+            val pathArg = backStackEntry.arguments?.getString("path")?.ifBlank { null }
+            val isNewArg = backStackEntry.arguments?.getBoolean("isNew") ?: false
+            val typeArg = backStackEntry.arguments?.getString("type")?.ifBlank { null } ?: "reference"
+            val projectIdArg = backStackEntry.arguments?.getString("projectId")?.ifBlank { null }
+            com.bit.ui.screen.memory.MemoryEditorScreen(
+                initialScope = scopeArg,
+                initialPath = pathArg,
+                isNew = isNewArg,
+                initialType = typeArg,
+                activeProjectId = projectIdArg,
+                onBack = { navController.popBackStack() }
+            )
+        }
+        composable(
+            route = Screen.MemoryImport.route,
+            enterTransition = { com.bit.ui.theme.Motion.pageEnterTransition(this, allowSpatial) },
+            exitTransition = { com.bit.ui.theme.Motion.pageExitTransition(this, allowSpatial) },
+            popEnterTransition = { com.bit.ui.theme.Motion.pagePopEnterTransition(this, allowSpatial) },
+            popExitTransition = { com.bit.ui.theme.Motion.pagePopExitTransition(this, allowSpatial) }
+        ) {
+            com.bit.ui.screen.memory.MemoryImportScreen(
+                onBackClick = { navController.popBackStack() },
+                onImportFinished = { navController.popBackStack() }
             )
         }
         composable(

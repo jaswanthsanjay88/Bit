@@ -39,8 +39,8 @@ android {
         applicationId = "com.bit.agent"
         minSdk = 29
         targetSdk = 36
-        versionCode = 98
-        versionName = "2.2.1"
+        versionCode = 99
+        versionName = "2.2.2"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }

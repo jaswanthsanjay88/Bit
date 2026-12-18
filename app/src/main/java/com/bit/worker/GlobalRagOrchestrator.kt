@@ -149,6 +149,26 @@ class GlobalRagOrchestrator @Inject constructor(
         }
     }
 
+    suspend fun upsertMemoryVaultFile(file: com.bit.memory.v2.MemoryVaultFile) {
+        try {
+            val graph = getOrInitGraph()
+            embeddingEngine.ensureInitialized(context)
+            graph.removeSource("memv2:${file.relativePath}")
+            graph.addText(
+                "${file.frontmatter.title} (${file.frontmatter.claudeType})\n${file.body}",
+                file.frontmatter.title,
+                "memv2:${file.relativePath}"
+            )
+            updateGraphState(graph)
+        } catch (e: Exception) {
+            Log.w(TAG, "Error indexing memory file '${file.relativePath}' into graph: ${e.message}")
+        }
+    }
+
+    suspend fun removeMemoryVaultFile(relativePath: String) {
+        removeNoteFromGraph("memv2:$relativePath")
+    }
+
     suspend fun deleteDocumentNote(docId: String): Boolean = withContext(Dispatchers.IO) {
         try {
             val note = memoryNoteDao.getNoteById(docId)

@@ -381,14 +381,14 @@ fun WorkspaceDetailPage(
                             val hostFile = viewModel.resolveHostFile(entry.path, currentArea)
                             val cat = com.bit.workspace.OpenTargetResolver.classify(entry.name, hostFile)
                             when (cat) {
-                                com.bit.workspace.OpenTargetCategory.WEB_HTML -> {
-                                    htmlPreviewFile = hostFile
-                                }
                                 com.bit.workspace.OpenTargetCategory.APK -> {
                                     com.bit.browser.LocalWorkspaceAssetBridge.installApk(context, hostFile)
                                         .onFailure { Toast.makeText(context, "APK install failed: ${it.message}", Toast.LENGTH_SHORT).show() }
                                 }
-                                com.bit.workspace.OpenTargetCategory.CODE -> {
+                                com.bit.workspace.OpenTargetCategory.CODE,
+                                com.bit.workspace.OpenTargetCategory.MARKDOWN,
+                                com.bit.workspace.OpenTargetCategory.STRUCTURED_DATA,
+                                com.bit.workspace.OpenTargetCategory.WEB_HTML -> {
                                     editingFile = entry
                                 }
                                 else -> {
@@ -595,43 +595,31 @@ fun WorkspaceDetailPage(
         )
     }
 
-    // Create File Dialog
+    // Create File Dialog -> creates file and opens directly in WorkspaceFileEditorPage
     if (showCreateFileDialog) {
         var newFileName by remember { mutableStateOf("") }
-        var initialContent by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showCreateFileDialog = false },
             title = { Text("New Workspace File") },
             text = {
-                Column {
-                    OutlinedTextField(
-                        value = newFileName,
-                        onValueChange = { newFileName = it },
-                        label = { Text("File name (e.g. main.py, test.sh)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = initialContent,
-                        onValueChange = { initialContent = it },
-                        label = { Text("Content (Optional)") },
-                        minLines = 3,
-                        maxLines = 6,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                    )
-                }
+                OutlinedTextField(
+                    value = newFileName,
+                    onValueChange = { newFileName = it },
+                    label = { Text("File name (e.g. main.py, BIT.md, index.html)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                )
             },
             confirmButton = {
                 Button(
+                    enabled = newFileName.isNotBlank(),
                     onClick = {
                         if (newFileName.isNotBlank()) {
                             val relPath = if (currentPath.isBlank()) newFileName.trim() else "$currentPath/${newFileName.trim()}"
                             scope.launch {
                                 runCatching {
-                                    viewModel.writeText(relPath, initialContent)
+                                    viewModel.writeText(relPath, "")
                                 }.onSuccess { entry ->
                                     showCreateFileDialog = false
                                     editingFile = entry
@@ -643,7 +631,7 @@ fun WorkspaceDetailPage(
                     },
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Create")
+                    Text("Open in Editor")
                 }
             },
             dismissButton = {

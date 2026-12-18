@@ -137,7 +137,11 @@ class DoctorTool(
 
         val scopes = resp.scopesHeader?.trim().orEmpty()
         if (scopes.isEmpty()) {
-            lines += "[ok] OAuth app token (GitHub App user-to-server or fine-grained PAT; granular scopes managed by app installation)"
+            if (token.startsWith("ghu_")) {
+                lines += "[warn] GitHub App user token (ghu_): push/pull works on repositories selected in GitHub App Installations, while creating new repos via API requires a Personal Access Token (Settings -> GitHub Integration)"
+            } else {
+                lines += "[ok] fine-grained PAT token (granular repository/account permissions managed on GitHub)"
+            }
         } else {
             val granted = scopes.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             lines += "[ok] scopes: $scopes"
