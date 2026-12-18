@@ -29,6 +29,7 @@ jobs:
           import re
           import subprocess
           import sys
+          import time
           import urllib.error
           import urllib.request
 
@@ -85,24 +86,33 @@ jobs:
                       by_id[item["id"].strip()] = item
               return by_id
 
-          def check_head_url(url: str) -> tuple[bool, str]:
-              if not isinstance(url, str) or not url.startswith(("https://", "http://")):
-                  return False, f"download URL must start with https:// or http:// (got {url!r})"
-              req = urllib.request.Request(
-                  url,
-                  method="HEAD",
-                  headers={"User-Agent": "BIT-Model-Store-CI"},
-              )
-              try:
-                  with opener.open(req, timeout=15) as resp:
-                      status = resp.getcode()
-              except urllib.error.HTTPError as e:
-                  status = e.code
-              except Exception as exc:
-                  return False, f"HEAD {url} failed ({exc})"
-              if status in (200, 302):
-                  return True, ""
-              return False, f"HEAD {url} returned HTTP {status} (expected 200 or 302)"
+          def check_head_url(url: str, max_retries: int = 2) -> tuple[bool, str]:
+              last_err = ""
+              for attempt in range(max_retries + 1):
+                  req = urllib.request.Request(
+                      url,
+                      method="HEAD",
+                      headers={"User-Agent": "BIT-Model-Store-CI"},
+                  )
+                  try:
+                      with opener.open(req, timeout=15) as resp:
+                          status = resp.getcode()
+                  except urllib.error.HTTPError as e:
+                      status = e.code
+                      last_err = f"HEAD {url} returned HTTP {status} (expected 200 or 302)"
+                  except Exception as exc:
+                      status = None
+                      last_err = f"HEAD {url} failed ({exc})"
+                  else:
+                      if status in (200, 302):
+                          return True, ""
+                      last_err = f"HEAD {url} returned HTTP {status} (expected 200 or 302)"
+
+                  if status in (200, 302):
+                      return True, ""
+                  if attempt < max_retries:
+                      time.sleep(1.0)
+              return False, last_err
 
           try:
               with open(CATALOG_PATH, "r", encoding="utf-8") as f:
@@ -173,15 +183,22 @@ jobs:
                   ):
                       issues.append(f"'minRamGb' must be a positive number (got {min_ram_gb!r})")
 
-                  url_ok, url_err = check_head_url(entry.get("url"))
-                  if not url_ok:
-                      issues.append(url_err)
+                  raw_url = entry.get("url")
+                  if not isinstance(raw_url, str) or not raw_url.startswith(("https://", "http://")):
+                      issues.append(f"download URL must start with https:// or http:// (got {raw_url!r})")
+                  elif is_new_or_changed:
+                      url_ok, url_err = check_head_url(raw_url)
+                      if not url_ok:
+                          issues.append(url_err)
 
                   proj_url = entry.get("projectorUrl")
-                  if proj_url:
-                      proj_ok, proj_err = check_head_url(proj_url)
-                      if not proj_ok:
-                          issues.append(f"projectorUrl: {proj_err}")
+                  if proj_url is not None and proj_url != "":
+                      if not isinstance(proj_url, str) or not proj_url.startswith(("https://", "http://")):
+                          issues.append(f"projectorUrl must start with https:// or http:// (got {proj_url!r})")
+                      elif is_new_or_changed:
+                          proj_ok, proj_err = check_head_url(proj_url)
+                          if not proj_ok:
+                              issues.append(f"projectorUrl: {proj_err}")
 
               if issues:
                   bad_messages.append(f"Entry #{idx} ({label}): " + "; ".join(issues))

@@ -77,7 +77,7 @@ Pull requests changing [`site/api/models.json`](../site/api/models.json) run [`.
 - Valid `type` values.
 - Positive `sizeBytes` and `minRamGb` numbers (skipped when `removed` is `true`).
 - Required 64-character hex `sha256` on every new or changed entry (unless `removed` is `true`), and valid 64-character hex whenever `sha256` is set.
-- `HEAD` requests returning HTTP `200` or `302` for every download URL (`url` and `projectorUrl`).
+- `HEAD` requests returning HTTP `200` or `302` for new or changed download URLs (`url` and `projectorUrl`, retried twice on failure).
 
 Before merging, the maintainer also verifies:
 
