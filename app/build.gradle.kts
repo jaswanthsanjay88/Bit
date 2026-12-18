@@ -39,7 +39,7 @@ android {
         applicationId = "com.bit.agent"
         minSdk = 29
         targetSdk = 36
-        versionCode = 99
+        versionCode = 100
         versionName = "2.2.2"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -67,6 +67,14 @@ android {
             reset()
             include("arm64-v8a", "x86_64")
             isUniversalApk = true
+        }
+    }
+
+    sourceSets {
+        getByName("release") {
+            if (isPlayStoreTarget) {
+                manifest.srcFile("src/playstore/AndroidManifest.xml")
+            }
         }
     }
 
