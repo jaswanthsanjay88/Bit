@@ -2,10 +2,14 @@ package com.bit.repo
 
 import com.bit.models.data.HuggingFaceModel
 import com.bit.models.data.ModelType
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import kotlin.io.path.createTempDirectory
 
 class ModelStoreCatalogTest {
 
@@ -159,5 +163,83 @@ class ModelStoreCatalogTest {
         assertEquals("Qwen 3.5 0.8B", mergedFromJson.first { it.id == "qwen3.5-0.8b-q4km" }.name)
         assertEquals("MiniCPM 5 1B", mergedFromJson.first { it.id == "minicpm5-1b-q4km" }.name)
         assertTrue(mergedFromJson.any { it.id == "valid-after-bad" })
+    }
+
+    @Test
+    fun `curated cache respects 24-hour TTL and preserves existing cache when fetch fails`() {
+        val tempDir = createTempDirectory("curated-cache-test").toFile()
+        try {
+            val cacheFile = File(tempDir, "curated_models_cache.json")
+            val json = Json { ignoreUnknownKeys = true; prettyPrint = false }
+            val cachedModel = HuggingFaceModel(
+                id = "cached-remote-model",
+                name = "Cached Remote Model",
+                description = "From prior fetch",
+                fileUri = "https://example.com/cached.gguf",
+                approximateSize = "500 MB",
+                modelType = ModelType.GGUF,
+                isZip = false,
+                minRamGb = 4,
+                sizeBytes = 500_000_000L
+            )
+            val t0 = 1_700_000_000_000L
+            val initialCache = ModelStoreCache(
+                models = listOf(cachedModel),
+                timestamp = t0,
+                cacheVersion = ModelStoreCache.CURRENT_VERSION
+            )
+            val initialJson = json.encodeToString(initialCache)
+            cacheFile.writeText(initialJson)
+
+            // Fresh cache (< 24h) does not invoke network
+            var networkCalls = 0
+            val freshResult = ModelStoreRepository.refreshCuratedCatalogFromSource(
+                cacheFile = cacheFile,
+                builtIn = sampleBuiltIn(),
+                forceRefresh = false,
+                nowMs = t0 + ModelStoreCache.CURATED_CACHE_TTL_MS - 1_000L
+            ) {
+                networkCalls++
+                emptyList()
+            }
+            assertEquals(0, networkCalls)
+            assertEquals(listOf("cached-remote-model"), freshResult.getOrThrow().map { it.id })
+            assertFalse(ModelStoreRepository.readCuratedCacheEntry(cacheFile)!!.isExpired(t0 + ModelStoreCache.CURATED_CACHE_TTL_MS - 1_000L))
+
+            // Expired cache (>= 24h) tries network; when network fails, keeps existing cache untouched
+            val expiredTime = t0 + ModelStoreCache.CURATED_CACHE_TTL_MS + 1_000L
+            assertTrue(ModelStoreRepository.readCuratedCacheEntry(cacheFile)!!.isExpired(expiredTime))
+            val failedRefresh = ModelStoreRepository.refreshCuratedCatalogFromSource(
+                cacheFile = cacheFile,
+                builtIn = sampleBuiltIn(),
+                forceRefresh = false,
+                nowMs = expiredTime
+            ) {
+                networkCalls++
+                null
+            }
+            assertEquals(1, networkCalls)
+            assertEquals(listOf("cached-remote-model"), failedRefresh.getOrThrow().map { it.id })
+            assertEquals(initialJson, cacheFile.readText())
+
+            // Subsequent successful refresh updates cache and timestamp
+            val updatedRemote = cachedModel.copy(name = "Cached Remote Model v2")
+            val successRefresh = ModelStoreRepository.refreshCuratedCatalogFromSource(
+                cacheFile = cacheFile,
+                builtIn = sampleBuiltIn(),
+                forceRefresh = false,
+                nowMs = expiredTime + 5_000L
+            ) {
+                networkCalls++
+                listOf(updatedRemote)
+            }
+            assertEquals(2, networkCalls)
+            val refreshedEntry = ModelStoreRepository.readCuratedCacheEntry(cacheFile)!!
+            assertEquals(expiredTime + 5_000L, refreshedEntry.timestamp)
+            assertEquals("Cached Remote Model v2", refreshedEntry.models.first { it.id == "cached-remote-model" }.name)
+            assertEquals(3, successRefresh.getOrThrow().size)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

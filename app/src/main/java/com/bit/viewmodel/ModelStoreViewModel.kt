@@ -152,6 +152,7 @@ class ModelStoreViewModel @Inject constructor(
     val explorerRepoFiles: StateFlow<Map<String, List<com.bit.network.HuggingFaceFileResponse>>> = _explorerRepoFiles
 
     private var explorerSearchJob: Job? = null
+    private var curatedBackgroundRefreshJob: Job? = null
 
     // App's internal models directory
     private val appModelsDir = AppPaths.models(application)
@@ -184,14 +185,38 @@ class ModelStoreViewModel @Inject constructor(
     }
 
     fun loadModels(forceRefresh: Boolean = false) {
+        if (forceRefresh) {
+            curatedBackgroundRefreshJob?.cancel()
+        }
         viewModelScope.launch {
-            _isLoading.value = true
             _error.value = null
+            if (!forceRefresh) {
+                val cachedCurated = repository.loadCachedCuratedModels()
+                if (cachedCurated != null) {
+                    val repos = repositories.first()
+                    cachedRepos = repos
+                    val addedResult = if (repos.isNotEmpty()) {
+                        repository.getAvailableModels(repos, forceRefresh = false).getOrNull() ?: emptyList()
+                    } else {
+                        emptyList()
+                    }
+                    val combinedCached = (addedResult + cachedCurated).distinctBy { it.id }
+                    _curatedModels.value = combinedCached
+                    _models.value = combinedCached
+                    applyAllFilters()
 
+                    if (repository.isCuratedCacheExpired()) {
+                        launchBackgroundCuratedRefresh(addedResult)
+                    }
+                    return@launch
+                }
+            }
+
+            _isLoading.value = true
             try {
                 // 1. Fetch trending + specialized models
                 val curatedResult = repository.fetchCuratedModels(forceRefresh).getOrNull() ?: emptyList()
-                
+
                 // 2. Fetch user-added custom repositories
                 val repos = repositories.first()
                 cachedRepos = repos
@@ -203,7 +228,7 @@ class ModelStoreViewModel @Inject constructor(
 
                 // Combine and remove duplicates
                 val combined = (addedResult + curatedResult).distinctBy { it.id }
-                
+
                 _curatedModels.value = combined
                 _models.value = combined
                 applyAllFilters()
@@ -211,6 +236,23 @@ class ModelStoreViewModel @Inject constructor(
                 _error.value = e.message
             } finally {
                 _isLoading.value = false
+            }
+        }
+    }
+
+    private fun launchBackgroundCuratedRefresh(addedModels: List<HuggingFaceModel>) {
+        curatedBackgroundRefreshJob?.cancel()
+        curatedBackgroundRefreshJob = viewModelScope.launch {
+            try {
+                val refreshed = repository.fetchCuratedModels(forceRefresh = true).getOrNull() ?: return@launch
+                val combined = (addedModels + refreshed).distinctBy { it.id }
+                if (combined != _curatedModels.value) {
+                    _curatedModels.value = combined
+                    _models.value = combined
+                    applyAllFilters()
+                }
+            } catch (e: Exception) {
+                Log.w("ModelStoreViewModel", "Background curated catalog refresh failed; keeping cache", e)
             }
         }
     }

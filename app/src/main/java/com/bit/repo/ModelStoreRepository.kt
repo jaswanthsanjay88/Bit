@@ -28,9 +28,14 @@ data class ModelStoreCache(
     val cacheVersion: Int = 0,
     val removedIds: List<String> = emptyList()
 ) {
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean {
+        return timestamp <= 0L || nowMs < timestamp || (nowMs - timestamp) >= CURATED_CACHE_TTL_MS
+    }
+
     companion object {
         // Bump this when filtering or curated catalog changes to auto-invalidate stale caches
         const val CURRENT_VERSION = 11
+        const val CURATED_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
     }
 }
 
@@ -215,6 +220,72 @@ class ModelStoreRepository(private val context: Context) {
             return result
         }
 
+        private val cacheJson = Json { ignoreUnknownKeys = true; prettyPrint = false }
+
+        internal fun readCuratedCacheEntry(cacheFile: File): ModelStoreCache? {
+            return try {
+                if (!cacheFile.exists()) return null
+                val body = cacheFile.readText()
+                val cache = runCatching { cacheJson.decodeFromString<ModelStoreCache>(body) }.getOrNull()
+                if (cache == null || cache.cacheVersion < ModelStoreCache.CURRENT_VERSION) {
+                    // Invalidate legacy pre-v10 or unversioned raw curated cache immediately
+                    cacheFile.delete()
+                    return null
+                }
+                val active = cache.models.filterNot { isDeprecatedModel(it) }
+                if (active.isEmpty()) return null
+                cache.copy(models = active)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        internal fun refreshCuratedCatalogFromSource(
+            cacheFile: File,
+            builtIn: List<HuggingFaceModel>,
+            forceRefresh: Boolean,
+            nowMs: Long = System.currentTimeMillis(),
+            networkFetcher: () -> List<HuggingFaceModel>?
+        ): Result<List<HuggingFaceModel>> {
+            val cachedEntry = readCuratedCacheEntry(cacheFile)
+            if (!forceRefresh && cachedEntry != null && !cachedEntry.isExpired(nowMs)) {
+                return Result.success(cachedEntry.models)
+            }
+
+            val networkModels = networkFetcher()
+            if (networkModels != null) {
+                val merged = mergeCuratedCatalog(builtIn = builtIn, remote = networkModels)
+                if (merged.isNotEmpty()) {
+                    try {
+                        val removedIds = networkModels.filter { it.removed }.map { it.id }.distinct()
+                        val cacheData = ModelStoreCache(
+                            models = merged,
+                            timestamp = nowMs,
+                            cacheVersion = ModelStoreCache.CURRENT_VERSION,
+                            removedIds = removedIds
+                        )
+                        cacheFile.parentFile?.mkdirs()
+                        cacheFile.writeText(cacheJson.encodeToString(cacheData))
+                    } catch (_: Exception) {
+                        // Best-effort cache persistence
+                    }
+                    return Result.success(merged)
+                }
+            }
+
+            // Network failed or returned nothing usable: keep any existing cache intact
+            if (cachedEntry != null) {
+                return Result.success(cachedEntry.models)
+            }
+
+            val fallback = mergeCuratedCatalog(builtIn = builtIn, remote = null)
+            return if (fallback.isNotEmpty()) {
+                Result.success(fallback)
+            } else {
+                Result.failure(Exception("Failed to fetch curated models from API"))
+            }
+        }
+
         internal fun parseCuratedJson(jsonString: String): List<HuggingFaceModel> {
             val models = mutableListOf<HuggingFaceModel>()
             try {
@@ -315,51 +386,23 @@ class ModelStoreRepository(private val context: Context) {
         }
     }
 
-    suspend fun fetchCuratedModels(forceRefresh: Boolean = false): Result<List<HuggingFaceModel>> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        if (!forceRefresh) {
-            loadCuratedDiskCache()?.let { return@withContext Result.success(it) }
-        }
-
-        val networkModels = fetchCuratedModelsFromNetwork()
-        val cachedEntry = loadCuratedDiskCacheEntry()
-        val cachedRemoteWithTombstones = cachedEntry?.let { entry ->
-            entry.models + entry.removedIds.map { removedId ->
-                HuggingFaceModel(
-                    id = removedId,
-                    name = "",
-                    description = "",
-                    fileUri = "",
-                    approximateSize = "",
-                    modelType = ModelType.GGUF,
-                    isZip = false,
-                    removed = true
-                )
-            }
-        }
-        val effectiveRemote = networkModels ?: cachedRemoteWithTombstones
-        val models = mergeCuratedCatalog(
-            builtIn = getBuiltInCuratedModels(),
-            remote = effectiveRemote
-        )
-
-        if (models.isNotEmpty()) {
-            try { 
-                val removedIds = effectiveRemote?.filter { it.removed }?.map { it.id }?.distinct().orEmpty()
-                val cacheData = ModelStoreCache(
-                    models = models,
-                    timestamp = System.currentTimeMillis(),
-                    cacheVersion = ModelStoreCache.CURRENT_VERSION,
-                    removedIds = removedIds
-                )
-                curatedCacheFile.writeText(json.encodeToString(cacheData)) 
-            } catch (e: Exception) {
-                Log.w("ModelStoreRepository", "Failed to write curated disk cache", e)
-            }
-            return@withContext Result.success(models)
-        }
-
-        Result.failure(Exception("Failed to fetch curated models from API"))
+    fun loadCachedCuratedModels(): List<HuggingFaceModel>? {
+        return readCuratedCacheEntry(curatedCacheFile)?.models
     }
+
+    fun isCuratedCacheExpired(nowMs: Long = System.currentTimeMillis()): Boolean {
+        return readCuratedCacheEntry(curatedCacheFile)?.isExpired(nowMs) ?: true
+    }
+
+    suspend fun fetchCuratedModels(forceRefresh: Boolean = false): Result<List<HuggingFaceModel>> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            refreshCuratedCatalogFromSource(
+                cacheFile = curatedCacheFile,
+                builtIn = getBuiltInCuratedModels(),
+                forceRefresh = forceRefresh,
+                networkFetcher = ::fetchCuratedModelsFromNetwork
+            )
+        }
 
     private fun fetchCuratedModelsFromNetwork(): List<HuggingFaceModel>? {
         val urlsToTry = listOf(CURATED_API_URL, CURATED_API_RAW_URL, CURATED_API_ALT_URL)
@@ -791,26 +834,7 @@ class ModelStoreRepository(private val context: Context) {
     }
 
     private fun loadCuratedDiskCache(): List<HuggingFaceModel>? {
-        return loadCuratedDiskCacheEntry()?.models
-    }
-
-    private fun loadCuratedDiskCacheEntry(): ModelStoreCache? {
-        return try {
-            if (!curatedCacheFile.exists()) return null
-            val body = curatedCacheFile.readText()
-            val cache = runCatching { json.decodeFromString<ModelStoreCache>(body) }.getOrNull()
-            if (cache == null || cache.cacheVersion < ModelStoreCache.CURRENT_VERSION) {
-                // Invalidate legacy pre-v10 or unversioned raw curated cache immediately
-                curatedCacheFile.delete()
-                return null
-            }
-            val active = cache.models.filterNot { isDeprecatedModel(it) }
-            if (active.isEmpty()) return null
-            cache.copy(models = active)
-        } catch (e: Exception) {
-            Log.e("ModelStoreRepository", "Failed to load curated cache", e)
-            null
-        }
+        return readCuratedCacheEntry(curatedCacheFile)?.models
     }
 
     private suspend fun fetchAndCache(
