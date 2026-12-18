@@ -25,7 +25,8 @@ import com.google.gson.JsonObject
 data class ModelStoreCache(
     val models: List<HuggingFaceModel>,
     val timestamp: Long,
-    val cacheVersion: Int = 0
+    val cacheVersion: Int = 0,
+    val removedIds: List<String> = emptyList()
 ) {
     companion object {
         // Bump this when filtering or curated catalog changes to auto-invalidate stale caches
@@ -164,15 +165,153 @@ class ModelStoreRepository(private val context: Context) {
             return false
         }
 
+        private val ALLOWED_REMOTE_TYPES = setOf(
+            "GGUF", "LLM", "SD", "DIFFUSION", "TTS", "STT", "VLM", "VISION", "EMBEDDING", "EMBED"
+        )
+
+        internal fun isValidCuratedEntry(model: HuggingFaceModel): Boolean {
+            if (model.id.isBlank()) return false
+            if (model.removed) return true
+            if (model.name.isBlank()) return false
+            val uri = model.fileUri.trim()
+            if (uri.isBlank() || (!uri.startsWith("https://") && !uri.startsWith("http://"))) return false
+            if (model.sizeBytes < 0L || model.minRamGb < 0) return false
+            val proj = model.projectorUrl?.trim()
+            if (!proj.isNullOrEmpty() && !proj.startsWith("https://") && !proj.startsWith("http://")) return false
+            return true
+        }
+
         fun mergeCuratedCatalog(
             builtIn: List<HuggingFaceModel>,
             remote: List<HuggingFaceModel>?
         ): List<HuggingFaceModel> {
-            val builtInIds = builtIn.map { it.id }.toSet()
-            val remoteExtras = remote.orEmpty().filter { m ->
-                !isDeprecatedModel(m) && m.id !in builtInIds
+            val validRemoteById = LinkedHashMap<String, HuggingFaceModel>()
+            for (entry in remote.orEmpty()) {
+                if (!isValidCuratedEntry(entry)) continue
+                if (isDeprecatedModel(entry)) continue
+                validRemoteById[entry.id] = entry
             }
-            return (builtIn + remoteExtras).distinctBy { it.id }
+
+            val result = mutableListOf<HuggingFaceModel>()
+            val handledIds = HashSet<String>()
+
+            for (local in builtIn) {
+                if (!handledIds.add(local.id)) continue
+                val remoteEntry = validRemoteById[local.id]
+                when {
+                    remoteEntry == null -> result.add(local)
+                    remoteEntry.removed -> Unit
+                    else -> result.add(remoteEntry)
+                }
+            }
+
+            for ((id, remoteEntry) in validRemoteById) {
+                if (remoteEntry.removed) continue
+                if (handledIds.add(id)) {
+                    result.add(remoteEntry)
+                }
+            }
+
+            return result
+        }
+
+        internal fun parseCuratedJson(jsonString: String): List<HuggingFaceModel> {
+            val models = mutableListOf<HuggingFaceModel>()
+            try {
+                val root = com.google.gson.JsonParser.parseString(jsonString).asJsonObject
+                val array = root.getAsJsonArray("models") ?: return models
+
+                array.forEach { element ->
+                    if (!element.isJsonObject) return@forEach
+                    try {
+                        val item = element.asJsonObject
+                        val id = item.get("id")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+                            ?.takeIf { it.isNotEmpty() } ?: return@forEach
+                        val removed = item.get("removed")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
+
+                        val typeEl = item.get("type")?.takeIf { it.isJsonPrimitive }
+                        val typeStr = typeEl?.asString?.trim()?.uppercase(Locale.US) ?: "GGUF"
+                        if (typeEl != null && typeStr !in ALLOWED_REMOTE_TYPES) {
+                            return@forEach
+                        }
+                        val modelType = when (typeStr) {
+                            "GGUF", "LLM" -> ModelType.GGUF
+                            "SD", "DIFFUSION" -> ModelType.SD
+                            "TTS" -> ModelType.TTS
+                            "STT" -> ModelType.STT
+                            "VLM", "VISION" -> ModelType.VLM
+                            "EMBEDDING", "EMBED" -> ModelType.EMBEDDING
+                            else -> return@forEach
+                        }
+
+                        if (removed) {
+                            models.add(
+                                HuggingFaceModel(
+                                    id = id,
+                                    name = item.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: "",
+                                    description = item.get("description")?.takeIf { it.isJsonPrimitive }?.asString ?: "",
+                                    fileUri = item.get("url")?.takeIf { it.isJsonPrimitive }?.asString ?: "",
+                                    approximateSize = item.get("size")?.takeIf { it.isJsonPrimitive }?.asString ?: "Unknown",
+                                    modelType = modelType,
+                                    isZip = item.get("isZip")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false,
+                                    removed = true
+                                )
+                            )
+                            return@forEach
+                        }
+
+                        val name = item.get("name")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+                            ?.takeIf { it.isNotEmpty() } ?: return@forEach
+                        val url = item.get("url")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+                            ?.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: return@forEach
+                        val description = item.get("description")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+                        val size = item.get("size")?.takeIf { it.isJsonPrimitive }?.asString ?: "Unknown"
+                        val sizeBytes = item.get("sizeBytes")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+                        val minRamGb = item.get("minRamGb")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                        if (sizeBytes < 0L || minRamGb < 0) return@forEach
+
+                        val projectorUrl = item.get("projectorUrl")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                        if (projectorUrl != null && !projectorUrl.startsWith("https://") && !projectorUrl.startsWith("http://")) {
+                            return@forEach
+                        }
+
+                        val tags = mutableListOf<String>()
+                        item.getAsJsonArray("tags")?.forEach { t ->
+                            if (t.isJsonPrimitive) t.asString.takeIf { it.isNotBlank() }?.let { tags.add(it) }
+                        }
+
+                        models.add(
+                            HuggingFaceModel(
+                                id = id,
+                                name = name,
+                                description = description,
+                                fileUri = url,
+                                projectorUrl = projectorUrl,
+                                approximateSize = size,
+                                modelType = modelType,
+                                isZip = item.get("isZip")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false,
+                                runOnCpu = item.get("runOnCpu")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false,
+                                textEmbeddingSize = item.get("textEmbeddingSize")?.takeIf { it.isJsonPrimitive }?.asInt ?: 768,
+                                tags = tags,
+                                requiresNPU = item.get("requiresNPU")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false,
+                                chipsetSuffix = item.get("chipsetSuffix")?.takeIf { it.isJsonPrimitive }?.asString,
+                                repositoryUrl = "",
+                                minRamGb = minRamGb,
+                                sizeBytes = sizeBytes,
+                                icon = item.get("icon")?.takeIf { it.isJsonPrimitive }?.asString,
+                                iconUrl = item.get("iconUrl")?.takeIf { it.isJsonPrimitive }?.asString,
+                                removed = false
+                            )
+                        )
+                    } catch (_: Exception) {
+                        // Skip malformed entry and keep remaining entries + built-in fallback
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("ModelStoreRepository", "Error parsing curated JSON", e)
+            }
+            return models
         }
     }
 
@@ -182,15 +321,36 @@ class ModelStoreRepository(private val context: Context) {
         }
 
         val networkModels = fetchCuratedModelsFromNetwork()
-        val cachedFallback = loadCuratedDiskCache()
+        val cachedEntry = loadCuratedDiskCacheEntry()
+        val cachedRemoteWithTombstones = cachedEntry?.let { entry ->
+            entry.models + entry.removedIds.map { removedId ->
+                HuggingFaceModel(
+                    id = removedId,
+                    name = "",
+                    description = "",
+                    fileUri = "",
+                    approximateSize = "",
+                    modelType = ModelType.GGUF,
+                    isZip = false,
+                    removed = true
+                )
+            }
+        }
+        val effectiveRemote = networkModels ?: cachedRemoteWithTombstones
         val models = mergeCuratedCatalog(
             builtIn = getBuiltInCuratedModels(),
-            remote = networkModels ?: cachedFallback
+            remote = effectiveRemote
         )
 
         if (models.isNotEmpty()) {
             try { 
-                val cacheData = ModelStoreCache(models, System.currentTimeMillis(), ModelStoreCache.CURRENT_VERSION)
+                val removedIds = effectiveRemote?.filter { it.removed }?.map { it.id }?.distinct().orEmpty()
+                val cacheData = ModelStoreCache(
+                    models = models,
+                    timestamp = System.currentTimeMillis(),
+                    cacheVersion = ModelStoreCache.CURRENT_VERSION,
+                    removedIds = removedIds
+                )
                 curatedCacheFile.writeText(json.encodeToString(cacheData)) 
             } catch (e: Exception) {
                 Log.w("ModelStoreRepository", "Failed to write curated disk cache", e)
@@ -630,68 +790,11 @@ class ModelStoreRepository(private val context: Context) {
         )
     }
 
-    private fun parseCuratedJson(jsonString: String): List<HuggingFaceModel> {
-        val models = mutableListOf<HuggingFaceModel>()
-        try {
-            val root = com.google.gson.JsonParser.parseString(jsonString).asJsonObject
-            val array = root.getAsJsonArray("models") ?: return models
-
-            array.forEach { element ->
-                if (!element.isJsonObject) return@forEach
-                val item = element.asJsonObject
-
-                val id = item.get("id")?.asString ?: return@forEach
-                val name = item.get("name")?.asString ?: return@forEach
-                val description = item.get("description")?.asString ?: ""
-                val url = item.get("url")?.asString ?: return@forEach
-                val size = item.get("size")?.asString ?: "Unknown"
-                val typeStr = item.get("type")?.asString ?: "GGUF"
-
-                val modelType = when (typeStr.uppercase(Locale.US)) {
-                    "GGUF", "LLM" -> ModelType.GGUF
-                    "SD", "DIFFUSION" -> ModelType.SD
-                    "TTS" -> ModelType.TTS
-                    "STT" -> ModelType.STT
-                    "VLM", "VISION" -> ModelType.VLM
-                    "EMBEDDING", "EMBED" -> ModelType.EMBEDDING
-                    else -> ModelType.GGUF
-                }
-
-                val tags = mutableListOf<String>()
-                item.getAsJsonArray("tags")?.forEach { t ->
-                    if (t.isJsonPrimitive) t.asString.takeIf { it.isNotBlank() }?.let { tags.add(it) }
-                }
-
-                models.add(
-                    HuggingFaceModel(
-                        id = id,
-                        name = name,
-                        description = description,
-                        fileUri = url,
-                        projectorUrl = item.get("projectorUrl")?.asString,
-                        approximateSize = size,
-                        modelType = modelType,
-                        isZip = item.get("isZip")?.asBoolean ?: false,
-                        runOnCpu = item.get("runOnCpu")?.asBoolean ?: false,
-                        textEmbeddingSize = item.get("textEmbeddingSize")?.asInt ?: 768,
-                        tags = tags,
-                        requiresNPU = item.get("requiresNPU")?.asBoolean ?: false,
-                        chipsetSuffix = item.get("chipsetSuffix")?.asString,
-                        repositoryUrl = "",
-                        minRamGb = item.get("minRamGb")?.asInt ?: 0,
-                        sizeBytes = item.get("sizeBytes")?.asLong ?: 0L,
-                        icon = item.get("icon")?.asString,
-                        iconUrl = item.get("iconUrl")?.asString
-                    )
-                )
-            }
-        } catch (e: Exception) {
-            Log.e("ModelStoreRepository", "Error parsing curated JSON", e)
-        }
-        return models
+    private fun loadCuratedDiskCache(): List<HuggingFaceModel>? {
+        return loadCuratedDiskCacheEntry()?.models
     }
 
-    private fun loadCuratedDiskCache(): List<HuggingFaceModel>? {
+    private fun loadCuratedDiskCacheEntry(): ModelStoreCache? {
         return try {
             if (!curatedCacheFile.exists()) return null
             val body = curatedCacheFile.readText()
@@ -701,7 +804,9 @@ class ModelStoreRepository(private val context: Context) {
                 curatedCacheFile.delete()
                 return null
             }
-            cache.models.filterNot { isDeprecatedModel(it) }.ifEmpty { null }
+            val active = cache.models.filterNot { isDeprecatedModel(it) }
+            if (active.isEmpty()) return null
+            cache.copy(models = active)
         } catch (e: Exception) {
             Log.e("ModelStoreRepository", "Failed to load curated cache", e)
             null
