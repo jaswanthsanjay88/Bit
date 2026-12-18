@@ -1,0 +1,142 @@
+name: Validate Model Store Catalog
+
+on:
+  pull_request:
+    paths:
+      - 'site/api/models.json'
+
+permissions:
+  contents: read
+
+jobs:
+  validate-catalog:
+    name: Validate site/api/models.json
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@v4
+
+      - name: Validate model catalog entries and download links
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          import sys
+          import urllib.error
+          import urllib.request
+
+          CATALOG_PATH = "site/api/models.json"
+          ALLOWED_TYPES = {
+              "GGUF", "LLM", "SD", "DIFFUSION", "TTS", "STT",
+              "VLM", "VISION", "EMBEDDING", "EMBED",
+          }
+          SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+          class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirectHandler())
+
+          def check_head_url(url: str) -> tuple[bool, str]:
+              if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+                  return False, f"download URL must start with https:// or http:// (got {url!r})"
+              req = urllib.request.Request(
+                  url,
+                  method="HEAD",
+                  headers={"User-Agent": "BIT-Model-Store-CI"},
+              )
+              try:
+                  with opener.open(req, timeout=15) as resp:
+                      status = resp.getcode()
+              except urllib.error.HTTPError as e:
+                  status = e.code
+              except Exception as exc:
+                  return False, f"HEAD {url} failed ({exc})"
+              if status in (200, 302):
+                  return True, ""
+              return False, f"HEAD {url} returned HTTP {status} (expected 200 or 302)"
+
+          try:
+              with open(CATALOG_PATH, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+          except Exception as exc:
+              print(f"::error::{CATALOG_PATH}: invalid JSON ({exc})", file=sys.stderr)
+              sys.exit(1)
+
+          if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+              print(f"::error::{CATALOG_PATH}: top-level object must contain a 'models' array", file=sys.stderr)
+              sys.exit(1)
+
+          models = data["models"]
+          seen_ids: dict[str, int] = {}
+          bad_messages: list[str] = []
+
+          for idx, entry in enumerate(models):
+              issues: list[str] = []
+              if not isinstance(entry, dict):
+                  bad_messages.append(f"Entry #{idx} (<non-object>): must be a JSON object")
+                  continue
+
+              raw_id = entry.get("id")
+              entry_id = raw_id.strip() if isinstance(raw_id, str) else ""
+              label = entry_id or f"index-{idx}"
+
+              if not entry_id:
+                  issues.append("missing or empty 'id'")
+              elif entry_id in seen_ids:
+                  issues.append(f"duplicate 'id' (first seen at index {seen_ids[entry_id]})")
+              else:
+                  seen_ids[entry_id] = idx
+
+              is_removed = entry.get("removed") is True
+
+              if "type" in entry or not is_removed:
+                  raw_type = entry.get("type")
+                  if not isinstance(raw_type, str) or raw_type.strip().upper() not in ALLOWED_TYPES:
+                      issues.append(
+                          f"invalid 'type' {raw_type!r} (expected one of {sorted(ALLOWED_TYPES)})"
+                      )
+
+              if "sha256" in entry and entry["sha256"] is not None:
+                  raw_sha = entry["sha256"]
+                  if not isinstance(raw_sha, str) or not SHA256_RE.match(raw_sha.strip()):
+                      issues.append("'sha256' must be 64 hex characters")
+
+              if not is_removed:
+                  size_bytes = entry.get("sizeBytes")
+                  if (
+                      isinstance(size_bytes, bool)
+                      or not isinstance(size_bytes, (int, float))
+                      or size_bytes <= 0
+                  ):
+                      issues.append(f"'sizeBytes' must be a positive number (got {size_bytes!r})")
+
+                  min_ram_gb = entry.get("minRamGb")
+                  if (
+                      isinstance(min_ram_gb, bool)
+                      or not isinstance(min_ram_gb, (int, float))
+                      or min_ram_gb <= 0
+                  ):
+                      issues.append(f"'minRamGb' must be a positive number (got {min_ram_gb!r})")
+
+                  url_ok, url_err = check_head_url(entry.get("url"))
+                  if not url_ok:
+                      issues.append(url_err)
+
+                  proj_url = entry.get("projectorUrl")
+                  if proj_url:
+                      proj_ok, proj_err = check_head_url(proj_url)
+                      if not proj_ok:
+                          issues.append(f"projectorUrl: {proj_err}")
+
+              if issues:
+                  bad_messages.append(f"Entry #{idx} ({label}): " + "; ".join(issues))
+
+          if bad_messages:
+              for msg in bad_messages:
+                  print(f"::error::{msg}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Validated {len(models)} model store entries cleanly.")
+          PY
