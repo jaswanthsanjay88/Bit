@@ -24,7 +24,7 @@ const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : use
 const STORY = [
   "This website was made by me",
   "inside an Android phone",
-  "using ChatGPT 6.3 Astra",
+  "using Inbuild Free Models",
 ];
 
 const C = {
