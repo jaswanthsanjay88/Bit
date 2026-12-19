@@ -32,7 +32,7 @@ export const Phone: React.FC<PhoneProps> = ({
     sm: 'w-[160px] sm:w-[185px] md:w-[205px]',
     md: 'w-[190px] sm:w-[220px] md:w-[240px]',
     lg: 'w-[275px] sm:w-[315px] md:w-[340px] lg:w-[min(365px,39vh)] xl:w-[min(390px,41vh)]',
-    hero: 'w-[255px] sm:w-[295px] md:w-[320px] lg:w-[340px]',
+    hero: 'w-[295px] sm:w-[340px] md:w-[370px] lg:w-[395px]',
   }[size];
 
   return (
