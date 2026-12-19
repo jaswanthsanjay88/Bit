@@ -1,0 +1,195 @@
+{
+  "build": {
+    "package": "com.bit.agent",
+    "variant": "debug",
+    "version_code": 93,
+    "version_name": "2.1.9"
+  },
+  "captured_at": "2026-11-28T12:39:46Z",
+  "comparability": {
+    "host_scan": false,
+    "reason": "ART frame timing is not comparable to native Rust wall time",
+    "sample_status": "ok",
+    "thermal_controlled": true,
+    "warmup": false
+  },
+  "device": {
+    "abi": "arm64-v8a",
+    "android_version": "16",
+    "api_level": 36,
+    "model": "Infinix X6873",
+    "serial": "1433631598120876"
+  },
+  "elsewhere": [
+    {
+      "samples": 1167,
+      "self": 0.11810000000000001,
+      "symbol": "__ioctl",
+      "total": 0.11810000000000001
+    },
+    {
+      "samples": 1007,
+      "self": 0.10189999999999999,
+      "symbol": "art::System_arraycopy(_JNIEnv*, _jclass*, _jobject*, int, _jobject*, int, int) (.__uniq.110717464938643750821353004938495288567)",
+      "total": 0.1024
+    },
+    {
+      "samples": 956,
+      "self": 0.0967,
+      "symbol": "syscall",
+      "total": 0.0967
+    },
+    {
+      "samples": 476,
+      "self": 0.0482,
+      "symbol": "__ppoll",
+      "total": 0.0482
+    },
+    {
+      "samples": 322,
+      "self": 0.0326,
+      "symbol": "art::jit::JitCodeCache::SweepRootTables(art::IsMarkedVisitor*)",
+      "total": 0.0344
+    }
+  ],
+  "hot_methods": [
+    {
+      "samples": 0,
+      "self": 0.0,
+      "symbol": "com.bit.util.StreamingFrameMetricsTracker$$ExternalSyntheticLambda0.onFrame",
+      "total": 0.1061
+    },
+    {
+      "samples": 0,
+      "self": 0.0,
+      "symbol": "com.bit.util.StreamingFrameMetricsTracker.startTracking$lambda$1",
+      "total": 0.1061
+    },
+    {
+      "samples": 0,
+      "self": 0.0,
+      "symbol": "com.bit.ui.run.RunStreamMapper.stepToStreamItem$app",
+      "total": 0.0576
+    },
+    {
+      "samples": 0,
+      "self": 0.0,
+      "symbol": "com.bit.ui.screen.home.BodyContentKt.BodyContent-eKw1uXw",
+      "total": 0.056100000000000004
+    },
+    {
+      "samples": 4,
+      "self": 0.0004,
+      "symbol": "com.bit.ui.run.RunStreamMapper.mapLiveStream",
+      "total": 0.0542
+    },
+    {
+      "samples": 0,
+      "self": 0.0,
+      "symbol": "com.bit.ui.screen.home.BodyContentKt$$ExternalSyntheticLambda87.invoke",
+      "total": 0.0528
+    },
+    {
+      "samples": 0,
+      "self": 0.0,
+      "symbol": "com.bit.ui.screen.home.BodyContentKt.BodyContent_eKw1uXw$lambda$86",
+      "total": 0.0527
+    },
+    {
+      "samples": 1,
+      "self": 0.0001,
+      "symbol": "com.bit.ui.run.RunStreamMapper.formatRawStep",
+      "total": 0.027999999999999997
+    },
+    {
+      "samples": 0,
+      "self": 0.0,
+      "symbol": "com.bit.ui.screen.home.BodyContentKt$$ExternalSyntheticLambda52.invoke",
+      "total": 0.0265
+    },
+    {
+      "samples": 0,
+      "self": 0.0,
+      "symbol": "com.bit.ui.screen.home.BodyContentKt.$r8$lambda$y4A0nXHeBXOQoJS8Y0jZEuylY1Y",
+      "total": 0.0265
+    },
+    {
+      "samples": 0,
+      "self": 0.0,
+      "symbol": "com.bit.ui.screen.home.BodyContentKt.BodyContent_eKw1uXw$lambda$85$0$5$2$0",
+      "total": 0.0265
+    },
+    {
+      "samples": 0,
+      "self": 0.0,
+      "symbol": "com.bit.ui.run.RunStreamMapper.mapCompletedGroup",
+      "total": 0.0264
+    },
+    {
+      "samples": 0,
+      "self": 0.0,
+      "symbol": "com.bit.ui.run.RunStreamMapper.formatRawStep$default",
+      "total": 0.0262
+    },
+    {
+      "samples": 0,
+      "self": 0.0,
+      "symbol": "com.bit.ui.run.RunStreamMapper.extractScreenshotPaths",
+      "total": 0.0192
+    },
+    {
+      "samples": 0,
+      "self": 0.0,
+      "symbol": "com.bit.agent.approval.ShellSafetyPolicy.normalizeToContainerPath",
+      "total": 0.014499999999999999
+    },
+    {
+      "samples": 2,
+      "self": 0.0002,
+      "symbol": "com.bit.ui.run.RunStreamKt$$ExternalSyntheticLambda53.invoke",
+      "total": 0.0137
+    },
+    {
+      "samples": 2,
+      "self": 0.0002,
+      "symbol": "com.bit.ui.run.RunStreamKt.ShimmerText_pAZo6Ak$lambda$3$0",
+      "total": 0.013500000000000002
+    },
+    {
+      "samples": 0,
+      "self": 0.0,
+      "symbol": "com.bit.ui.run.RunStreamKt.$r8$lambda$w_7BM12yrAct1_gxQJML5KfZbgg",
+      "total": 0.0134
+    },
+    {
+      "samples": 1,
+      "self": 0.0001,
+      "symbol": "com.bit.ui.bit.BitKt.Bit_cf5BqRc$lambda$3$0",
+      "total": 0.0108
+    },
+    {
+      "samples": 1,
+      "self": 0.0001,
+      "symbol": "com.bit.ui.run.RunStreamMapper.buildResultSummary$app",
+      "total": 0.010700000000000001
+    }
+  ],
+  "imported_at": "2026-11-28T12:39:46Z",
+  "imported_by": "fast-anything 0.9.0",
+  "measured_on": "ART",
+  "provenance": {
+    "captured_by": "fast-anything 0.9.0 scan --android",
+    "input": "perf.data",
+    "input_sha256": "17268ecad7f4cf7c781226f3e63c9f995379f74341eb33ec2a2355cc88ae7986"
+  },
+  "samples": {
+    "cpu_samples": 9884,
+    "duration_s": 6.0
+  },
+  "schema_version": 1,
+  "source": "android-simpleperf",
+  "symbolization": "simpleperf report on the device",
+  "thermal": {
+    "status": 0
+  }
+}
