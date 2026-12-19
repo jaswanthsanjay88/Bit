@@ -10,6 +10,8 @@
 // - It renders nothing on the server and nothing until the browser has hydrated, so if
 //   client JS ever fails the site stays usable and can never be stuck behind a black curtain.
 // Hooks into markup via: data-nav-logo, data-hero-line, data-hero-fade, data-hero-phone.
+// Phone check: open the site with ?introdebug=1 and a yellow badge shows for 8s if this
+// component is running at all (no badge = JS is not running on that device).
 //
 // RULE: never put inline `transform` styles on anything GSAP animates here. GSAP converts
 // them into pixel values and they stack on top of its own xPercent/yPercent.
@@ -59,7 +61,23 @@ export default function BitIntro() {
 
   // 1. Client only: decide whether the intro should play.
   useEffect(() => {
-    const force = new URLSearchParams(window.location.search).has("intro");
+    const params = new URLSearchParams(window.location.search);
+    const force = params.has("intro");
+    if (params.has("introdebug")) {
+      const visibleLogos = Array.from(document.querySelectorAll<HTMLElement>("[data-nav-logo]")).filter(
+        (el) => el.getBoundingClientRect().width > 0
+      ).length;
+      const badge = document.createElement("div");
+      badge.textContent =
+        `BitIntro v5 | JS running | screen ${window.innerWidth}x${window.innerHeight} | ` +
+        `reduce motion ${window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "ON" : "off"} | ` +
+        `visible nav logos ${visibleLogos}`;
+      badge.style.cssText =
+        "position:fixed;left:8px;right:8px;top:8px;z-index:10001;padding:8px 10px;border-radius:8px;" +
+        "background:#ff0;color:#000;font:12px/1.4 monospace;pointer-events:none";
+      document.body.appendChild(badge);
+      window.setTimeout(() => badge.remove(), 8000);
+    }
     let seen = false;
     if (C.oncePerSession && !force) {
       try {
@@ -74,12 +92,16 @@ export default function BitIntro() {
     if (phase !== "play") return;
 
     const html = document.documentElement;
-    const logo = document.querySelector<HTMLElement>("[data-nav-logo]");
+    // Phones often have a different nav logo element: use the one that is actually visible.
+    const logo =
+      Array.from(document.querySelectorAll<HTMLElement>("[data-nav-logo]")).find(
+        (el) => el.getBoundingClientRect().width > 0
+      ) ?? null;
     const lines = linesRef.current.filter((el): el is HTMLSpanElement => !!el);
     const systemReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const reduced = C.respectReducedMotion && systemReduced;
     console.info(
-      `[BitIntro v4] playing the ${reduced ? "calm fade-only version" : "full animation"}` +
+      `[BitIntro v5] playing the ${reduced ? "calm fade-only version" : "full animation"}` +
         (systemReduced ? " (this system has reduce motion on)" : "")
     );
     let ctx: gsap.Context | undefined;
@@ -257,7 +279,7 @@ export default function BitIntro() {
       <div
         ref={curtain}
         aria-hidden
-        style={{ position: "fixed", inset: 0, zIndex: 9998, background: C.curtain, clipPath: "inset(0% 0% 0% 0%)" }}
+        style={{ position: "fixed", inset: 0, zIndex: 9998, background: C.curtain, clipPath: "inset(0% 0% 0% 0%)", touchAction: "none" }}
       />
       <div
         ref={bot}
@@ -322,14 +344,15 @@ export default function BitIntro() {
         onClick={() => tlRef.current?.timeScale(6)}
         style={{
           position: "fixed",
-          right: 24,
-          bottom: 24,
+          right: 8,
+          bottom: "calc(8px + env(safe-area-inset-bottom, 0px))",
+          padding: "14px 18px",
           zIndex: 10000,
           background: "none",
           border: 0,
           color: "#8a8a8a",
           font: "inherit",
-          fontSize: 13,
+          fontSize: 14,
           cursor: "pointer",
         }}
       >
