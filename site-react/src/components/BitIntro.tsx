@@ -22,8 +22,8 @@ const C = {
   landedBody: "#000", // bot body once it lands (matches nav logo)
   landedEye: "#fff", // bot eyes once it lands (matches nav logo)
   size: 112,
-  firstLineAt: 1.0, // seconds until the first story line starts
-  step: 1.5, // seconds between story lines
+  firstLineAt: 1.5, // seconds until the first story line starts
+  step: 2.2, // seconds between story lines
   lineHeight: 48, // pixel height for each text line mask
   seenKey: "bit-intro-seen",
 };

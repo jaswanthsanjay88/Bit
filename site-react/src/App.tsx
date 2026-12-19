@@ -36,35 +36,6 @@ export function App() {
     document.documentElement.classList.remove('dark');
   }, []);
 
-  useEffect(() => {
-    const onScroll = () => {
-      const sections: Array<{ id: string; mood: BotExpression }> = [
-        { id: 'download', mood: 'happy' },
-        { id: 'faq', mood: 'searching' },
-        { id: 'how-it-works', mood: 'thinking' },
-        { id: 'comparison', mood: 'reviewing' },
-        { id: 'features', mood: 'coding' },
-        { id: 'agents', mood: 'thinking' },
-      ];
-
-      for (const s of sections) {
-        const el = document.getElementById(s.id);
-        if (el) {
-          const rect = el.getBoundingClientRect();
-          if (rect.top <= window.innerHeight * 0.45 && rect.bottom >= 120) {
-            setScrollMood(s.mood);
-            return;
-          }
-        }
-      }
-      setScrollMood('neutral');
-    };
-
-    window.addEventListener('scroll', onScroll, { passive: true });
-    onScroll();
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
-
   return (
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen bg-white text-[#0a0a0a] font-sans antialiased selection:bg-[#0a0a0a] selection:text-white flex flex-col">
