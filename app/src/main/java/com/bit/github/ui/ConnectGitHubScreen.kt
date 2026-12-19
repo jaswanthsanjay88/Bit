@@ -440,7 +440,7 @@ fun ConnectGitHubScreen(
 
                         if (isAppUserToken) {
                             Text(
-                                text = "GitHub App sign-in grants push/pull to installed repos. To let BIT create new repos automatically, use a Personal Access Token with repo permission.",
+                                text = "GitHub App sign-in can push, pull, and create repositories when Repository creation is Read and write and you have approved it. If creating a repo fails after you add that permission, disconnect and sign in again.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center

@@ -138,7 +138,12 @@ class DoctorTool(
         val scopes = resp.scopesHeader?.trim().orEmpty()
         if (scopes.isEmpty()) {
             if (token.startsWith("ghu_")) {
-                lines += "[warn] GitHub App user token (ghu_): push/pull works on repositories selected in GitHub App Installations, while creating new repos via API requires a Personal Access Token (Settings -> GitHub Integration)"
+                val installations = runCatching { api("/user/installations", token) }.getOrNull()
+                if (installations != null && installations.code == 200 && githubInstallationCanCreateRepos(installations.body)) {
+                    lines += "[ok] GitHub App user token can create repositories (Repository creation or Administration write is granted). Use github_create_repo."
+                } else {
+                    lines += "[warn] GitHub App user token is missing Repository creation (write). Set that permission on the GitHub App, install the app on your account, then disconnect and sign in again in BIT. github_create_repo works after that approval; a personal access token is not required."
+                }
             } else {
                 lines += "[ok] fine-grained PAT token (granular repository/account permissions managed on GitHub)"
             }

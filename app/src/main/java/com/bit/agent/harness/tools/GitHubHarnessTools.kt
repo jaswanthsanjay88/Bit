@@ -31,10 +31,17 @@ internal data class GitHubRestResponse(
     val body: String,
     val nextPath: String?,
     val rateRemaining: Int?,
+    val acceptedPermissions: String?,
     val authenticated: Boolean
 )
 
-internal class GitHubRestException(val code: Int, message: String, val details: List<String> = emptyList()) : Exception(message)
+internal class GitHubRestException(
+    val code: Int,
+    override val message: String,
+    val body: String,
+    val acceptedPermissions: String?,
+    val details: List<String> = emptyList()
+) : Exception(message)
 
 /**
  * Shared REST client for GitHub API tools (read-only queries + audited pull request creation).
@@ -55,7 +62,12 @@ internal class GitHubRestClient(
     suspend fun get(rawPath: String): GitHubRestResponse = withContext(Dispatchers.IO) {
         val path = normalizeApiPath(rawPath)
         val token = runCatching { tokenProvider()?.takeIf { it.isNotBlank() } }.getOrElse { e ->
-            throw GitHubRestException(0, e.message ?: "Could not read GitHub credentials.")
+            throw GitHubRestException(
+                0,
+                e.message ?: "Could not read GitHub credentials.",
+                "",
+                null
+            )
         }
         val req = Request.Builder()
             .url("${apiBaseUrl.trimEnd('/')}$path")
@@ -69,8 +81,14 @@ internal class GitHubRestClient(
         client.newCall(req).execute().use { resp ->
             val body = resp.peekBody(4_000_000L).string()
             val remaining = resp.header("X-RateLimit-Remaining")?.toIntOrNull()
+            val acceptedPermissions = resp.header("X-Accepted-GitHub-Permissions")
             if (!resp.isSuccessful) {
-                throw GitHubRestException(resp.code, buildErrorMessage(resp.code, body, remaining, token != null))
+                throw GitHubRestException(
+                    resp.code,
+                    buildErrorMessage(resp.code, body, remaining, acceptedPermissions, token != null),
+                    body,
+                    acceptedPermissions
+                )
             }
             GitHubRestResponse(
                 path = path,
@@ -78,6 +96,7 @@ internal class GitHubRestClient(
                 body = SecretRedactor.redact(body),
                 nextPath = extractNextPage(resp.header("Link")),
                 rateRemaining = remaining,
+                acceptedPermissions = acceptedPermissions,
                 authenticated = token != null
             )
         }
@@ -86,7 +105,12 @@ internal class GitHubRestClient(
     suspend fun postJson(rawPath: String, payload: JSONObject): GitHubRestResponse = withContext(Dispatchers.IO) {
         val path = normalizeApiPath(rawPath)
         val token = tokenProvider()?.takeIf { it.isNotBlank() }
-            ?: throw GitHubRestException(401, "Connect your GitHub account in Settings first to create pull requests.")
+            ?: throw GitHubRestException(
+                401,
+                "Connect your GitHub account in Settings first to create pull requests.",
+                "",
+                null
+            )
         val req = Request.Builder()
             .url("${apiBaseUrl.trimEnd('/')}$path")
             .header("Accept", "application/vnd.github+json")
@@ -99,6 +123,7 @@ internal class GitHubRestClient(
         client.newCall(req).execute().use { resp ->
             val body = resp.peekBody(4_000_000L).string()
             val remaining = resp.header("X-RateLimit-Remaining")?.toIntOrNull()
+            val acceptedPermissions = resp.header("X-Accepted-GitHub-Permissions")
             if (!resp.isSuccessful) {
                 val parsed = runCatching { JSONObject(body) }.getOrNull()
                 val errDetails = mutableListOf<String>()
@@ -109,7 +134,13 @@ internal class GitHubRestClient(
                         if (msg.isNotBlank()) errDetails += msg
                     }
                 }
-                throw GitHubRestException(resp.code, buildErrorMessage(resp.code, body, remaining, true), errDetails)
+                throw GitHubRestException(
+                    resp.code,
+                    buildErrorMessage(resp.code, body, remaining, acceptedPermissions, true),
+                    body,
+                    acceptedPermissions,
+                    errDetails
+                )
             }
             GitHubRestResponse(
                 path = path,
@@ -117,6 +148,7 @@ internal class GitHubRestClient(
                 body = SecretRedactor.redact(body),
                 nextPath = extractNextPage(resp.header("Link")),
                 rateRemaining = remaining,
+                acceptedPermissions = acceptedPermissions,
                 authenticated = true
             )
         }
@@ -146,12 +178,21 @@ internal class GitHubRestClient(
         return runCatching { normalizeApiPath(match.groupValues[1]) }.getOrNull()
     }
 
-    private fun buildErrorMessage(code: Int, body: String, remaining: Int?, signedIn: Boolean): String {
+    private fun buildErrorMessage(
+        code: Int,
+        body: String,
+        remaining: Int?,
+        acceptedPermissions: String?,
+        signedIn: Boolean
+    ): String {
         val msg = runCatching { JSONObject(body).optString("message", "") }.getOrDefault("")
         val detail = if (msg.isNotBlank()) ": $msg" else ""
-        return when (code) {
-            401 -> if (signedIn) "GitHub rejected saved credentials (401$detail). Reconnect GitHub in Settings."
-            else "GitHub requires authentication (401$detail). Connect GitHub in Settings."
+        val parts = mutableListOf<String>()
+        when (code) {
+            401 -> parts.add(
+                if (signedIn) "GitHub rejected saved credentials (401$detail). Reconnect GitHub in Settings."
+                else "GitHub requires authentication (401$detail). Connect GitHub in Settings."
+            )
             403 -> when {
                 remaining == 0 -> "GitHub API rate limit reached. Connect GitHub in Settings for a higher limit."
                 signedIn -> "GitHub refused access (HTTP 403$detail)."
@@ -160,6 +201,14 @@ internal class GitHubRestClient(
             404 -> "GitHub returned 404$detail. Check owner/repo/path and account access."
             else -> "GitHub returned HTTP $code$detail."
         }
+        parts.add("Response body: ${body.ifBlank { "(empty)" }}")
+        if (acceptedPermissions != null && acceptedPermissions.isNotBlank()) {
+            parts.add("X-Accepted-GitHub-Permissions: $acceptedPermissions")
+        }
+        if (remaining != null) {
+            parts.add("X-RateLimit-Remaining: $remaining")
+        }
+        return parts.joinToString("\n")
     }
 
     companion object {
@@ -646,6 +695,31 @@ class GitHubCreatePullRequestTool(
 }
 
 /**
+ * True when a GitHub App installation grants creating repositories, either through
+ * Repository creation (write) or the broader Administration (write) permission.
+ */
+internal fun githubInstallationCanCreateRepos(installationsBody: String): Boolean {
+    val installations = runCatching { JSONObject(installationsBody).optJSONArray("installations") }.getOrNull()
+        ?: return false
+    for (i in 0 until installations.length()) {
+        val perms = installations.optJSONObject(i)?.optJSONObject("permissions") ?: continue
+        val creation = perms.optString("repository_creation")
+        val admin = perms.optString("administration")
+        if (creation == "write" || admin == "write") return true
+    }
+    return false
+}
+
+internal fun appTokenRepoCreationDeniedHint(githubMessage: String, installationsBody: String?): String {
+    val granted = installationsBody != null && githubInstallationCanCreateRepos(installationsBody)
+    return if (granted) {
+        "HTTP 403: $githubMessage. This GitHub App sign-in includes Repository creation, but GitHub still refused the request. Confirm the app is installed on the account that should own the repository and that the name is available."
+    } else {
+        "HTTP 403: $githubMessage. This GitHub App sign-in cannot create repositories yet. On the GitHub App set Repository creation to Read and write, install the app on the account that will own the repo, then in BIT disconnect and sign in again so this token receives that permission."
+    }
+}
+
+/**
  * github_create_repo: Create a new GitHub repository under the authenticated user or an organization.
  */
 class GitHubCreateRepoTool(
@@ -695,7 +769,7 @@ class GitHubCreateRepoTool(
         val token = effectiveTokenProvider()?.takeIf { it.isNotBlank() }
             ?: return ToolObservation.error(
                 "GitHub not connected",
-                "Connect GitHub in Settings -> GitHub Integration with a Personal Access Token (repo scope) first."
+                "Connect GitHub in Settings -> GitHub Integration first."
             )
         SecretRedactor.registerRuntimeSecret(token)
 
@@ -724,11 +798,18 @@ class GitHubCreateRepoTool(
                 }
             )
         } catch (e: GitHubRestException) {
-            val isAppUserToken = token.startsWith("ghu_")
-            val hint = if (e.code == 403 && isAppUserToken) {
-                "HTTP 403: Your connected GitHub account uses a GitHub App token (ghu_), which GitHub blocks from creating new repositories via POST $path. Fix: open BIT Settings -> GitHub Integration -> tap 'Use Personal Access Token' (classic PAT with 'repo' scope, or fine-grained PAT with Repositories Administration & Contents read/write), OR create the empty repo on github.com and ask BIT to push."
+            val githubMessage = redactGitHubSecrets(e.message ?: "Repository creation failed")
+            val hint = if (e.code == 403) {
+                val acceptance = "Accept the new permissions for the BIT app at github.com/settings/installations. Then reconnect GitHub."
+                if (token.startsWith("ghu_")) {
+                    val installations = runCatching { api.get("/user/installations").body }.getOrNull()
+                    val grants = appTokenRepoCreationDeniedHint(githubMessage, installations)
+                    "$acceptance\n\n$grants"
+                } else {
+                    githubMessage
+                }
             } else {
-                redactGitHubSecrets(e.message ?: "Repository creation failed")
+                githubMessage
             }
             ToolObservation.error("Failed to create GitHub repository", hint)
         } catch (e: Exception) {

@@ -218,6 +218,12 @@ class PortedGitHubAndRemoteToolsTest {
             MockResponse()
                 .setResponseCode(403)
                 .setBody("""{"message":"Resource not accessible by integration"}""")
+                .addHeader("X-Accepted-GitHub-Permissions", "metadata:read; contents:read")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"installations":[{"permissions":{"contents":"write","metadata":"read"}}]}""")
         )
         val appTokenTool = GitHubCreateRepoTool(
             client = OkHttpClient(),
@@ -226,8 +232,34 @@ class PortedGitHubAndRemoteToolsTest {
         )
         val failObs = appTokenTool.execute("""{"name":"ipl-auction"}""")
         assertFalse(failObs.isSuccess)
-        assertTrue(failObs.recoveryHint?.contains("Personal Access Token") == true)
+        // Full error (status, body, accepted-permissions header) is surfaced to the model.
+        val hint = failObs.recoveryHint.orEmpty()
+        assertTrue(hint.contains("403"))
+        assertTrue(hint.contains("Resource not accessible by integration"))
+        assertTrue(hint.contains("X-Accepted-GitHub-Permissions"))
+        assertTrue(hint.contains("metadata:read"))
+        // 403 user-facing guidance about accepting new permissions and reconnecting.
+        assertTrue(failObs.recoveryHint?.contains("Accept the new permissions for the BIT app at github.com/settings/installations") == true)
+        assertTrue(failObs.recoveryHint?.contains("reconnect GitHub") == true)
+        assertFalse(failObs.recoveryHint?.contains("A personal access token is not required") == true)
         assertFalse(failObs.recoveryHint?.contains("ghu_github_app_user_token_1234567890") == true)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(403)
+                .setBody("""{"message":"Resource not accessible by integration"}""")
+                .addHeader("X-Accepted-GitHub-Permissions", "metadata:read; contents:read")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"installations":[{"permissions":{"repository_creation":"write","contents":"write"}}]}""")
+        )
+        val grantedObs = appTokenTool.execute("""{"name":"ipl-auction"}""")
+        assertFalse(grantedObs.isSuccess)
+        val grantedHint = grantedObs.recoveryHint.orEmpty()
+        assertTrue(grantedHint.contains("Accept the new permissions for the BIT app at github.com/settings/installations"))
+        assertTrue(grantedHint.contains("includes Repository creation"))
     }
 
     @Test
