@@ -16,7 +16,7 @@ export const DeviceRequirements: React.FC = () => {
           </p>
           <div className="mt-4 inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#07080A] border border-white/10 text-xs font-mono text-zinc-300">
             <span className="w-2 h-2 rounded-full bg-[#B6FF3B]" />
-            <span>Baseline: Android 12+ (API 31+) &bull; 64-bit ARM64-v8a</span>
+            <span>Baseline: Android 10+ (API 29+) &bull; 64-bit ARM64-v8a</span>
           </div>
         </div>
 

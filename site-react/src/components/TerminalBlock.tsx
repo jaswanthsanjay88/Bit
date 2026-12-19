@@ -17,14 +17,14 @@ const TABS: TerminalTab[] = [
     name: 'ADB Direct Sideload',
     filename: 'install_bit.sh',
     command: `# 1. Download release APK directly from GitHub releases
-curl -L -O https://github.com/jaswanthsanjay88/Bit_Android/releases/download/v2.1.1/app-release-v2.1.1.apk
+curl -L -O https://github.com/jaswanthsanjay88/Bit/releases/latest
 
 # 2. Sideload directly to connected Android device via ADB
-adb install -r -d app-release-v2.1.1.apk
+adb install -r -d app-release.apk
 
-# 3. Launch BIT sovereign runtime
-adb shell am start -n com.martha.app/.MainActivity`,
-    description: 'One-line terminal deployment. Requires Developer Options enabled on Android 12+.'
+# 3. Launch BIT on-device agent
+adb shell am start -n com.bit.agent/com.bit.activity.MainActivity`,
+    description: 'One-line terminal deployment. Works on Android 10+ (API 29+).'
   },
   {
     id: 'gbnf',
@@ -51,10 +51,10 @@ ws ::= [ \\t\\n]*`,
     name: 'Manual Model Push',
     filename: 'push_weights.sh',
     command: `# Push pre-downloaded GGUF directly to BIT app directory
-adb push Qwen3.5-0.8B-Q4_K_M.gguf /sdcard/Android/data/com.martha.app/files/models/
+adb push Qwen3.5-0.8B-Q4_K_M.gguf /sdcard/Android/data/com.bit.agent/files/models/
 
 # Verify permissions and SHA256 integrity
-adb shell sha256sum /sdcard/Android/data/com.martha.app/files/models/Qwen3.5-0.8B-Q4_K_M.gguf`,
+adb shell sha256sum /sdcard/Android/data/com.bit.agent/files/models/Qwen3.5-0.8B-Q4_K_M.gguf`,
     description: 'Bypasses in-app download for developers with local model weight caches on their host machine.'
   }
 ];
@@ -163,7 +163,7 @@ export const TerminalBlock: React.FC = () => {
           <div className="px-6 sm:px-8 py-4 border-t border-white/5 bg-[#0E1015]/60 flex flex-wrap items-center justify-between gap-4 text-xs text-zinc-400">
             <p>{activeTab.description}</p>
             <a
-              href="https://github.com/jaswanthsanjay88/Bit_Android/releases"
+              href="https://github.com/jaswanthsanjay88/Bit/releases"
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 text-zinc-300 hover:text-white font-medium"

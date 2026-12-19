@@ -12,7 +12,7 @@ export const FinalCta: React.FC = () => {
   const shouldReduceMotion = useReducedMotion();
 
   const chips = [
-    { icon: <Cpu className="w-4 h-4 text-zinc-400" />, text: 'Requires Android 12+' },
+    { icon: <Cpu className="w-4 h-4 text-zinc-400" />, text: 'Android 10+ (API 29+)' },
     { text: 'ARM64-v8a Architecture' },
     { text: '4GB+ RAM Recommended' },
     { text: 'Apache 2.0 Open Source' },
@@ -20,20 +20,18 @@ export const FinalCta: React.FC = () => {
 
   return (
     <section id="download" className="w-full bg-[#0a0a0a] text-white section-rhythm relative overflow-hidden border-t border-white/10">
-      {/* Faint animated dot-grid drifting slowly */}
       <div className="absolute inset-0 bg-dot-drift opacity-[0.04] pointer-events-none" />
 
       <div className="container relative z-10 text-center">
-        {/* Headline: fits exactly 2 lines */}
         <div className="w-full max-w-5xl mx-auto mb-6">
           <RevealText
-            text="Reclaim your"
+            text="Your phone."
             as="h2"
             className="section-title text-white block text-center"
             style={{ fontSize: 'clamp(2.75rem, 5.6vw, 5.25rem)', lineHeight: 0.92 }}
           />
           <RevealText
-            text="cognitive sovereignty."
+            text="Your AI agent."
             as="h2"
             className="section-title text-white block text-center"
             style={{ fontSize: 'clamp(2.75rem, 5.6vw, 5.25rem)', lineHeight: 0.92 }}
@@ -41,16 +39,14 @@ export const FinalCta: React.FC = () => {
           />
         </div>
 
-        {/* Subtitle: 24px below title, 32px (mb-8) above buttons */}
         <div className="max-w-xl mx-auto mb-8">
           <Reveal delay={0.1}>
             <p className="text-[17px] sm:text-[18px] text-zinc-400 leading-relaxed mx-auto text-pretty">
-              No subscriptions. No cloud surveillance. No internet requirement. Install the sovereign AI assistant that never leaves your phone.
+              No ads. No tracking. Run local models offline, or connect your own cloud API key.
             </p>
           </Reveal>
         </div>
 
-        {/* Action Buttons wrapped in Magnetic */}
         <div className="flex flex-col sm:flex-row items-center justify-center gap-4 mb-10">
           <Magnetic maxDistance={6} radius={80}>
             <motion.a
@@ -61,7 +57,6 @@ export const FinalCta: React.FC = () => {
               whileTap={{ scale: 0.97 }}
               className="relative overflow-hidden w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-8 py-3.5 h-12 rounded-full bg-white text-[#0a0a0a] font-medium text-[15px] hover:bg-[#fafafa] transition-colors focus-ring"
             >
-              {/* 5s subtle sheen sweep overlay */}
               {!shouldReduceMotion && (
                 <span className="absolute inset-0 animate-sheen pointer-events-none" />
               )}
@@ -72,7 +67,7 @@ export const FinalCta: React.FC = () => {
 
           <Magnetic maxDistance={6} radius={80}>
             <motion.a
-              href="https://github.com/jaswanthsanjay88/Bit_Android/releases/latest"
+              href="https://github.com/jaswanthsanjay88/Bit/releases/latest"
               target="_blank"
               rel="noreferrer"
               whileHover={{ y: -1 }}
@@ -86,7 +81,7 @@ export const FinalCta: React.FC = () => {
 
           <Magnetic maxDistance={6} radius={80}>
             <motion.a
-              href="https://github.com/jaswanthsanjay88/Bit_Android"
+              href="https://github.com/jaswanthsanjay88/Bit"
               target="_blank"
               rel="noreferrer"
               whileHover={{ y: -1 }}
@@ -99,7 +94,6 @@ export const FinalCta: React.FC = () => {
           </Magnetic>
         </div>
 
-        {/* Staggered Requirement Chips (>= 12px, >= #6b6b6b) */}
         <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[13px] text-zinc-400 border-t border-white/10 pt-8 max-w-2xl mx-auto">
           {chips.map((chip, idx) => (
             <motion.div

@@ -9,29 +9,26 @@ export const Footer: React.FC = () => {
 
   const links = [
     { label: 'Google Play', href: 'https://play.google.com/store/apps/details?id=com.bit.agent' },
-    { label: 'GitHub', href: 'https://github.com/jaswanthsanjay88/Bit_Android' },
+    { label: 'GitHub', href: 'https://github.com/jaswanthsanjay88/Bit' },
     { label: 'Discord', href: 'https://discord.gg/v75PxaJDy' },
     { label: 'Privacy Policy', href: '/privacy.html' },
     { label: 'Terms', href: '/terms.html' },
-    { label: 'License', href: 'https://github.com/jaswanthsanjay88/Bit_Android/blob/master/LICENSE' },
+    { label: 'License', href: 'https://github.com/jaswanthsanjay88/Bit/blob/master/LICENSE' },
   ];
 
   return (
     <footer className="w-full border-t border-[var(--line)] bg-white py-12 sm:py-14">
       <div className="container flex flex-col sm:flex-row items-center justify-between gap-6 text-[14.5px] text-[#a3a3a3]">
-        
-        {/* Brand signature */}
         <div className="flex items-center gap-2.5 text-[#6b6b6b]">
-          <div className="w-5 h-5 rounded bg-[#0a0a0a] flex items-center justify-center text-white">
-            <BitLogo className="w-3 h-3 text-white" />
+          <div className="w-6 h-6 rounded-md bg-[#0a0a0a] flex items-center justify-center text-white">
+            <BitLogo className="w-4 h-4 text-white" />
           </div>
           <span className="font-semibold text-[#0a0a0a]">BIT</span>
           <span>&mdash;</span>
-          <span>Sovereign On-Device AI</span>
+          <span>Agent on Your Phone</span>
         </div>
 
-        {/* Links with underline growing from left */}
-        <div className="flex items-center gap-7">
+        <div className="flex flex-wrap items-center justify-center gap-6 sm:gap-7">
           {links.map((link) => (
             <a
               key={link.label}
@@ -55,7 +52,6 @@ export const Footer: React.FC = () => {
             </a>
           ))}
         </div>
-
       </div>
     </footer>
   );

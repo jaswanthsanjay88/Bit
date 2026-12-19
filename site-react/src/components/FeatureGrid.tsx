@@ -19,7 +19,7 @@ const FEATURES: FeatureCard[] = [
     tag: 'ORCHESTRATION',
     title: 'Autonomous Tool Chaining & GBNF Constraints',
     description: 'Subagents plan, decompose, and execute multi-step tool calls on-device. GBNF context-free grammars guarantee valid JSON argument schemas without token hallucination.',
-    imageSrc: '/img/screenshots/01_chat_interface_1080x1920.png',
+    imageSrc: '/img/shot_chat.png',
     specs: ['GBNF grammar enforcement', 'Sandboxed shell & web fetch', 'Multi-turn execution logs'],
     icon: <Layers className="w-4 h-4 text-zinc-300" />
   },
@@ -27,9 +27,9 @@ const FEATURES: FeatureCard[] = [
     id: 'voice-vad',
     tag: 'OFFLINE AUDIO',
     title: 'Real-Time Voice Mode & Local VAD',
-    description: 'A 100% offline speech pipeline. Sherpa-ONNX Whisper streams acoustic transcription, while Silero VAD detects speech pauses and Piper synthesizes natural neural speech.',
-    imageSrc: '/img/screenshots/02_live_voice_mode_1080x1920.png',
-    specs: ['<150ms VAD turn-around', 'Sherpa-ONNX streaming STT', 'Piper neural TTS engine'],
+    description: 'A 100% offline speech pipeline. Cactus Whistle converts microphone speech to text on device, and Kokoro or Piper speaks replies back.',
+    imageSrc: '/img/shot_voice.png',
+    specs: ['16.9 MB Cactus Whistle STT', '7 offline languages', 'Kokoro & Piper neural TTS'],
     icon: <Mic className="w-4 h-4 text-zinc-300" />
   },
   {
@@ -37,7 +37,7 @@ const FEATURES: FeatureCard[] = [
     tag: 'INFERENCE STORAGE',
     title: 'Quantized Model Store & RAM Diagnostics',
     description: 'Browse, benchmark, and sideload verified GGUF weights directly from HuggingFace. Automatic device memory safety validation prevents out-of-memory kernel panics.',
-    imageSrc: '/img/screenshots/03_model_store_1080x1920.png',
+    imageSrc: '/img/shot_store.png',
     specs: ['Direct GGUF repository resolver', 'Dynamic RAM safety buffers', 'Background chunked downloads'],
     icon: <HardDrive className="w-4 h-4 text-zinc-300" />
   },

@@ -6,7 +6,6 @@ import { GithubIcon } from './GithubIcon';
 import { Button } from './ui/Button';
 import { Phone } from './ui/Phone';
 import { Magnetic } from './motion/Magnetic';
-import { CountUp } from './motion/CountUp';
 import { Tilt } from './motion/Tilt';
 import { ease } from '../lib/motion';
 
@@ -19,7 +18,6 @@ export const Hero: React.FC = () => {
     offset: ['start start', 'end start'],
   });
 
-  // Phone parallax: moves slower than text as user scrolls
   const phoneY = useTransform(scrollYProgress, [0, 1], [0, 48]);
   const phoneScale = useTransform(scrollYProgress, [0, 0.8], [1, 0.97]);
 
@@ -42,11 +40,7 @@ export const Hero: React.FC = () => {
       className="relative w-full bg-white pt-28 sm:pt-36 md:pt-40 pb-0 overflow-hidden text-center"
     >
       <div className="container">
-        
-        {/* 1. Full-Width Poster Headline (Two Lines) */}
         <div className="w-full flex flex-col items-center justify-center relative z-10">
-          
-          {/* Line 1 */}
           <div className="overflow-hidden w-full flex justify-center">
             <motion.div
               initial={shouldReduceMotion ? false : { y: '110%' }}
@@ -54,11 +48,10 @@ export const Hero: React.FC = () => {
               transition={{ duration: 0.85, delay: 0.1, ease }}
               className="display tracking-[-0.02em] text-[#0a0a0a] text-center"
             >
-              {renderInteractiveWords('AI THAT NEVER')}
+              {renderInteractiveWords('AN AGENT THAT LIVES')}
             </motion.div>
           </div>
 
-          {/* Line 2 */}
           <div className="overflow-hidden w-full flex justify-center mt-1 sm:mt-2">
             <motion.div
               initial={shouldReduceMotion ? false : { y: '110%' }}
@@ -66,23 +59,20 @@ export const Hero: React.FC = () => {
               transition={{ duration: 0.85, delay: 0.18, ease }}
               className="display tracking-[-0.02em] text-[#0a0a0a] text-center"
             >
-              {renderInteractiveWords('LEAVES YOUR PHONE.')}
+              {renderInteractiveWords('ON YOUR PHONE.')}
             </motion.div>
           </div>
-
         </div>
 
-        {/* 2. One-Line Subtext bumped to ~1.25rem */}
         <motion.p
           initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.55, delay: 0.35, ease }}
-          className="text-[1.2rem] sm:text-[1.3rem] text-[#6b6b6b] leading-relaxed max-w-2xl mx-auto mt-6 sm:mt-8 mb-8 sm:mb-10 text-balance font-normal"
+          className="text-[1.15rem] sm:text-[1.25rem] text-[#6b6b6b] leading-relaxed max-w-2xl mx-auto mt-6 sm:mt-8 mb-8 sm:mb-10 text-balance font-normal"
         >
-          Private AI agents, document search and voice, running entirely on your phone. No cloud, no subscription.
+          Give BIT a task and it works step by step. Run local models on your device, or connect your own cloud API key.
         </motion.p>
 
-        {/* 3. Action Buttons (Directly below Subtext, before Phone) */}
         <motion.div
           initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
@@ -119,7 +109,7 @@ export const Hero: React.FC = () => {
             <Button
               variant="ghost"
               size="md"
-              href="https://github.com/jaswanthsanjay88/Bit_Android"
+              href="https://github.com/jaswanthsanjay88/Bit"
               target="_blank"
               rel="noreferrer"
               icon={<GithubIcon className="w-4 h-4 text-[#6b6b6b]" />}
@@ -130,7 +120,6 @@ export const Hero: React.FC = () => {
           </Magnetic>
         </motion.div>
 
-        {/* 4. Rising Phone Mockup: cropped by the fold like ugly.cash */}
         <motion.div
           initial={shouldReduceMotion ? false : { opacity: 0, y: 80 }}
           animate={{ opacity: 1, y: 0 }}
@@ -143,20 +132,11 @@ export const Hero: React.FC = () => {
               variant="static"
               size="hero"
               priority={true}
-            >
-              <video
-                src="/videos/hero_chat.mp4"
-                poster="/img/real/chat_stream_result.png"
-                autoPlay
-                loop
-                muted
-                playsInline
-                className="w-full h-full object-cover object-top"
-              />
-            </Phone>
+              src="/img/shot_new_chat.png"
+              alt="BIT new chat screen with Bit-Bot logo"
+            />
           </Tilt>
         </motion.div>
-
       </div>
     </section>
   );

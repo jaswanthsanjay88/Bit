@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence, useScroll, useReducedMotion } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { Menu, X, Plane, Download } from 'lucide-react';
 import { BitLogo } from './BitLogo';
 import { GithubIcon } from './GithubIcon';
@@ -20,7 +20,6 @@ export const Navbar: React.FC = () => {
   const lastScrollY = useRef(0);
   const keyPressTimestamps = useRef<number[]>([]);
 
-  // Track scroll direction for hide/show, >24px border darkening, and active section
   useEffect(() => {
     const handleScroll = () => {
       const currentScrollY = window.scrollY;
@@ -28,19 +27,19 @@ export const Navbar: React.FC = () => {
 
       if (currentScrollY > 120) {
         if (currentScrollY > lastScrollY.current + 6) {
-          setIsVisible(false); // scrolling down
+          setIsVisible(false);
         } else if (currentScrollY < lastScrollY.current - 6) {
-          setIsVisible(true); // scrolling up
+          setIsVisible(true);
         }
       } else {
         setIsVisible(true);
       }
 
-      // Active nav section tracking (null at top of page)
       if (currentScrollY < 300) {
         setActiveTab(null);
       } else {
         const sections = [
+          { id: 'agents', name: 'Agents' },
           { id: 'features', name: 'Features' },
           { id: 'comparison', name: 'Why BIT' },
           { id: 'faq', name: 'FAQ' },
@@ -67,7 +66,6 @@ export const Navbar: React.FC = () => {
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  // Easter Egg: Pressing 'b' 3 times quickly toggles airplane mode animation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -89,6 +87,7 @@ export const Navbar: React.FC = () => {
   }, []);
 
   const navLinks = [
+    { name: 'Agents', href: '#agents' },
     { name: 'Features', href: '#features' },
     { name: 'Why BIT', href: '#comparison' },
     { name: 'FAQ', href: '#faq' },
@@ -103,14 +102,13 @@ export const Navbar: React.FC = () => {
           opacity: isVisible ? 1 : 0,
         }}
         transition={{ duration: 0.35, ease }}
-        className="fixed top-4 sm:top-5 inset-x-0 mx-auto z-50 w-[calc(100%-2rem)] max-w-[800px] pointer-events-auto"
+        className="fixed top-4 sm:top-5 inset-x-0 mx-auto z-50 w-[calc(100%-2rem)] max-w-[820px] pointer-events-auto"
       >
         <div
           className={`relative h-11 sm:h-12 rounded-full px-3.5 sm:px-5 flex items-center justify-between transition-all duration-300 backdrop-blur-xl bg-white/85 ${
             isScrolled ? 'border border-[var(--line-strong)]' : 'border border-[var(--line)]'
           }`}
         >
-          {/* Airplane easter egg glider */}
           <AnimatePresence>
             {showPlaneEasterEgg && !shouldReduceMotion && (
               <motion.div
@@ -125,7 +123,6 @@ export const Navbar: React.FC = () => {
             )}
           </AnimatePresence>
 
-          {/* Brand Logo */}
           <a
             href="#"
             className="flex items-center gap-2 focus-ring rounded-full py-1 pr-2 group"
@@ -137,7 +134,6 @@ export const Navbar: React.FC = () => {
             </span>
           </a>
 
-          {/* Desktop Nav Links with Shared Indicator */}
           <nav className="hidden md:flex items-center gap-1" aria-label="Main Navigation">
             {navLinks.map((link) => (
               <a
@@ -158,7 +154,7 @@ export const Navbar: React.FC = () => {
             ))}
 
             <a
-              href="https://github.com/jaswanthsanjay88/Bit_Android"
+              href="https://github.com/jaswanthsanjay88/Bit"
               target="_blank"
               rel="noreferrer"
               className="flex items-center gap-1.5 px-3 py-1.5 text-[14px] font-medium text-[#6b6b6b] hover:text-[#0a0a0a] transition-colors duration-150 focus-ring rounded-full"
@@ -168,7 +164,6 @@ export const Navbar: React.FC = () => {
             </a>
           </nav>
 
-          {/* Action Button & Mobile Hamburger */}
           <div className="flex items-center gap-2">
             <Magnetic maxDistance={4} radius={50}>
               <Button
@@ -196,7 +191,6 @@ export const Navbar: React.FC = () => {
         </div>
       </motion.header>
 
-      {/* Mobile Menu Dropdown */}
       <AnimatePresence>
         {mobileMenuOpen && (
           <motion.div
@@ -217,7 +211,7 @@ export const Navbar: React.FC = () => {
               </a>
             ))}
             <a
-              href="https://github.com/jaswanthsanjay88/Bit_Android"
+              href="https://github.com/jaswanthsanjay88/Bit"
               target="_blank"
               rel="noreferrer"
               onClick={() => setMobileMenuOpen(false)}
@@ -256,7 +250,6 @@ export const Navbar: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Airplane Easter Egg Toast */}
       <AnimatePresence>
         {showToast && (
           <motion.div
@@ -267,7 +260,7 @@ export const Navbar: React.FC = () => {
             className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#0a0a0a] text-white text-xs font-mono flex items-center gap-2 shadow-2xl"
           >
             <Plane className="w-3.5 h-3.5 rotate-45 text-white" />
-            <span>Airplane mode: Wi-Fi off &bull; 0B network</span>
+            <span>Offline mode: Wi-Fi off &bull; 0 B sent</span>
           </motion.div>
         )}
       </AnimatePresence>

@@ -38,20 +38,20 @@
 
 ## 1. App Logo & Vector Identity
 
-The BIT identity mark is an architectural monolithic **"B"** ligature composed of three pure geometric blocks: a vertical anchor spine and two stacked computational data registers.
+The BIT identity mark is **Bit-Bot**: a circular agent emblem with a pill eye and a four-point sparkle cutout (`256 × 256` grid, centered circle radius `91.84`).
 
 ### SVG Code — Primary Dark (OLED Carbon)
 *Ideal for dark mode, OLED displays, GitHub README headers, app stores, and app icons.*
 
 ```xml
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120">
-  <rect width="120" height="120" rx="26" fill="#121214" />
-  <!-- Monolithic Spine -->
-  <rect x="30" y="35" width="15" height="55" rx="3.5" fill="#FFFFFF" />
-  <!-- Upper Data Block -->
-  <rect x="55" y="35" width="30" height="25" rx="3.5" fill="#FFFFFF" />
-  <!-- Lower Data Block -->
-  <rect x="55" y="65" width="30" height="25" rx="3.5" fill="#FFFFFF" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="120" height="120">
+  <rect width="256" height="256" rx="56" fill="#0A0A0A" />
+  <path
+    fill-rule="evenodd"
+    clip-rule="evenodd"
+    fill="#FFFFFF"
+    d="M 128,36.16 A 91.84,91.84 0 1,0 128,219.84 A 91.84,91.84 0 1,0 128,36.16 Z M 82.08,92.16 C 89.5,92.16 95.52,98.18 95.52,105.6 L 95.52,150.4 C 95.52,157.82 89.5,163.84 82.08,163.84 C 74.66,163.84 68.64,157.82 68.64,150.4 L 68.64,105.6 C 68.64,98.18 74.66,92.16 82.08,92.16 Z M 149.28,89.92 C 151.0,111.4 165.8,126.2 187.36,128.0 C 165.8,129.8 151.0,144.6 149.28,166.08 C 147.56,144.6 132.76,129.8 111.2,128.0 C 132.76,126.2 147.56,111.4 149.28,89.92 Z"
+  />
 </svg>
 ```
 
@@ -59,94 +59,43 @@ The BIT identity mark is an architectural monolithic **"B"** ligature composed o
 *Optimized for light surfaces, documentation exports, white backgrounds, and print.*
 
 ```xml
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120">
-  <rect width="120" height="120" rx="26" fill="#F4F4F6" stroke="#E4E4E7" stroke-width="1.5" />
-  <!-- Monolithic Spine -->
-  <rect x="30" y="35" width="15" height="55" rx="3.5" fill="#18181B" />
-  <!-- Upper Data Block -->
-  <rect x="55" y="35" width="30" height="25" rx="3.5" fill="#18181B" />
-  <!-- Lower Data Block -->
-  <rect x="55" y="65" width="30" height="25" rx="3.5" fill="#18181B" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="120" height="120">
+  <rect width="256" height="256" rx="56" fill="#F4F4F6" stroke="#E4E4E7" stroke-width="3" />
+  <path
+    fill-rule="evenodd"
+    clip-rule="evenodd"
+    fill="#18181B"
+    d="M 128,36.16 A 91.84,91.84 0 1,0 128,219.84 A 91.84,91.84 0 1,0 128,36.16 Z M 82.08,92.16 C 89.5,92.16 95.52,98.18 95.52,105.6 L 95.52,150.4 C 95.52,157.82 89.5,163.84 82.08,163.84 C 74.66,163.84 68.64,157.82 68.64,150.4 L 68.64,105.6 C 68.64,98.18 74.66,92.16 82.08,92.16 Z M 149.28,89.92 C 151.0,111.4 165.8,126.2 187.36,128.0 C 165.8,129.8 151.0,144.6 149.28,166.08 C 147.56,144.6 132.76,129.8 111.2,128.0 C 132.76,126.2 147.56,111.4 149.28,89.92 Z"
+  />
 </svg>
 ```
 
 ### SVG Code — Transparent Vector Glyph
-*Zero-background vector path for watermarks, app navigation headers, favicon use, and in-app tinting.*
+*Zero-background vector path for watermarks, app navigation headers, favicon use, and in-app tinting (`app/src/main/res/drawable/ic_logo.xml`).*
 
 ```xml
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" fill="currentColor">
-  <!-- Monolithic Spine -->
-  <rect x="30" y="35" width="15" height="55" rx="3.5" />
-  <!-- Upper Data Block -->
-  <rect x="55" y="35" width="30" height="25" rx="3.5" />
-  <!-- Lower Data Block -->
-  <rect x="55" y="65" width="30" height="25" rx="3.5" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="120" height="120" fill="currentColor">
+  <path
+    fill-rule="evenodd"
+    clip-rule="evenodd"
+    d="M 128,36.16 A 91.84,91.84 0 1,0 128,219.84 A 91.84,91.84 0 1,0 128,36.16 Z M 82.08,92.16 C 89.5,92.16 95.52,98.18 95.52,105.6 L 95.52,150.4 C 95.52,157.82 89.5,163.84 82.08,163.84 C 74.66,163.84 68.64,157.82 68.64,150.4 L 68.64,105.6 C 68.64,98.18 74.66,92.16 82.08,92.16 Z M 149.28,89.92 C 151.0,111.4 165.8,126.2 187.36,128.0 C 165.8,129.8 151.0,144.6 149.28,166.08 C 147.56,144.6 132.76,129.8 111.2,128.0 C 132.76,126.2 147.56,111.4 149.28,89.92 Z"
+  />
 </svg>
 ```
-
-### SVG Code — Mint Accent Variant
-*Signature branded theme variant used in Seafoam Mint & high-contrast marketing assets.*
-
-```xml
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120">
-  <defs>
-    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#5EEAD4" stop-opacity="0.25"/>
-      <stop offset="100%" stop-color="#0D1514" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <rect width="120" height="120" rx="26" fill="#0D1514" />
-  <circle cx="60" cy="60" r="54" fill="url(#glow)" />
-  <!-- Monolithic Spine -->
-  <rect x="30" y="35" width="15" height="55" rx="3.5" fill="#5EEAD4" />
-  <!-- Upper Data Block -->
-  <rect x="55" y="35" width="30" height="25" rx="3.5" fill="#5EEAD4" />
-  <!-- Lower Data Block -->
-  <rect x="55" y="65" width="30" height="25" rx="3.5" fill="#5EEAD4" />
-</svg>
-```
-
----
 
 ### Mathematical Construction & Grid
 
-The logo geometry lives on a **$120 \times 120$ square unit viewport** with a balanced $30\text{ unit}$ horizontal margin:
+The emblem lives on a **$256 \times 256$ square unit viewport** using a single `evenOdd` compound path (`ic_logo.xml`):
 
-| Element | $X$ Origin | $Y$ Origin | Width | Height | Aspect Ratio | Corner Radius |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Squircle Container** | $0$ | $0$ | $120$ | $120$ | $1:1$ | $rx = 26$ ($21.6\%$) |
-| **Monolithic Spine** | $30$ | $35$ | $15$ | $55$ | $1 : 3.67$ | $rx = 3.5$ |
-| **Upper Data Block** | $55$ | $35$ | $30$ | $25$ | $1.2 : 1$ | $rx = 3.5$ |
-| **Lower Data Block** | $55$ | $65$ | $30$ | $25$ | $1.2 : 1$ | $rx = 3.5$ |
-| **Horizontal Gap** | $45 \rightarrow 55$ | — | $10$ | — | — | Negative space canal |
-| **Vertical Inter-block Gap** | — | $60 \rightarrow 65$ | — | $10$ | — | Negative space canal |
-
-```
-0                        60                       120
-+---------------------------------------------------+  0
-|     .---------------------------------------.     |
-|    /                                         \    |
-|   |         [30]    [45] [55]         [85]    |   |
-|   |          |       |    |            |      |   |
-|   |   (35)---+-------+    +------------+      |   |
-|   |      |   |       |    |   UPPER    |      |   |
-|   |      |   | SPINE |    |   BLOCK    |      |   |
-|   |      |   |       |    +------------+-(60) |   |
-|   |      |   |       |      <gap: 5>          |   |
-|   |      |   |       |    +------------+-(65) |   |
-|   |      |   |       |    |   LOWER    |      |   |
-|   |      |   |       |    |   BLOCK    |      |   |
-|   |   (90)---+-------+    +------------+      |   |
-|   |                                           |   |
-|    \                                         /    |
-|     '---------------------------------------'     |
-+---------------------------------------------------+  120
-```
+| Element | Center / Bounds | Dimensions | Notes |
+| :--- | :--- | :--- | :--- |
+| **Outer Circle** | Center `(128, 128)` | Radius `91.84` | Main circular silhouette |
+| **Pill Eye Cutout** | `x: 68.64..95.52`, `y: 92.16..163.84` | `26.88 × 71.68` | Rounded pill (`rx = 13.44`) |
+| **4-Point Sparkle Cutout** | `x: 111.2..187.36`, `y: 89.92..166.08` | `76.16 × 76.16` | Symmetric cubic Bézier star |
 
 ### Symbolism & Semantics
-- **The "B" Monolith:** Represents the name **BIT**, standing as a solitary, solid pillar of local agency.
-- **The Pillar & Registers:** The left vertical column symbolizes the local memory engine / neural spine. The dual blocks represent the binary fundamental units of computing ($0$ and $1$, storage and execution).
-- **Tactile Negative Space:** The $10\text{ unit}$ cross canals allow clean rendering down to $16\text{dp}$ without pixel collision or stroke degradation.
+- **Circular Core:** Represents local on-device autonomy inside a self-contained boundary.
+- **Pill Eye & Four-Point Sparkle:** Balances approachable agent presence with crisp high-contrast visibility down to `16dp` navigation badges and adaptive launcher icons.
 
 ---
 

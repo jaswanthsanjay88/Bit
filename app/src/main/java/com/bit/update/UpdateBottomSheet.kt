@@ -45,7 +45,7 @@ fun UpdateBottomSheet(
             errorMessage = null
             val id = downloader.startDownload(update)
             if (id == -1L) {
-                errorMessage = "Unable to start download for this release."
+                errorMessage = "Cannot start the download for this release."
                 stage = UpdateStage.ERROR
             } else {
                 downloadId = id
@@ -79,7 +79,7 @@ fun UpdateBottomSheet(
                 beginDownloadAndInstall()
             }
         } else {
-            errorMessage = "Enable 'Install unknown apps' permission for BIT to install updates."
+            errorMessage = "Allow 'Install unknown apps' for BIT so updates can install."
             stage = UpdateStage.ERROR
         }
     }
@@ -173,7 +173,7 @@ fun UpdateBottomSheet(
                         .verticalScroll(rememberScrollState())
                 ) {
                     MarkdownText(
-                        markdown = update.changelog.ifBlank { "Bug fixes and performance improvements." },
+                        markdown = update.changelog.ifBlank { "Fixes and speed improvements." },
                         modifier = Modifier.fillMaxWidth(),
                         color = scheme.onSurface,
                         secondaryColor = scheme.onSurfaceVariant
@@ -296,7 +296,7 @@ fun UpdateBottomSheet(
 
                 UpdateStage.ERROR -> {
                     Text(
-                        text = errorMessage ?: "Download failed. Please try again.",
+                        text = errorMessage ?: "Download failed. Try again.",
                         color = scheme.error,
                         style = MaterialTheme.typography.bodyMedium
                     )

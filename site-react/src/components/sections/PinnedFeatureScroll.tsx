@@ -11,45 +11,66 @@ interface FeatureStep {
   title: string;
   description: string;
   bullets: string[];
-  screenName: string;
+  imageSrc: string;
+  imageAlt: string;
 }
 
 const FEATURE_STEPS: FeatureStep[] = [
   {
-    id: 'agents',
+    id: 'workspace',
     stepNum: '01',
-    eyebrow: 'Autonomous Agents',
-    title: 'Agents that act on your phone',
-    description: 'Subagents decompose complex goals, execute local device tools, and run deterministic tasks with zero cloud reliance.',
+    eyebrow: 'Agents & Code',
+    title: 'Builds and runs code on your phone',
+    description:
+      'Give BIT a task in plain words. It plans steps, writes files, and runs commands inside its Linux PRoot space.',
     bullets: [
-      'GBNF context-free grammars guarantee valid tool call outputs',
-      'Multi-step agent planning executed in private on-device sandbox',
+      'Streams code blocks with syntax highlighting and live token speed.',
+      'Uses tool approvals and shadow-git checkpoints before workspace edits.',
     ],
-    screenName: 'Agent Tool Chat',
+    imageSrc: '/img/shot_chat.png',
+    imageAlt: 'BIT chat streaming Python code output',
+  },
+  {
+    id: 'models',
+    stepNum: '02',
+    eyebrow: 'Model Store',
+    title: 'Local weights or your own cloud key',
+    description:
+      'Download GGUF, 1-bit BitNet, vision, and image models from the Model Store. You can also connect your own API key.',
+    bullets: [
+      'Checks the SHA-256 hash on every downloaded model file.',
+      'Supports Qwen 3.5, Gemma 4, Bonsai 1-bit, and Liquid LFM2.5.',
+    ],
+    imageSrc: '/img/shot_store.png',
+    imageAlt: 'BIT Model Store screen with Liquid Glass bottom bar',
   },
   {
     id: 'voice',
-    stepNum: '02',
-    eyebrow: 'Offline Audio',
-    title: 'Talk naturally, even in airplane mode',
-    description: "Real-time neural speech recognition and voice synthesis run directly on your phone's processor without sending audio to any server.",
+    stepNum: '03',
+    eyebrow: 'Offline Voice',
+    title: 'Talk hands-free without internet',
+    description:
+      'Cactus Whistle turns your voice into text on the phone. Kokoro and Piper read replies back with zero audio upload.',
     bullets: [
-      'Sherpa-ONNX streaming Whisper for instantaneous voice transcription',
-      'On-device Piper neural TTS for responsive conversational dialogue',
+      'Cactus Whistle STT runs locally in 16.9 MB across 7 languages.',
+      'Select Kokoro multi-voice neural speech or Piper US Amy TTS.',
     ],
-    screenName: 'Live Voice Mode',
+    imageSrc: '/img/shot_voice.png',
+    imageAlt: 'BIT Voice settings showing Piper and Kokoro TTS',
   },
   {
-    id: 'vault',
-    stepNum: '03',
-    eyebrow: 'Private Retrieval',
-    title: 'Your documents stay private',
-    description: 'Index contracts, notes, and personal PDFs into an encrypted on-device vector vault for zero-leak retrieval and semantic search.',
+    id: 'memory',
+    stepNum: '04',
+    eyebrow: 'Memory, Skills & Updates',
+    title: 'Keeps notes and updates cleanly',
+    description:
+      'BIT saves project facts to MEMORY.md and cleans old notes with Auto Dream. Manage skills, MCP servers, offline mode, and updates in Settings.',
     bullets: [
-      'Local 384-dimensional BGE vector embeddings generated on device',
-      'Encrypted on-device SQLite database with zero external telemetry',
+      'Stores memory in plain Markdown files that you can inspect and edit.',
+      'APK installs check GitHub Releases for simple in-app update prompts.',
     ],
-    screenName: 'Memory Vault',
+    imageSrc: '/img/shot_settings.png',
+    imageAlt: 'BIT Settings screen showing operating mode, skills, MCP servers, and GitHub',
   },
 ];
 
@@ -58,7 +79,6 @@ export const PinnedFeatureScroll: React.FC = () => {
   const shouldReduceMotion = useReducedMotion();
   const [activeStep, setActiveStep] = useState(0);
 
-  // Track scroll position through the multi-screen container
   const { scrollYProgress } = useScroll({
     target: containerRef,
     offset: ['start start', 'end end'],
@@ -66,12 +86,14 @@ export const PinnedFeatureScroll: React.FC = () => {
 
   useMotionValueEvent(scrollYProgress, 'change', (latest) => {
     if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
-      if (latest < 0.33) {
+      if (latest < 0.25) {
         setActiveStep(0);
-      } else if (latest >= 0.33 && latest < 0.66) {
+      } else if (latest < 0.5) {
         setActiveStep(1);
-      } else {
+      } else if (latest < 0.75) {
         setActiveStep(2);
+      } else {
+        setActiveStep(3);
       }
     }
   });
@@ -83,7 +105,7 @@ export const PinnedFeatureScroll: React.FC = () => {
       const scrollTop = window.pageYOffset || document.documentElement.scrollTop;
       const containerTop = rect.top + scrollTop;
       const totalScrollable = containerRef.current.offsetHeight - window.innerHeight;
-      const targetProgress = idx === 0 ? 0.05 : idx === 1 ? 0.5 : 0.95;
+      const targetProgress = idx === 0 ? 0.05 : idx === 1 ? 0.37 : idx === 2 ? 0.62 : 0.92;
       const targetScroll = containerTop + targetProgress * totalScrollable;
       window.scrollTo({ top: targetScroll, behavior: 'smooth' });
     }
@@ -95,23 +117,17 @@ export const PinnedFeatureScroll: React.FC = () => {
     <section
       ref={containerRef}
       id="features"
-      className="relative w-full bg-white lg:h-[240vh] py-16 sm:py-20 lg:py-0"
+      className="relative w-full bg-white lg:h-[300vh] py-16 sm:py-20 lg:py-0 border-t border-[var(--line)]"
     >
-      {/* Sticky Full-Viewport Container on Desktop: 100vh height */}
       <div className="lg:sticky lg:top-0 lg:h-screen flex items-center justify-center">
         <div className="container w-full">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-10 lg:gap-16 items-center">
-            
-            {/* Left Column: Text aligned to container's left edge, no overflow hidden, no fixed height */}
             <div className="flex flex-col justify-center text-left">
-              
-              {/* Step Label: left-aligned with title, 24px (mb-6) above it */}
               <div className="flex items-center justify-between mb-6">
                 <span className="text-xs font-mono font-medium tracking-wider uppercase text-[#0a0a0a]">
                   {current.stepNum} {current.eyebrow}
                 </span>
-                
-                {/* Step Switcher Indicators */}
+
                 <div className="flex items-center gap-1.5">
                   {FEATURE_STEPS.map((step, idx) => (
                     <button
@@ -128,7 +144,6 @@ export const PinnedFeatureScroll: React.FC = () => {
                 </div>
               </div>
 
-              {/* Dynamic Feature Content with Smooth Cross-Fade */}
               <AnimatePresence mode="wait">
                 <motion.div
                   key={current.id}
@@ -137,20 +152,17 @@ export const PinnedFeatureScroll: React.FC = () => {
                   exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -12 }}
                   transition={{ duration: 0.3, ease }}
                 >
-                  {/* Title: max 3 lines, clamp(3rem, 6vw, 5.5rem), mb-6 (24px) */}
                   <h2
                     className="section-title text-[#0a0a0a] text-balance mb-6"
-                    style={{ fontSize: 'clamp(3rem, 6vw, 5.5rem)', lineHeight: 0.92 }}
+                    style={{ fontSize: 'clamp(2.8rem, 5.6vw, 5.2rem)', lineHeight: 0.92 }}
                   >
                     {current.title}
                   </h2>
 
-                  {/* Body: 24px below title, 32px (mb-8) above bullets */}
                   <p className="text-[17px] text-[#6b6b6b] leading-relaxed mb-8">
                     {current.description}
                   </p>
 
-                  {/* Bullets: no clipping */}
                   <div className="space-y-3.5">
                     {current.bullets.map((bullet, idx) => (
                       <div key={idx} className="flex items-start gap-3">
@@ -167,7 +179,6 @@ export const PinnedFeatureScroll: React.FC = () => {
                 </motion.div>
               </AnimatePresence>
 
-              {/* Scroll progress dots / indicator */}
               <div className="hidden lg:flex items-center gap-2 pt-10">
                 {FEATURE_STEPS.map((_, idx) => (
                   <div
@@ -180,79 +191,33 @@ export const PinnedFeatureScroll: React.FC = () => {
                   />
                 ))}
                 <span className="text-[11px] font-mono text-[#a3a3a3] ml-2">
-                  Scroll to inspect features
+                  Scroll or tap dots to inspect screens
                 </span>
               </div>
-
             </div>
 
-            {/* Right Column: Single Pinned Device with Morphed Screens */}
             <div className="flex justify-center items-center">
               <Tilt maxTilt={4} className="relative">
-                <Phone
-                  variant="static"
-                  size="lg"
-                >
+                <Phone variant="static" size="lg">
                   <AnimatePresence mode="wait">
-                    {activeStep === 0 && (
-                      <motion.div
-                        key="agents"
-                        initial={shouldReduceMotion ? false : { opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        transition={{ duration: 0.25 }}
-                        className="w-full h-full"
-                      >
-                        <img
-                          src="/img/real/screen_agent_full.png"
-                          alt="Autonomous Agent DAG Execution"
-                          className="w-full h-full object-cover object-top"
-                        />
-                      </motion.div>
-                    )}
-
-                    {activeStep === 1 && (
-                      <motion.div
-                        key="voice"
-                        initial={shouldReduceMotion ? false : { opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        transition={{ duration: 0.25 }}
-                        className="w-full h-full"
-                      >
-                        <video
-                          src="/videos/voice_live.mp4"
-                          poster="/img/real/screen_voice.png"
-                          autoPlay
-                          loop
-                          muted
-                          playsInline
-                          className="w-full h-full object-cover object-top"
-                        />
-                      </motion.div>
-                    )}
-
-                    {activeStep === 2 && (
-                      <motion.div
-                        key="vault"
-                        initial={shouldReduceMotion ? false : { opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        transition={{ duration: 0.25 }}
-                        className="w-full h-full"
-                      >
-                        <img
-                          src="/img/real/screen_rag_expanded.png"
-                          alt="Encrypted Vector Vault & RAG Search"
-                          className="w-full h-full object-cover object-top"
-                        />
-                      </motion.div>
-                    )}
+                    <motion.div
+                      key={current.id}
+                      initial={shouldReduceMotion ? false : { opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.25 }}
+                      className="w-full h-full"
+                    >
+                      <img
+                        src={current.imageSrc}
+                        alt={current.imageAlt}
+                        className="w-full h-full object-cover object-top"
+                      />
+                    </motion.div>
                   </AnimatePresence>
                 </Phone>
               </Tilt>
             </div>
-
           </div>
         </div>
       </div>

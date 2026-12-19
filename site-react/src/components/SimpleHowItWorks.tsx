@@ -13,18 +13,21 @@ interface Step {
 const STEPS: Step[] = [
   {
     numeral: '01',
-    headline: 'Install the APK',
-    description: 'Download the signed release directly from GitHub with zero Play Store or account requirements.',
+    headline: 'Install BIT',
+    description:
+      'Get BIT on Google Play or download the signed APK from GitHub Releases. Play handles store updates, and APK builds show an in-app update prompt.',
   },
   {
     numeral: '02',
     headline: 'Pick a model',
-    description: 'Select an optimized GGUF quantized model tailored for your phone’s available RAM.',
+    description:
+      'Download a GGUF or 1-bit model in the Model Store, or enter your own cloud API key in Settings.',
   },
   {
     numeral: '03',
-    headline: 'Turn on airplane mode and go',
-    description: 'Cut all network connections. Your assistant, documents, and voice run 100% locally.',
+    headline: 'Give it a task',
+    description:
+      'Ask for code edits, research, or local answers. Specialized agents plan, search, edit files, and verify results step by step.',
   },
 ];
 
@@ -38,8 +41,6 @@ export const SimpleHowItWorks: React.FC = () => {
       className="w-full bg-white section-rhythm border-t border-[var(--line)]"
     >
       <div className="container">
-        
-        {/* Section Heading: Centered title and content */}
         <div className="text-center max-w-2xl mx-auto mb-16">
           <RevealText
             text="How it works"
@@ -48,12 +49,11 @@ export const SimpleHowItWorks: React.FC = () => {
           />
           <Reveal delay={0.1}>
             <p className="text-[17px] text-[#6b6b6b] leading-relaxed mx-auto text-pretty">
-              Three steps from download to 100% offline sovereign intelligence.
+              Three steps from install to running tasks on your phone.
             </p>
           </Reveal>
         </div>
 
-        {/* 3 Equal Columns Spanning Container without awkward connector through '02' */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8 sm:gap-10">
           {STEPS.map((step, idx) => {
             const isHovered = hoveredIdx === idx;
@@ -69,7 +69,6 @@ export const SimpleHowItWorks: React.FC = () => {
                 onMouseLeave={() => setHoveredIdx(null)}
                 className="flex flex-col items-start text-left cursor-default group"
               >
-                {/* Numeral: left-aligned with step text */}
                 <motion.div
                   animate={{
                     y: isHovered && !shouldReduceMotion ? -4 : 0,
@@ -86,7 +85,6 @@ export const SimpleHowItWorks: React.FC = () => {
                   {step.numeral}
                 </motion.div>
 
-                {/* Step Title with growing underline on hover */}
                 <div className="relative mb-4">
                   <h3 className="text-xl sm:text-2xl font-semibold text-[#0a0a0a] tracking-tight">
                     {step.headline}
@@ -100,7 +98,6 @@ export const SimpleHowItWorks: React.FC = () => {
                   />
                 </div>
 
-                {/* Step Description */}
                 <p className="text-[16px] sm:text-[17px] text-[#6b6b6b] leading-relaxed">
                   {step.description}
                 </p>
@@ -108,7 +105,6 @@ export const SimpleHowItWorks: React.FC = () => {
             );
           })}
         </div>
-
       </div>
     </section>
   );

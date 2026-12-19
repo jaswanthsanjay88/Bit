@@ -230,10 +230,8 @@
   <header>
     <div class="nav-container">
       <a href="/" class="brand" aria-label="BIT Homepage">
-        <svg class="brand-logo" viewBox="0 0 280 280" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-          <rect x="0" y="0" width="77" height="280" rx="4" />
-          <rect x="127" y="0" width="153" height="128" rx="4" />
-          <rect x="127" y="152" width="153" height="128" rx="4" />
+        <svg class="brand-logo" viewBox="0 0 256 256" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M 128,36.16 A 91.84,91.84 0 1,0 128,219.84 A 91.84,91.84 0 1,0 128,36.16 Z M 82.08,92.16 C 89.5,92.16 95.52,98.18 95.52,105.6 L 95.52,150.4 C 95.52,157.82 89.5,163.84 82.08,163.84 C 74.66,163.84 68.64,157.82 68.64,150.4 L 68.64,105.6 C 68.64,98.18 74.66,92.16 82.08,92.16 Z M 149.28,89.92 C 151.0,111.4 165.8,126.2 187.36,128.0 C 165.8,129.8 151.0,144.6 149.28,166.08 C 147.56,144.6 132.76,129.8 111.2,128.0 C 132.76,126.2 147.56,111.4 149.28,89.92 Z" />
         </svg>
         <span class="brand-title">BIT</span>
       </a>
@@ -250,7 +248,7 @@
   <main class="doc-container">
     <span class="doc-eyebrow">Legal Document &bull; Privacy Architecture</span>
     <h1 class="doc-title">Privacy Policy</h1>
-    <p class="doc-meta">Last updated: October 16, 2026 &bull; Effective for BIT Android Application (v2.1.9+)</p>
+    <p class="doc-meta">Last updated: December 19, 2026 &bull; Effective for BIT Android Application (v2.2.2+)</p>
     <hr class="doc-divider" />
 
     <section class="doc-section">
@@ -270,8 +268,8 @@
       </p>
       <ul>
         <li><strong>Language Models (GGUF):</strong> Model weights run natively through compiled C++ llama.cpp kernels. Prompts, context trees, and reasoning traces remain strictly inside local RAM.</li>
-        <li><strong>Speech & Voice (STT & TTS):</strong> Speech recognition (Whisper via sherpa-onnx) and voice synthesis (Piper neural engine) operate 100% offline. Microphone audio is never transmitted across a network.</li>
-        <li><strong>Document Retrieval (RAG & Memory Vault):</strong> Embeddings are generated locally using quantized BGE models. Semantic search vectors and full text are stored in a local, encrypted SQLite database.</li>
+        <li><strong>Speech & Voice (STT & TTS):</strong> Speech recognition (Cactus Whistle) and voice synthesis (Kokoro and Piper) run 100% offline. Microphone audio stays on your device.</li>
+        <li><strong>Document Retrieval (RAG & Memory Vault):</strong> Embeddings use local Nomic Embed models. Search indexes and Markdown memory files stay in encrypted local storage.</li>
         <li><strong>Vision Processing:</strong> Visual question answering and image inspection run on-device through multimodal projector tensors without cloud relays.</li>
       </ul>
     </section>
@@ -319,7 +317,7 @@
         Every requested Android permission is mapped strictly to a local capability:
       </p>
       <ul>
-        <li><strong>Microphone (RECORD_AUDIO):</strong> Used exclusively to stream real-time acoustic frames into the on-device Whisper model during Live Voice mode. Audio is discarded immediately after inference.</li>
+        <li><strong>Microphone (RECORD_AUDIO):</strong> Used only to send live audio to the on-device Cactus Whistle speech model during Live Voice mode. Audio stays in temporary memory and is removed after processing.</li>
         <li><strong>Storage (Storage Access Framework):</strong> Used solely to import GGUF model files, index PDF/text documents into the RAG vault, or save exported backups upon your explicit selection.</li>
         <li><strong>Foreground Service:</strong> Used to maintain continuous execution for long background model downloads or extended agent reasoning without being killed by the Android OS.</li>
       </ul>
@@ -353,10 +351,8 @@
     <div class="footer-container">
       <div class="footer-brand">
         <div class="footer-logo-box">
-          <svg class="footer-logo" viewBox="0 0 280 280" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-            <rect x="0" y="0" width="77" height="280" rx="4" />
-            <rect x="127" y="0" width="153" height="128" rx="4" />
-            <rect x="127" y="152" width="153" height="128" rx="4" />
+          <svg class="footer-logo" viewBox="0 0 256 256" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M 128,36.16 A 91.84,91.84 0 1,0 128,219.84 A 91.84,91.84 0 1,0 128,36.16 Z M 82.08,92.16 C 89.5,92.16 95.52,98.18 95.52,105.6 L 95.52,150.4 C 95.52,157.82 89.5,163.84 82.08,163.84 C 74.66,163.84 68.64,157.82 68.64,150.4 L 68.64,105.6 C 68.64,98.18 74.66,92.16 82.08,92.16 Z M 149.28,89.92 C 151.0,111.4 165.8,126.2 187.36,128.0 C 165.8,129.8 151.0,144.6 149.28,166.08 C 147.56,144.6 132.76,129.8 111.2,128.0 C 132.76,126.2 147.56,111.4 149.28,89.92 Z" />
           </svg>
         </div>
         <span style="font-weight: 600; color: #0a0a0a;">BIT</span>
