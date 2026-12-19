@@ -148,6 +148,7 @@ export const LiveBitBot: React.FC<LiveBitBotProps> = ({
                   cy={128}
                   r={12}
                   fill="black"
+                  initial={{ cy: 128 }}
                   animate={
                     shouldReduceMotion
                       ? { cy: 128 }
@@ -170,9 +171,12 @@ export const LiveBitBot: React.FC<LiveBitBotProps> = ({
                   <motion.rect
                     key={i}
                     x={128 + (i - 2) * 24 - 6}
+                    y={128 - base / 2}
                     width={12}
+                    height={base / 2}
                     rx={6}
                     fill="black"
+                    initial={{ y: 128 - base / 2, height: base / 2 }}
                     animate={
                       shouldReduceMotion
                         ? { y: 128 - base / 2, height: base }
@@ -202,9 +206,12 @@ export const LiveBitBot: React.FC<LiveBitBotProps> = ({
             >
               <motion.rect
                 x={68.64}
+                y={pillY}
                 width={26.88}
+                height={pillHeight}
                 rx={13.44}
                 fill="black"
+                initial={{ y: pillY, height: pillHeight }}
                 animate={{ y: pillY, height: pillHeight }}
                 transition={{ duration: shouldReduceMotion ? 0.05 : 0.12 }}
               />
