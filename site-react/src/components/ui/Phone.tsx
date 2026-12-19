@@ -31,7 +31,7 @@ export const Phone: React.FC<PhoneProps> = ({
   const sizeClasses = {
     sm: 'w-[160px] sm:w-[185px] md:w-[205px]',
     md: 'w-[190px] sm:w-[220px] md:w-[240px]',
-    lg: 'w-[220px] sm:w-[250px] md:w-[265px]',
+    lg: 'w-[275px] sm:w-[315px] md:w-[340px] lg:w-[min(365px,39vh)] xl:w-[min(390px,41vh)]',
     hero: 'w-[230px] sm:w-[260px] md:w-[280px]',
   }[size];
 
