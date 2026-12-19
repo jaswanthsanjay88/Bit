@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { MotionConfig } from 'motion/react';
 import { Navbar } from './components/Navbar';
-import { IntroSequence } from './components/IntroSequence';
+import BitIntro from './components/BitIntro';
 import { Hero } from './components/Hero';
 import { TrustRow } from './components/TrustRow';
 import { ModelLogosRow } from './components/ModelLogosRow';
@@ -72,7 +72,7 @@ export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen bg-white text-[#0a0a0a] font-sans antialiased selection:bg-[#0a0a0a] selection:text-white flex flex-col">
-        <IntroSequence />
+        <BitIntro />
         <CustomCursor />
         <ScrollProgress />
         <Navbar />

@@ -128,7 +128,9 @@ export const Navbar: React.FC = () => {
             className="flex items-center gap-2 focus-ring rounded-full py-1 pr-2 group"
             aria-label="BIT Homepage"
           >
-            <BitLogo className="w-5 h-5 text-black transition-transform group-hover:scale-105" />
+            <span data-nav-logo className="inline-flex items-center justify-center w-5 h-5 shrink-0">
+              <BitLogo className="w-5 h-5 text-black transition-transform group-hover:scale-105" />
+            </span>
             <span className="font-semibold text-black tracking-tight text-[15px]">
               BIT
             </span>
