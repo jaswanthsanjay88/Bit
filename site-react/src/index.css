@@ -4,8 +4,8 @@
   --bg: #ffffff;
   --bg-subtle: #fafafa;      /* use very rarely */
   --fg: #0a0a0a;
-  --fg-muted: #6b6b6b;
-  --fg-faint: #a3a3a3;
+  --fg-muted: #4a4a4e;
+  --fg-faint: #6b6b70;
   --line: rgba(10, 10, 10, 0.08);
   --line-strong: rgba(10, 10, 10, 0.16);
   --ink-bg: #0a0a0a;         /* only for ONE dark moment: the CTA */
@@ -276,6 +276,26 @@ code, pre, kbd {
   background-image: radial-gradient(rgba(255, 255, 255, 0.15) 1px, transparent 1px);
   background-size: 20px 20px;
   animation: grid-drift 60s linear infinite;
+}
+
+/* Seamless monochrome logo marquee */
+@keyframes logo-marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-logo-marquee {
+  display: flex;
+  width: max-content;
+  animation: logo-marquee 28s linear infinite;
+}
+
+.animate-logo-marquee:hover {
+  animation-play-state: paused;
 }
 
 /* Focus visible styles */

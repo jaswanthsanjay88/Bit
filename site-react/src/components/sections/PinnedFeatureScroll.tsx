@@ -159,7 +159,7 @@ export const PinnedFeatureScroll: React.FC = () => {
                     {current.title}
                   </h2>
 
-                  <p className="text-[17px] text-[#6b6b6b] leading-relaxed mb-8">
+                  <p className="text-[17px] text-[#4a4a4e] leading-relaxed mb-8">
                     {current.description}
                   </p>
 
@@ -170,7 +170,7 @@ export const PinnedFeatureScroll: React.FC = () => {
                           className="w-1.5 h-1.5 rounded-full bg-[#0a0a0a] shrink-0 mt-2"
                           aria-hidden="true"
                         />
-                        <span className="text-[16px] sm:text-[17px] text-[#44403C] leading-snug">
+                        <span className="text-[16px] sm:text-[17px] text-[#27272a] leading-snug">
                           {bullet}
                         </span>
                       </div>
@@ -190,7 +190,7 @@ export const PinnedFeatureScroll: React.FC = () => {
                     }`}
                   />
                 ))}
-                <span className="text-[11px] font-mono text-[#a3a3a3] ml-2">
+                <span className="text-[11px] font-mono text-[#4a4a4e] ml-2">
                   Scroll or tap dots to inspect screens
                 </span>
               </div>

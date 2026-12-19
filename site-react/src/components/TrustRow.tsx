@@ -46,7 +46,7 @@ export const TrustRow: React.FC = () => {
                 <CountUp value={stat.value} duration={1.2} fromValue={stat.fromValue} />
               </div>
 
-              <div className="text-[13px] sm:text-[14px] uppercase tracking-wider text-[#6b6b6b] font-medium leading-relaxed">
+              <div className="text-[13px] sm:text-[14px] uppercase tracking-wider text-[#4a4a4e] font-medium leading-relaxed">
                 {stat.label}
               </div>
             </div>

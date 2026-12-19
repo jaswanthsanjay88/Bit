@@ -16,7 +16,7 @@ export const CountUp: React.FC<CountUpProps> = ({
 }) => {
   const shouldReduceMotion = useReducedMotion();
   const ref = useRef<HTMLSpanElement>(null);
-  const isInView = useInView(ref, { once: true, amount: 0.6 });
+  const isInView = useInView(ref, { once: true, amount: 0.2 });
   const [displayValue, setDisplayValue] = useState(value);
 
   // Parse prefix, number, suffix
